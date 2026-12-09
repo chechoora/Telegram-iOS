@@ -10,15 +10,24 @@ public struct Namespaces {
         public static let ScheduledLocal: Int32 = 4
         public static let QuickReplyCloud: Int32 = 5
         public static let QuickReplyLocal: Int32 = 6
+        public static let EphemeralLocal: Int32 = 7
+        public static let EphemeralAnchored: Int32 = 8
+        public static let WelcomeMessageCloud: Int32 = 9
+        public static let WelcomeMessageLocal: Int32 = 10
         
         public static let allScheduled: Set<Int32> = Set([Namespaces.Message.ScheduledCloud, Namespaces.Message.ScheduledLocal])
         public static let allQuickReply: Set<Int32> = Set([Namespaces.Message.QuickReplyCloud, Namespaces.Message.QuickReplyLocal])
-        public static let allNonRegular: Set<Int32> = Set([Namespaces.Message.ScheduledCloud, Namespaces.Message.ScheduledLocal, Namespaces.Message.QuickReplyCloud, Namespaces.Message.QuickReplyLocal])
+        public static let allEphemeral: Set<Int32> = Set([Namespaces.Message.EphemeralLocal, Namespaces.Message.EphemeralAnchored])
+        public static let allWelcomeMessages: Set<Int32> = Set([Namespaces.Message.WelcomeMessageCloud, Namespaces.Message.WelcomeMessageLocal])
+        public static let allNonRegular: Set<Int32> = Set([Namespaces.Message.ScheduledCloud, Namespaces.Message.ScheduledLocal, Namespaces.Message.QuickReplyCloud, Namespaces.Message.QuickReplyLocal, Namespaces.Message.WelcomeMessageCloud, Namespaces.Message.WelcomeMessageLocal, Namespaces.Message.EphemeralAnchored])
         public static let allLocal: [Int32] = [
             Namespaces.Message.Local,
             Namespaces.Message.SecretIncoming,
             Namespaces.Message.ScheduledLocal,
-            Namespaces.Message.QuickReplyLocal
+            Namespaces.Message.QuickReplyLocal,
+            Namespaces.Message.EphemeralLocal,
+            Namespaces.Message.WelcomeMessageLocal,
+            Namespaces.Message.EphemeralAnchored
         ]
     }
     
@@ -97,6 +106,7 @@ public struct Namespaces {
         public static let CloudDisabledChannelStatusEmoji: Int32 = 28
         public static let CloudDefaultTagReactions: Int32 = 29
         public static let CloudUniqueStarGifts: Int32 = 30
+        public static let NewBotConnectionReviews: Int32 = 31
     }
     
     public struct CachedItemCollection {
@@ -145,6 +155,24 @@ public struct Namespaces {
         public static let cachedGroupsInCommon: Int8 = 46
         public static let groupCallPersistentSettings: Int8 = 47
         public static let cachedProfileGiftsCollections: Int8 = 48
+        public static let cachedProfileSavedMusic: Int8 = 49
+        public static let cachedChatThemes: Int8 = 50
+        public static let cachedLiveStorySendAsPeers: Int8 = 51
+        public static let cachedGiftUpgradesAttributes: Int8 = 52
+        public static let cachedCloudAITextStyles: Int8 = 53
+        public static let cachedCommunityPeerLinkRequests: Int8 = 54
+        public static let richTextComposerDrafts: Int8 = 55
+        public static let cachedCurrencyRates: Int8 = 56
+        public static let cachedExistingWaltBalance: Int8 = 57
+        public static let notificationRequestMessageIds: Int8 = 58
+        public static let cachedWalletUserAddresses: Int8 = 59
+        /// The News feed's caches, told apart by the first byte of the key (FeedCache.swift).
+        /// TelegramCore's ids must stay below 64, where applicationSpecificItemCacheCollectionId starts.
+        public static let feed: Int8 = 60
+        public static let shareThemeBackdrops: Int8 = 61
+        public static let cachedUniqueStarGifts: Int8 = 62
+        public static let cachedAgent: Int8 = 63
+        public static let transcriptionModels: Int8 = 64
     }
     
     public struct UnorderedItemList {
@@ -166,17 +194,18 @@ public extension MessageTags {
     static let music = MessageTags(rawValue: 1 << 2)
     static let webPage = MessageTags(rawValue: 1 << 3)
     static let voiceOrInstantVideo = MessageTags(rawValue: 1 << 4)
-    static let unseenPersonalMessage = MessageTags(rawValue: 1 << 5)
+    // 1 << 5, 1 << 11 and 1 << 15 are retired: the unseen mention, reaction and poll vote tags, which the counter index
+    // replaced (the seed's `legacyMessageCounterTags` names them for the one-time conversion). Never reuse them.
     static let liveLocation = MessageTags(rawValue: 1 << 6)
     static let gif = MessageTags(rawValue: 1 << 7)
     static let photo = MessageTags(rawValue: 1 << 8)
     static let video = MessageTags(rawValue: 1 << 9)
     static let pinned = MessageTags(rawValue: 1 << 10)
-    static let unseenReaction = MessageTags(rawValue: 1 << 11)
     static let voice = MessageTags(rawValue: 1 << 12)
     static let roundVideo = MessageTags(rawValue: 1 << 13)
+    static let polls = MessageTags(rawValue: 1 << 14)
     
-    static let all: MessageTags = [.photoOrVideo, .file, .music, .webPage, .voiceOrInstantVideo, .unseenPersonalMessage, .liveLocation, .gif, .photo, .video, .pinned, .unseenReaction, .voice, .roundVideo]
+    static let all: MessageTags = [.photoOrVideo, .file, .music, .webPage, .voiceOrInstantVideo, .liveLocation, .gif, .photo, .video, .pinned, .voice, .roundVideo, .polls]
 }
 
 public extension GlobalMessageTags {
@@ -189,15 +218,18 @@ public extension GlobalMessageTags {
 public extension LocalMessageTags {
     static let OutgoingLiveLocation = LocalMessageTags(rawValue: 1 << 0)
     static let OutgoingDeliveredToServer = LocalMessageTags(rawValue: 1 << 1)
+    /// A sent message's sending copy kept for its Cloud id (`DeferredCloudIdMessageAttribute`).
+    static let DeferredCloudId = LocalMessageTags(rawValue: 1 << 2)
 }
 
 public extension PendingMessageActionType {
     static let consumeUnseenPersonalMessage = PendingMessageActionType(rawValue: 0)
     static let updateReaction = PendingMessageActionType(rawValue: 1)
     static let sendScheduledMessageImmediately = PendingMessageActionType(rawValue: 2)
-    static let readReaction = PendingMessageActionType(rawValue: 3)
+    static let readReactionOrPollVote = PendingMessageActionType(rawValue: 3)
     static let sendStarsReaction = PendingMessageActionType(rawValue: 4)
     static let sendPostponedPaidMessage = PendingMessageActionType(rawValue: 5)
+    static let walletTransfer = PendingMessageActionType(rawValue: 6)
 }
 
 public let peerIdNamespacesWithInitialCloudMessageHoles = [Namespaces.Peer.CloudUser, Namespaces.Peer.CloudGroup, Namespaces.Peer.CloudChannel]
@@ -230,6 +262,7 @@ public struct OperationLogTags {
     public static let SynchronizeViewStories = PeerOperationLogTag(value: 24)
     public static let SynchronizePeerStories = PeerOperationLogTag(value: 25)
     public static let SynchronizePinnedSavedChats = PeerOperationLogTag(value: 26)
+    public static let SynchronizeMarkAllUnseenPollVotes = PeerOperationLogTag(value: 27)
 }
 
 public struct LegacyPeerSummaryCounterTags: OptionSet, Sequence, Hashable {
@@ -318,6 +351,17 @@ private enum PreferencesKeyValues: Int32 {
     case serverSuggestionInfo = 44
     case persistentChatInterfaceData = 45
     case globalPostSearchState = 46
+    case savedMusicIds = 47
+    case emojiGameInfo = 48
+    case webBrowserSettings = 49
+    case communitiesState = 50
+    case unreadCounterTagsState = 51
+    case stateSyncDebugSettings = 52
+    case pendingForumThreadInfos = 53
+    case pendingThreadReads = 54
+    case pendingSyncReferences = 55
+    case aiComposeChatStyle = 56
+    case pendingEphemeralSendPeers = 57
 }
 
 public func applicationSpecificPreferencesKey(_ value: Int32) -> ValueBoxKey {
@@ -336,6 +380,12 @@ public struct PreferencesKeys {
     public static let globalNotifications: ValueBoxKey = {
         let key = ValueBoxKey(length: 4)
         key.setInt32(0, value: PreferencesKeyValues.globalNotifications.rawValue)
+        return key
+    }()
+    
+    public static let unreadCounterTagsState: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.unreadCounterTagsState.rawValue)
         return key
     }()
     
@@ -417,15 +467,42 @@ public struct PreferencesKeys {
         return key
     }()
     
-    public static let chatListFilters: ValueBoxKey = {
+    public static let webBrowserSettings: ValueBoxKey = {
         let key = ValueBoxKey(length: 4)
-        key.setInt32(0, value: PreferencesKeyValues.chatListFilters.rawValue)
+        key.setInt32(0, value: PreferencesKeyValues.webBrowserSettings.rawValue)
         return key
     }()
     
-    public static let peersNearby: ValueBoxKey = {
+    public static let communitiesState: ValueBoxKey = {
         let key = ValueBoxKey(length: 4)
-        key.setInt32(0, value: PreferencesKeyValues.peersNearby.rawValue)
+        key.setInt32(0, value: PreferencesKeyValues.communitiesState.rawValue)
+        return key
+    }()
+
+    /// Forum threads whose info request failed, asked again in the background (`managedForumThreadInfoRetries`).
+    public static let pendingForumThreadInfos: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.pendingForumThreadInfos.rawValue)
+        return key
+    }()
+
+    /// Thread, topic and saved-dialog reads still to reach the server (`managedThreadReadPushes`).
+    public static let pendingThreadReads: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.pendingThreadReads.rawValue)
+        return key
+    }()
+    
+    /// What messages stored first reference and the store lacks, still to be fetched (the core path's follow-ups, M7b).
+    public static let pendingSyncReferences: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.pendingSyncReferences.rawValue)
+        return key
+    }()
+    
+    public static let chatListFilters: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.chatListFilters.rawValue)
         return key
     }()
     
@@ -576,8 +653,41 @@ public struct PreferencesKeys {
     }
     
     public static func globalPostSearchState() -> ValueBoxKey {
-        let key = ValueBoxKey(length: 4 + 8)
+        let key = ValueBoxKey(length: 4)
         key.setInt32(0, value: PreferencesKeyValues.globalPostSearchState.rawValue)
+        return key
+    }
+    
+    public static func savedMusicIds() -> ValueBoxKey {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.savedMusicIds.rawValue)
+        return key
+    }
+    
+    public static func emojiGameInfo() -> ValueBoxKey {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.emojiGameInfo.rawValue)
+        return key
+    }
+    
+    /// `StateSyncDebugSettings`: Debug Settings for state sync (the account's).
+    public static let stateSyncDebugSettings: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.stateSyncDebugSettings.rawValue)
+        return key
+    }()
+    /// `PendingEphemeralSendPeers`: chats that may hold an ephemeral message still marked as sending, which the launch
+    /// sweep (`_internal_failStaleEphemeralOutgoingMessages`) reads instead of scanning every chat.
+    public static let pendingEphemeralSendPeers: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: PreferencesKeyValues.pendingEphemeralSendPeers.rawValue)
+        return key
+    }()
+    /// `AiComposeChatStyle`: a chat's AI composer style, as the server last reported it (layer 234).
+    public static func aiComposeChatStyle(peerId: PeerId) -> ValueBoxKey {
+        let key = ValueBoxKey(length: 4 + 8)
+        key.setInt32(0, value: PreferencesKeyValues.aiComposeChatStyle.rawValue)
+        key.setInt64(4, value: peerId.toInt64())
         return key
     }
 }
@@ -593,6 +703,10 @@ private enum SharedDataKeyValues: Int32 {
     case wallapersState = 8
     case chatThemes = 10
     case deviceContacts = 11
+    case networkEngineSettings = 12
+    case networkEngineState = 13
+    case leanSyncCoreSettings = 14
+    case leanSyncCoreServerKeys = 15
 }
 
 public struct SharedDataKeys {
@@ -653,6 +767,32 @@ public struct SharedDataKeys {
     public static let deviceContacts: ValueBoxKey = {
         let key = ValueBoxKey(length: 4)
         key.setInt32(0, value: SharedDataKeyValues.deviceContacts.rawValue)
+        return key
+    }()
+    
+    public static let networkEngineSettings: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: SharedDataKeyValues.networkEngineSettings.rawValue)
+        return key
+    }()
+    
+    public static let networkEngineState: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: SharedDataKeyValues.networkEngineState.rawValue)
+        return key
+    }()
+
+    /// `LeanSyncCoreSettings`: Debug Settings' Lean sync core override, the app's.
+    public static let leanSyncCoreSettings: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: SharedDataKeyValues.leanSyncCoreSettings.rawValue)
+        return key
+    }()
+
+    /// `LeanSyncCoreServerKeys`: `ios_lean_sync_core` as each account last got it, for a store without a configuration.
+    public static let leanSyncCoreServerKeys: ValueBoxKey = {
+        let key = ValueBoxKey(length: 4)
+        key.setInt32(0, value: SharedDataKeyValues.leanSyncCoreServerKeys.rawValue)
         return key
     }()
 }

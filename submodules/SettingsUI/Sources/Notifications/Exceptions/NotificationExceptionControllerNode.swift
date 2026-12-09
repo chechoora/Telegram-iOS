@@ -10,6 +10,7 @@ import ItemListUI
 import PresentationDataUtils
 import MergeLists
 import AccountContext
+import AlertComponent
 import SearchBarNode
 import SearchUI
 import ItemListPeerItem
@@ -19,7 +20,6 @@ import ChatListUI
 import ItemListPeerActionItem
 import TelegramStringFormatting
 import NotificationPeerExceptionController
-import Postbox
 
 private final class NotificationExceptionState : Equatable {
     let mode: NotificationExceptionMode
@@ -243,7 +243,6 @@ private final class NotificationExceptionArguments {
 }
 
 private enum NotificationExceptionEntryId: Hashable {
-    case search
     case peerId(Int64)
     case addException
     case removeAll
@@ -254,13 +253,6 @@ private enum NotificationExceptionEntryId: Hashable {
     
     static func ==(lhs: NotificationExceptionEntryId, rhs: NotificationExceptionEntryId) -> Bool {
         switch lhs {
-            case .search:
-                switch rhs {
-                    case .search:
-                        return true
-                    default:
-                        return false
-                }
             case .addException:
                 switch rhs {
                     case .addException:
@@ -302,7 +294,6 @@ private enum NotificationExceptionEntry : ItemListNodeEntry {
     
     typealias ItemGenerationArguments = NotificationExceptionArguments
     
-    case search(PresentationTheme, PresentationStrings)
     case peer(index: Int, peer: EnginePeer, theme: PresentationTheme, strings: PresentationStrings, dateFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, description: String, notificationSettings: TelegramPeerNotificationSettings, revealed: Bool, editing: Bool, isSearching: Bool)
     case addPeer(index: Int, peer: EnginePeer, theme: PresentationTheme, strings: PresentationStrings, dateFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder)
     case addException(PresentationTheme, PresentationStrings, NotificationExceptionMode.Mode, Bool)
@@ -311,10 +302,6 @@ private enum NotificationExceptionEntry : ItemListNodeEntry {
     func item(presentationData: ItemListPresentationData, arguments: Any) -> ListViewItem {
         let arguments = arguments as! NotificationExceptionArguments
         switch self {
-            case let .search(theme, strings):
-                return NotificationSearchItem(theme: theme, placeholder: strings.Common_Search, activate: {
-                    arguments.activateSearch()
-                })
             case let .addException(theme, strings, mode, editing):
                 let icon: UIImage?
                 switch mode {
@@ -352,8 +339,6 @@ private enum NotificationExceptionEntry : ItemListNodeEntry {
     
     var stableId: NotificationExceptionEntryId {
         switch self {
-            case .search:
-                return .search
             case .addException:
                 return .addException
             case let .peer(_, peer, _, _, _, _, _, _, _, _, _):
@@ -367,13 +352,6 @@ private enum NotificationExceptionEntry : ItemListNodeEntry {
     
     static func == (lhs: NotificationExceptionEntry, rhs: NotificationExceptionEntry) -> Bool {
         switch lhs {
-            case let .search(lhsTheme, lhsStrings):
-                switch rhs {
-                    case let .search(rhsTheme, rhsStrings):
-                        return lhsTheme === rhsTheme && lhsStrings === rhsStrings
-                    default:
-                        return false
-                }
             case let .addException(lhsTheme, lhsStrings, lhsMode, lhsEditing):
                 switch rhs {
                     case let .addException(rhsTheme, rhsStrings, rhsMode, rhsEditing):
@@ -406,18 +384,16 @@ private enum NotificationExceptionEntry : ItemListNodeEntry {
     
     static func <(lhs: NotificationExceptionEntry, rhs: NotificationExceptionEntry) -> Bool {
         switch lhs {
-            case .search:
-                return true
             case .addException:
                 switch rhs {
-                    case .search, .addException:
+                    case .addException:
                         return false
                     default:
                         return true
                 }
             case let .peer(lhsIndex, _, _, _, _, _, _, _, _, _, _):
                 switch rhs {
-                    case .search, .addException:
+                    case .addException:
                         return false
                     case let .peer(rhsIndex, _, _, _, _, _, _, _, _, _, _):
                         return lhsIndex < rhsIndex
@@ -428,7 +404,7 @@ private enum NotificationExceptionEntry : ItemListNodeEntry {
                 }
             case let .addPeer(lhsIndex, _, _, _, _, _):
                 switch rhs {
-                    case .search, .addException:
+                    case .addException:
                         return false
                     case let .peer(rhsIndex, _, _, _, _, _, _, _, _, _, _):
                         return lhsIndex < rhsIndex
@@ -515,7 +491,7 @@ final class NotificationExceptionsControllerNode: ViewControllerTracingNode {
         self.present = present
         self.pushController = pushController
         self.stateValue = Atomic(value: NotificationExceptionState(mode: mode))
-        self.listNode = ListView()
+        self.listNode = ListViewImpl()
         self.listNode.keepTopItemOverscrollBackground = ListViewKeepTopItemOverscrollBackground(color: presentationData.theme.chatList.backgroundColor, direction: true)
         self.listNode.accessibilityPageScrolledString = { row, count in
             return presentationData.strings.VoiceOver_ScrollStatus(row, count).string
@@ -592,17 +568,17 @@ final class NotificationExceptionsControllerNode: ViewControllerTracingNode {
             return context.engine.peers.updatePeerDisplayPreviewsSetting(peerId: peerId, threadId: nil, displayPreviews: displayPreviews) |> deliverOnMainQueue
         }
         
-        let updatePeerStoriesMuted: (PeerId, PeerStoryNotificationSettings.Mute) -> Signal<Void, NoError> = {
+        let updatePeerStoriesMuted: (EnginePeer.Id, PeerStoryNotificationSettings.Mute) -> Signal<Void, NoError> = {
             peerId, mute in
             return context.engine.peers.updatePeerStoriesMutedSetting(peerId: peerId, mute: mute) |> deliverOnMainQueue
         }
         
-        let updatePeerStoriesHideSender: (PeerId, PeerStoryNotificationSettings.HideSender) -> Signal<Void, NoError> = {
+        let updatePeerStoriesHideSender: (EnginePeer.Id, PeerStoryNotificationSettings.HideSender) -> Signal<Void, NoError> = {
             peerId, hideSender in
             return context.engine.peers.updatePeerStoriesHideSenderSetting(peerId: peerId, hideSender: hideSender) |> deliverOnMainQueue
         }
         
-        let updatePeerStorySound: (PeerId, PeerMessageSound) -> Signal<Void, NoError> = { peerId, sound in
+        let updatePeerStorySound: (EnginePeer.Id, PeerMessageSound) -> Signal<Void, NoError> = { peerId, sound in
             return context.engine.peers.updatePeerStorySoundInteractive(peerId: peerId, sound: sound) |> deliverOnMainQueue
         }
         
@@ -773,12 +749,9 @@ final class NotificationExceptionsControllerNode: ViewControllerTracingNode {
             })
         }, removeAll: {
             let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            let actionSheet = ActionSheetController(presentationData: presentationData)
-            actionSheet.setItemGroups([ActionSheetItemGroup(items: [
-                ActionSheetTextItem(title: presentationData.strings.Notification_Exceptions_DeleteAllConfirmation),
-                ActionSheetButtonItem(title: presentationData.strings.Notification_Exceptions_DeleteAll, color: .destructive, action: { [weak actionSheet] in
-                    actionSheet?.dismissAnimated()
-                    
+            let alertController = AlertScreen(context: context, text: presentationData.strings.Notification_Exceptions_DeleteAllConfirmation, actions: [
+                AlertScreen.Action(title: presentationData.strings.Common_Cancel),
+                AlertScreen.Action(title: presentationData.strings.Notification_Exceptions_DeleteAll, type: .defaultDestructive, action: {
                     let values = stateValue.with { $0.mode.settings.values }
                     let _ = (context.engine.peers.ensurePeersAreLocallyAvailable(peers: values.map { $0.peer })
                     |> deliverOnMainQueue).start(completed: {
@@ -796,13 +769,9 @@ final class NotificationExceptionsControllerNode: ViewControllerTracingNode {
                         })
                     })
                 })
-            ]), ActionSheetItemGroup(items: [
-                ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                    actionSheet?.dismissAnimated()
-                })
-            ])])
+            ])
             dismissInputImpl?()
-            presentControllerImpl?(actionSheet, nil)
+            presentControllerImpl?(alertController, nil)
         })
         
         self.arguments = arguments
@@ -815,10 +784,10 @@ final class NotificationExceptionsControllerNode: ViewControllerTracingNode {
             self?.view.endEditing(true)
         }
         
-        let preferences = context.account.postbox.preferencesView(keys: [PreferencesKeys.globalNotifications])
-        
+        let preferences = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ApplicationSpecificPreference(key: PreferencesKeys.globalNotifications))
+
         let previousEntriesHolder = Atomic<([NotificationExceptionEntry], PresentationTheme, PresentationStrings)?>(value: nil)
-        
+
         self.listDisposable = (combineLatest(context.sharedContext.presentationData, statePromise.get(), preferences, context.engine.peers.notificationSoundList()) |> deliverOnMainQueue).start(next: { [weak self] presentationData, state, prefs, notificationSoundList in
             let entries = notificationsExceptionEntries(presentationData: presentationData, notificationSoundList: notificationSoundList, state: state)
             let previousEntriesAndPresentationData = previousEntriesHolder.swap((entries, presentationData.theme, presentationData.strings))
@@ -936,7 +905,7 @@ final class NotificationExceptionsControllerNode: ViewControllerTracingNode {
         
         self.searchDisplayController = SearchDisplayController(presentationData: self.presentationData, contentNode: NotificationExceptionsSearchContainerNode(context: self.context, mode: self.stateValue.modify {$0}.mode, arguments: self.arguments!), cancel: { [weak self] in
             self?.requestDeactivateSearch(true)
-        })
+        }, fieldStyle: placeholderNode.fieldStyle)
         
         self.searchDisplayController?.containerLayoutUpdated(containerLayout, navigationBarHeight: navigationBarHeight, transition: .immediate)
         self.searchDisplayController?.activate(insertSubnode: { [weak self, weak placeholderNode] subnode, isSearchBar in
@@ -1007,9 +976,9 @@ private final class NotificationExceptionsSearchContainerNode: SearchDisplayCont
         self.themeAndStringsPromise = Promise((self.presentationData.theme, self.presentationData.strings))
         
         self.dimNode = ASDisplayNode()
-        self.dimNode.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        self.dimNode.backgroundColor = .clear
         
-        self.listNode = ListView()
+        self.listNode = ListViewImpl()
         self.listNode.accessibilityPageScrolledString = { row, count in
             return presentationData.strings.VoiceOver_ScrollStatus(row, count).string
         }
@@ -1069,10 +1038,10 @@ private final class NotificationExceptionsSearchContainerNode: SearchDisplayCont
             
         }
         
-        let preferences = context.account.postbox.preferencesView(keys: [PreferencesKeys.globalNotifications])
-        
+        let preferences = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.ApplicationSpecificPreference(key: PreferencesKeys.globalNotifications))
+
         let previousEntriesHolder = Atomic<([NotificationExceptionEntry], PresentationTheme, PresentationStrings)?>(value: nil)
-        
+
         let stateQuery = stateAndPeers
         |> map { stateAndPeers -> String? in
             return stateAndPeers.1
@@ -1080,7 +1049,7 @@ private final class NotificationExceptionsSearchContainerNode: SearchDisplayCont
         |> distinctUntilChanged
         
         let searchSignal = stateQuery
-        |> mapToSignal { query -> Signal<(PresentationData, NotificationSoundList?, (NotificationExceptionState, String?), PreferencesView, [EngineRenderedPeer]), NoError> in
+        |> mapToSignal { query -> Signal<(PresentationData, NotificationSoundList?, (NotificationExceptionState, String?), EnginePreferencesEntry?, [EngineRenderedPeer]), NoError> in
             var contactsSignal: Signal<[EngineRenderedPeer], NoError> = .single([])
             if let query = query {
                 contactsSignal = context.account.postbox.searchPeers(query: query)

@@ -1,20 +1,8 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 
-
-public struct ChatListFilteringConfiguration: Equatable {
-    public let isEnabled: Bool
-    
-    public init(appConfiguration: AppConfiguration) {
-        var isEnabled = false
-        if let data = appConfiguration.data, let value = data["dialog_filters_enabled"] as? Bool, value {
-            isEnabled = true
-        }
-        self.isEnabled = isEnabled
-    }
-}
 
 public struct ChatListFilterPeerCategories: OptionSet, Hashable {
     public var rawValue: Int32
@@ -119,7 +107,10 @@ public struct ChatListFilterIncludePeers: Equatable, Hashable {
         if self.pinnedPeers.contains(peerId) {
             return false
         }
-        if self.peers.contains(peerId) {
+        if self.peers.contains(peerId) || isLocalOnlyChatListFilterPeer(peerId) {
+            // A local-only peer is deliberately not added to `peers`: it is already in the folder
+            // implicitly, the server can never be told about it, and making it an explicit member
+            // would both surface it in the folder editor and consume a chats-per-folder slot.
             self.pinnedPeers.insert(peerId, at: 0)
             return true
         } else {
@@ -162,7 +153,9 @@ public struct ChatListFilterIncludePeers: Equatable, Hashable {
     
     public mutating func setPeers(_ peers: [PeerId]) {
         self.peers = peers
-        self.pinnedPeers = self.pinnedPeers.filter { peers.contains($0) }
+        // Local-only peers are pinned without being members, and the chat pickers that produce
+        // `peers` cannot represent them, so they must survive a membership edit.
+        self.pinnedPeers = self.pinnedPeers.filter { peers.contains($0) || isLocalOnlyChatListFilterPeer($0) }
     }
 }
 
@@ -170,6 +163,50 @@ extension ChatListFilterIncludePeers {
     init(rawPeers: [PeerId], rawPinnedPeers: [PeerId]) {
         self.peers = rawPinnedPeers + rawPeers.filter { !rawPinnedPeers.contains($0) }
         self.pinnedPeers = rawPinnedPeers
+    }
+}
+
+// Secret chats have no Api.InputPeer representation, so apiInputPeer(_:) drops them from every
+// filter we upload and the server can never send one back. A secret chat that a filter references
+// locally (currently only by being pinned inside the folder) therefore has to be re-grafted onto
+// every server-sourced copy of that filter, or it is silently lost the next time the folder syncs.
+// This mirrors what synchronizePinnedChats does for the root chat list's pinned order.
+func isLocalOnlyChatListFilterPeer(_ peerId: PeerId) -> Bool {
+    return peerId.namespace == Namespaces.Peer.SecretChat
+}
+
+private func mergingLocalOnlyPeerIds(remote: [PeerId], local: [PeerId]) -> [PeerId] {
+    let localOnly = local.enumerated().filter { isLocalOnlyChatListFilterPeer($0.element) }
+    if localOnly.isEmpty {
+        return remote.filter { !isLocalOnlyChatListFilterPeer($0) }
+    }
+    var result = remote.filter { !isLocalOnlyChatListFilterPeer($0) }
+    for (index, peerId) in localOnly {
+        result.insert(peerId, at: min(index, result.count))
+    }
+    return result
+}
+
+extension ChatListFilter {
+    /// Returns `self` (a filter as the server knows it) with the local-only peers of `localFilter`
+    /// restored at their previous positions. Returns `self` unchanged when there are none.
+    func withLocalOnlyPeers(from localFilter: ChatListFilter?) -> ChatListFilter {
+        guard case let .filter(id, title, emoticon, data) = self else {
+            return self
+        }
+        guard let localFilter, case let .filter(_, _, _, localData) = localFilter else {
+            return self
+        }
+        var updatedData = data
+        updatedData.includePeers = ChatListFilterIncludePeers(
+            peers: mergingLocalOnlyPeerIds(remote: data.includePeers.peers, local: localData.includePeers.peers),
+            pinnedPeers: mergingLocalOnlyPeerIds(remote: data.includePeers.pinnedPeers, local: localData.includePeers.pinnedPeers)
+        )
+        updatedData.excludePeers = mergingLocalOnlyPeerIds(remote: data.excludePeers, local: localData.excludePeers)
+        if updatedData == data {
+            return self
+        }
+        return .filter(id: id, title: title, emoticon: emoticon, data: updatedData)
     }
 }
 
@@ -341,11 +378,13 @@ extension ChatListFilter {
         switch apiFilter {
         case .dialogFilterDefault:
             self = .allChats
-        case let .dialogFilter(flags, id, title, emoticon, color, pinnedPeers, includePeers, excludePeers):
+        case let .dialogFilter(dialogFilterData):
+            let (flags, id, title, emoticon, color, pinnedPeers, includePeers, excludePeers) = (dialogFilterData.flags, dialogFilterData.id, dialogFilterData.title, dialogFilterData.emoticon, dialogFilterData.color, dialogFilterData.pinnedPeers, dialogFilterData.includePeers, dialogFilterData.excludePeers)
             let titleText: String
             let titleEntities: [MessageTextEntity]
             switch title {
-            case let .textWithEntities(text, entities):
+            case let .textWithEntities(textWithEntitiesData):
+                let (text, entities) = (textWithEntitiesData.text, textWithEntitiesData.entities)
                 titleText = text
                 titleEntities = messageTextEntitiesFromApiEntities(entities)
             }
@@ -363,22 +402,28 @@ extension ChatListFilter {
                     excludeArchived: (flags & (1 << 13)) != 0,
                     includePeers: ChatListFilterIncludePeers(rawPeers: includePeers.compactMap { peer -> PeerId? in
                         switch peer {
-                        case let .inputPeerUser(userId, _):
+                        case let .inputPeerUser(inputPeerUserData):
+                            let userId = inputPeerUserData.userId
                             return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                        case let .inputPeerChat(chatId):
+                        case let .inputPeerChat(inputPeerChatData):
+                            let chatId = inputPeerChatData.chatId
                             return PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                        case let .inputPeerChannel(channelId, _):
+                        case let .inputPeerChannel(inputPeerChannelData):
+                            let channelId = inputPeerChannelData.channelId
                             return PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                         default:
                             return nil
                         }
                     }, rawPinnedPeers: pinnedPeers.compactMap { peer -> PeerId? in
                         switch peer {
-                        case let .inputPeerUser(userId, _):
+                        case let .inputPeerUser(inputPeerUserData):
+                            let userId = inputPeerUserData.userId
                             return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                        case let .inputPeerChat(chatId):
+                        case let .inputPeerChat(inputPeerChatData):
+                            let chatId = inputPeerChatData.chatId
                             return PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                        case let .inputPeerChannel(channelId, _):
+                        case let .inputPeerChannel(inputPeerChannelData):
+                            let channelId = inputPeerChannelData.channelId
                             return PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                         default:
                             return nil
@@ -386,11 +431,14 @@ extension ChatListFilter {
                     }),
                     excludePeers: excludePeers.compactMap { peer -> PeerId? in
                         switch peer {
-                        case let .inputPeerUser(userId, _):
+                        case let .inputPeerUser(inputPeerUserData):
+                            let userId = inputPeerUserData.userId
                             return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                        case let .inputPeerChat(chatId):
+                        case let .inputPeerChat(inputPeerChatData):
+                            let chatId = inputPeerChatData.chatId
                             return PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                        case let .inputPeerChannel(channelId, _):
+                        case let .inputPeerChannel(inputPeerChannelData):
+                            let channelId = inputPeerChannelData.channelId
                             return PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                         default:
                             return nil
@@ -399,16 +447,18 @@ extension ChatListFilter {
                     color: color.flatMap(PeerNameColor.init(rawValue:))
                 )
             )
-        case let .dialogFilterChatlist(flags, id, title, emoticon, color, pinnedPeers, includePeers):
+        case let .dialogFilterChatlist(dialogFilterChatlistData):
+            let (flags, id, title, emoticon, color, pinnedPeers, includePeers) = (dialogFilterChatlistData.flags, dialogFilterChatlistData.id, dialogFilterChatlistData.title, dialogFilterChatlistData.emoticon, dialogFilterChatlistData.color, dialogFilterChatlistData.pinnedPeers, dialogFilterChatlistData.includePeers)
             let titleText: String
             let titleEntities: [MessageTextEntity]
             switch title {
-            case let .textWithEntities(text, entities):
+            case let .textWithEntities(textWithEntitiesData):
+                let (text, entities) = (textWithEntitiesData.text, textWithEntitiesData.entities)
                 titleText = text
                 titleEntities = messageTextEntitiesFromApiEntities(entities)
             }
             let disableTitleAnimations = (flags & (1 << 28)) != 0
-            
+
             self = .filter(
                 id: id,
                 title: ChatFolderTitle(text: titleText, entities: titleEntities, enableAnimations: !disableTitleAnimations),
@@ -422,22 +472,28 @@ extension ChatListFilter {
                     excludeArchived: false,
                     includePeers: ChatListFilterIncludePeers(rawPeers: includePeers.compactMap { peer -> PeerId? in
                         switch peer {
-                        case let .inputPeerUser(userId, _):
+                        case let .inputPeerUser(inputPeerUserData):
+                            let userId = inputPeerUserData.userId
                             return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                        case let .inputPeerChat(chatId):
+                        case let .inputPeerChat(inputPeerChatData):
+                            let chatId = inputPeerChatData.chatId
                             return PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                        case let .inputPeerChannel(channelId, _):
+                        case let .inputPeerChannel(inputPeerChannelData):
+                            let channelId = inputPeerChannelData.channelId
                             return PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                         default:
                             return nil
                         }
                     }, rawPinnedPeers: pinnedPeers.compactMap { peer -> PeerId? in
                         switch peer {
-                        case let .inputPeerUser(userId, _):
+                        case let .inputPeerUser(inputPeerUserData):
+                            let userId = inputPeerUserData.userId
                             return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                        case let .inputPeerChat(chatId):
+                        case let .inputPeerChat(inputPeerChatData):
+                            let chatId = inputPeerChatData.chatId
                             return PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                        case let .inputPeerChannel(channelId, _):
+                        case let .inputPeerChannel(inputPeerChannelData):
+                            let channelId = inputPeerChannelData.channelId
                             return PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                         default:
                             return nil
@@ -449,7 +505,17 @@ extension ChatListFilter {
             )
         }
     }
-    
+
+    private func apiInputPeerForIncludedFilterPeer(peerId: PeerId, transaction: Transaction) -> Api.InputPeer? {
+        guard let peer = transaction.getPeer(peerId) else {
+            return nil
+        }
+        if let community = peer as? TelegramCommunity, community.collapsedInDialogs != true {
+            return nil
+        }
+        return apiInputPeer(peer)
+    }
+
     func apiFilter(transaction: Transaction) -> Api.DialogFilter? {
         switch self {
         case .allChats:
@@ -466,14 +532,14 @@ extension ChatListFilter {
                 if !title.enableAnimations {
                     flags |= 1 << 28
                 }
-                return .dialogFilterChatlist(flags: flags, id: id, title: .textWithEntities(text: title.text, entities: apiEntitiesFromMessageTextEntities(title.entities, associatedPeers: SimpleDictionary())), emoticon: emoticon, color: data.color?.rawValue, pinnedPeers: data.includePeers.pinnedPeers.compactMap { peerId -> Api.InputPeer? in
-                    return transaction.getPeer(peerId).flatMap(apiInputPeer)
+                return .dialogFilterChatlist(.init(flags: flags, id: id, title: .textWithEntities(.init(text: title.text, entities: apiEntitiesFromMessageTextEntities(title.entities, associatedPeers: SimpleDictionary()))), emoticon: emoticon, color: data.color?.rawValue, pinnedPeers: data.includePeers.pinnedPeers.compactMap { peerId -> Api.InputPeer? in
+                    return self.apiInputPeerForIncludedFilterPeer(peerId: peerId, transaction: transaction)
                 }, includePeers: data.includePeers.peers.compactMap { peerId -> Api.InputPeer? in
                     if data.includePeers.pinnedPeers.contains(peerId) {
                         return nil
                     }
-                    return transaction.getPeer(peerId).flatMap(apiInputPeer)
-                })
+                    return self.apiInputPeerForIncludedFilterPeer(peerId: peerId, transaction: transaction)
+                }))
             } else {
                 var flags: Int32 = 0
                 if data.excludeMuted {
@@ -495,16 +561,16 @@ extension ChatListFilter {
                 if !title.enableAnimations {
                     flags |= 1 << 28
                 }
-                return .dialogFilter(flags: flags, id: id, title: .textWithEntities(text: title.text, entities: apiEntitiesFromMessageTextEntities(title.entities, associatedPeers: SimpleDictionary())), emoticon: emoticon, color: data.color?.rawValue, pinnedPeers: data.includePeers.pinnedPeers.compactMap { peerId -> Api.InputPeer? in
-                    return transaction.getPeer(peerId).flatMap(apiInputPeer)
+                return .dialogFilter(.init(flags: flags, id: id, title: .textWithEntities(.init(text: title.text, entities: apiEntitiesFromMessageTextEntities(title.entities, associatedPeers: SimpleDictionary()))), emoticon: emoticon, color: data.color?.rawValue, pinnedPeers: data.includePeers.pinnedPeers.compactMap { peerId -> Api.InputPeer? in
+                    return self.apiInputPeerForIncludedFilterPeer(peerId: peerId, transaction: transaction)
                 }, includePeers: data.includePeers.peers.compactMap { peerId -> Api.InputPeer? in
                     if data.includePeers.pinnedPeers.contains(peerId) {
                         return nil
                     }
-                    return transaction.getPeer(peerId).flatMap(apiInputPeer)
+                    return self.apiInputPeerForIncludedFilterPeer(peerId: peerId, transaction: transaction)
                 }, excludePeers: data.excludePeers.compactMap { peerId -> Api.InputPeer? in
                     return transaction.getPeer(peerId).flatMap(apiInputPeer)
-                })
+                }))
             }
         }
     }
@@ -514,7 +580,9 @@ public enum RequestUpdateChatListFilterError {
     case generic
 }
 
-func _internal_requestUpdateChatListFilter(postbox: Postbox, network: Network, id: Int32, filter: ChatListFilter?) -> Signal<Never, RequestUpdateChatListFilterError> {
+/// `retryingTransientErrors`: the folders' sync asks a transient error again with the account's backoff, so only a
+/// definite answer fails it (M6's O-6); an interactive call fails on any error, as before.
+func _internal_requestUpdateChatListFilter(postbox: Postbox, network: Network, id: Int32, filter: ChatListFilter?, retryingTransientErrors: Bool = false, once: SyncCoreOutboxAttempt? = nil) -> Signal<Never, RequestUpdateChatListFilterError> {
     return postbox.transaction { transaction -> Api.DialogFilter? in
         return filter?.apiFilter(transaction: transaction)
     }
@@ -524,7 +592,13 @@ func _internal_requestUpdateChatListFilter(postbox: Postbox, network: Network, i
         if inputFilter != nil {
             flags |= 1 << 0
         }
-        return network.request(Api.functions.messages.updateDialogFilter(flags: flags, id: id, filter: inputFilter))
+        var request = network.request(Api.functions.messages.updateDialogFilter(flags: flags, id: id, filter: inputFilter))
+        if retryingTransientErrors {
+            request = requestRetryingTransientErrors(request, once: once, logTag: "SynchronizeChatListFilters", describe: {
+                return "messages.updateDialogFilter \(id)"
+            })
+        }
+        return request
         |> mapError { _ -> RequestUpdateChatListFilterError in
             return .generic
         }
@@ -552,15 +626,18 @@ private enum RequestChatListFiltersError {
     case generic
 }
 
-private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, network: Network) -> Signal<([ChatListFilter], Bool), RequestChatListFiltersError> {
-    return network.request(Api.functions.messages.getDialogFilters())
+private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, network: Network, once: SyncCoreOutboxAttempt? = nil) -> Signal<([ChatListFilter], Bool), RequestChatListFiltersError> {
+    // The folders' sync's own fetch: a transient error is asked again with the backoff, a definite answer ends the sync,
+    // logged (M6's O-6).
+    return requestRetryingTransientErrors(network.request(Api.functions.messages.getDialogFilters()), once: once, logTag: "SynchronizeChatListFilters", describe: { "messages.getDialogFilters" })
     |> mapError { _ -> RequestChatListFiltersError in
         return .generic
     }
     |> mapToSignal { result -> Signal<([ChatListFilter], Bool), RequestChatListFiltersError> in
         return postbox.transaction { transaction -> ([ChatListFilter], [Api.InputPeer], [Api.InputPeer], Bool) in
             switch result {
-            case let .dialogFilters(flags, apiFilters):
+            case let .dialogFilters(dialogFiltersData):
+                let (flags, apiFilters) = (dialogFiltersData.flags, dialogFiltersData.filters)
                 let tagsEnabled = (flags & (1 << 0)) != 0
                 
                 var filters: [ChatListFilter] = []
@@ -574,15 +651,19 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
                     switch apiFilter {
                     case .dialogFilterDefault:
                         break
-                    case let .dialogFilter(_, _, _, _, _, pinnedPeers, includePeers, excludePeers):
+                    case let .dialogFilter(dialogFilterData):
+                        let (pinnedPeers, includePeers, excludePeers) = (dialogFilterData.pinnedPeers, dialogFilterData.includePeers, dialogFilterData.excludePeers)
                         for peer in pinnedPeers + includePeers + excludePeers {
                             var peerId: PeerId?
                             switch peer {
-                            case let .inputPeerUser(userId, _):
+                            case let .inputPeerUser(inputPeerUserData):
+                                let userId = inputPeerUserData.userId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                            case let .inputPeerChat(chatId):
+                            case let .inputPeerChat(inputPeerChatData):
+                                let chatId = inputPeerChatData.chatId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                            case let .inputPeerChannel(channelId, _):
+                            case let .inputPeerChannel(inputPeerChannelData):
+                                let channelId = inputPeerChannelData.channelId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                             default:
                                 break
@@ -594,15 +675,18 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
                                 }
                             }
                         }
-                        
+
                         for peer in pinnedPeers {
                             var peerId: PeerId?
                             switch peer {
-                            case let .inputPeerUser(userId, _):
+                            case let .inputPeerUser(inputPeerUserData):
+                                let userId = inputPeerUserData.userId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                            case let .inputPeerChat(chatId):
+                            case let .inputPeerChat(inputPeerChatData):
+                                let chatId = inputPeerChatData.chatId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                            case let .inputPeerChannel(channelId, _):
+                            case let .inputPeerChannel(inputPeerChannelData):
+                                let channelId = inputPeerChannelData.channelId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                             default:
                                 break
@@ -614,15 +698,19 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
                                 }
                             }
                         }
-                    case let .dialogFilterChatlist(_, _, _, _, _, pinnedPeers, includePeers):
+                    case let .dialogFilterChatlist(dialogFilterChatlistData):
+                        let (pinnedPeers, includePeers) = (dialogFilterChatlistData.pinnedPeers, dialogFilterChatlistData.includePeers)
                         for peer in pinnedPeers + includePeers {
                             var peerId: PeerId?
                             switch peer {
-                            case let .inputPeerUser(userId, _):
+                            case let .inputPeerUser(inputPeerUserData):
+                                let userId = inputPeerUserData.userId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                            case let .inputPeerChat(chatId):
+                            case let .inputPeerChat(inputPeerChatData):
+                                let chatId = inputPeerChatData.chatId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                            case let .inputPeerChannel(channelId, _):
+                            case let .inputPeerChannel(inputPeerChannelData):
+                                let channelId = inputPeerChannelData.channelId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                             default:
                                 break
@@ -634,15 +722,18 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
                                 }
                             }
                         }
-                        
+
                         for peer in pinnedPeers {
                             var peerId: PeerId?
                             switch peer {
-                            case let .inputPeerUser(userId, _):
+                            case let .inputPeerUser(inputPeerUserData):
+                                let userId = inputPeerUserData.userId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
-                            case let .inputPeerChat(chatId):
+                            case let .inputPeerChat(inputPeerChatData):
+                                let chatId = inputPeerChatData.chatId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(chatId))
-                            case let .inputPeerChannel(channelId, _):
+                            case let .inputPeerChannel(inputPeerChannelData):
+                                let channelId = inputPeerChannelData.channelId
                                 peerId = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(channelId))
                             default:
                                 break
@@ -668,13 +759,16 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
             var missingGroups: [Int64] = []
             for peer in missingPeers {
                 switch peer {
-                case let .inputPeerUser(userId, accessHash):
-                    missingUsers.append(.inputUser(userId: userId, accessHash: accessHash))
+                case let .inputPeerUser(inputPeerUserData):
+                    let (userId, accessHash) = (inputPeerUserData.userId, inputPeerUserData.accessHash)
+                    missingUsers.append(.inputUser(.init(userId: userId, accessHash: accessHash)))
                 case .inputPeerSelf:
                     missingUsers.append(.inputUserSelf)
-                case let .inputPeerChannel(channelId, accessHash):
-                    missingChannels.append(.inputChannel(channelId: channelId, accessHash: accessHash))
-                case let .inputPeerChat(id):
+                case let .inputPeerChannel(inputPeerChannelData):
+                    let (channelId, accessHash) = (inputPeerChannelData.channelId, inputPeerChannelData.accessHash)
+                    missingChannels.append(.inputChannel(.init(channelId: channelId, accessHash: accessHash)))
+                case let .inputPeerChat(inputPeerChatData):
+                    let id = inputPeerChatData.chatId
                     missingGroups.append(id)
                 case .inputPeerEmpty:
                     break
@@ -713,7 +807,11 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
                         if let result = result {
                             let parsedPeers: AccumulatedPeers
                             switch result {
-                            case .chats(let chats), .chatsSlice(_, let chats):
+                            case let .chats(chatsData):
+                                let chats = chatsData.chats
+                                parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: [])
+                            case let .chatsSlice(chatsSliceData):
+                                let chats = chatsSliceData.chats
                                 parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: [])
                             }
                             updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
@@ -737,7 +835,11 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
                         if let result = result {
                             let parsedPeers: AccumulatedPeers
                             switch result {
-                            case .chats(let chats), .chatsSlice(_, let chats):
+                            case let .chats(chatsData):
+                                let chats = chatsData.chats
+                                parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: [])
+                            case let .chatsSlice(chatsSliceData):
+                                let chats = chatsSliceData.chats
                                 parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: [])
                             }
                             updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
@@ -779,12 +881,26 @@ private func requestChatListFilters(accountPeerId: PeerId, postbox: Postbox, net
 }
 
 private func loadAndStorePeerChatInfos(accountPeerId: PeerId, postbox: Postbox, network: Network, peers: [Api.InputPeer]) -> Signal<Never, NoError> {
-    let signal = network.request(Api.functions.messages.getPeerDialogs(peers: peers.map(Api.InputDialogPeer.inputDialogPeer(peer:))))
-    |> map(Optional.init)
-        
-    return signal
-    |> `catch` { _ -> Signal<Api.messages.PeerDialogs?, NoError> in
-        return .single(nil)
+    // The counter changes noted before the request goes out: a key changed since takes nothing from the answer.
+    let counterMark = Atomic<Int64?>(value: nil)
+    return postbox.transaction { transaction -> [Api.InputDialogPeer] in
+        let _ = counterMark.swap(transaction.messageCounterChangeMark())
+        return peers.map { peer -> Api.InputDialogPeer in
+            if case let .inputPeerChannel(inputPeerChannelData) = peer {
+                let peerId = peerIdFromApiCommunityId(inputPeerChannelData.channelId)
+                if let peer = transaction.getPeer(peerId) as? TelegramCommunity, let inputChannel = apiInputChannel(peer) {
+                    return .inputDialogPeerCommunity(.init(community: inputChannel))
+                }
+            }
+            return .inputDialogPeer(.init(peer: peer))
+        }
+    }
+    |> mapToSignal { inputDialogPeers -> Signal<Api.messages.PeerDialogs?, NoError> in
+        return network.request(Api.functions.messages.getPeerDialogs(peers: inputDialogPeers))
+        |> map(Optional.init)
+        |> `catch` { _ -> Signal<Api.messages.PeerDialogs?, NoError> in
+            return .single(nil)
+        }
     }
     |> mapToSignal { result -> Signal<Never, NoError> in
         guard let result = result else {
@@ -795,18 +911,22 @@ private func loadAndStorePeerChatInfos(accountPeerId: PeerId, postbox: Postbox, 
             var notificationSettings: [PeerId: PeerNotificationSettings] = [:]
             var ttlPeriods: [PeerId: CachedPeerAutoremoveTimeout] = [:]
             var channelStates: [PeerId: Int32] = [:]
+            // The channels this answer gives their first state: written once their tops are stored (R1).
+            var newChannelStates: [PeerId: (pts: Int32, top: Int32)] = [:]
             
             let parsedPeers: AccumulatedPeers
             
             switch result {
-            case let .peerDialogs(dialogs, messages, chats, users, _):
+            case let .peerDialogs(peerDialogsData):
+                let (dialogs, messages, chats, users, _) = (peerDialogsData.dialogs, peerDialogsData.messages, peerDialogsData.chats, peerDialogsData.users, peerDialogsData.state)
                 parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: users)
                 
                 var topMessageIds = Set<MessageId>()
                 
                 for dialog in dialogs {
                     switch dialog {
-                    case let .dialog(_, peer, topMessage, readInboxMaxId, readOutboxMaxId, unreadCount, unreadMentionsCount, unreadReactionsCount, notifySettings, pts, _, folderId, ttlPeriod):
+                    case let .dialog(dialogData):
+                        let (peer, topMessage, readInboxMaxId, readOutboxMaxId, unreadCount, unreadMentionsCount, unreadReactionsCount, unreadPollVoteCount, notifySettings, pts, folderId, ttlPeriod) = (dialogData.peer, dialogData.topMessage, dialogData.readInboxMaxId, dialogData.readOutboxMaxId, dialogData.unreadCount, dialogData.unreadMentionsCount, dialogData.unreadReactionsCount, dialogData.unreadPollVotesCount, dialogData.notifySettings, dialogData.pts, dialogData.folderId, dialogData.ttlPeriod)
                         let peerId = peer.peerId
                         
                         if topMessage != 0 {
@@ -862,17 +982,23 @@ private func loadAndStorePeerChatInfos(accountPeerId: PeerId, postbox: Postbox, 
                         
                         ttlPeriods[peer.peerId] = .known(ttlPeriod.flatMap(CachedPeerAutoremoveTimeout.Value.init(peerValue:)))
                         
-                        transaction.resetIncomingReadStates([peerId: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: readInboxMaxId, maxOutgoingReadId: readOutboxMaxId, maxKnownId: topMessage, count: unreadCount, markedUnread: false)]])
+                        // A channel the account is not a member of keeps no read state (NonMemberChannelReadState.swift).
+                        if dialogReadStateIsKept(peerId: peerId, responseChats: chats, storedPeer: transaction.getPeer(peerId)) {
+                            // A local read the server has not got yet is kept, and pushed (R-3).
+                            resetIncomingReadStatesKeepingLocalMarks(transaction: transaction, [peerId: [Namespaces.Message.Cloud: .idBased(maxIncomingReadId: readInboxMaxId, maxOutgoingReadId: readOutboxMaxId, maxKnownId: topMessage, count: unreadCount, markedUnread: false)]], context: "chat filter dialogs")
+                        }
                         
-                        transaction.replaceMessageTagSummary(peerId: peerId, threadId: nil, tagMask: .unseenPersonalMessage, namespace: Namespaces.Message.Cloud, customTag: nil, count: unreadMentionsCount, maxId: topMessage)
-                        transaction.replaceMessageTagSummary(peerId: peerId, threadId: nil, tagMask: .unseenReaction, namespace: Namespaces.Message.Cloud, customTag: nil, count: unreadReactionsCount, maxId: topMessage)
+                        writeServerMessageCounters(transaction: transaction, peerId: peerId, threadId: nil, topMessageId: topMessage, counters: ServerMessageCounters(mentions: unreadMentionsCount, reactions: unreadReactionsCount, pollVotes: unreadPollVoteCount), kind: .page, pageMark: counterMark.with { $0 }, aheadPts: messageCounterAheadPts(transaction: transaction, peerId: peerId, answerPts: pts))
                         
                         if let pts = pts {
                             if transaction.getPeerChatState(peerId) == nil {
-                                transaction.setPeerChatState(peerId, state: ChannelState(pts: pts, invalidatedPts: nil, synchronizedUntilMessageId: nil))
+                                newChannelStates[peerId] = (pts, topMessage)
                             }
                             channelStates[peer.peerId] = pts
                         }
+                    case let .dialogCommunity(dialogCommunityData):
+                        let peerId = peerIdFromApiCommunityId(dialogCommunityData.communityId)
+                        notificationSettings[peerId] = TelegramPeerNotificationSettings(apiSettings: dialogCommunityData.notifySettings)
                     case .dialogFolder:
                         assertionFailure()
                         break
@@ -903,6 +1029,17 @@ private func loadAndStorePeerChatInfos(accountPeerId: PeerId, postbox: Postbox, 
                         let _ = transaction.addMessages([message], location: topMessageIds.contains(id) ? .UpperHistoryBlock : .Random)
                     }
                 }
+
+                for (peerId, state) in newChannelStates {
+                    // The dialog's top is the channel's anchor (F-1), its history below unknown (R1). Written after the
+                    // top's store, which would otherwise read the anchor as already there and hole nothing below it.
+                    transaction.setPeerChatState(peerId, state: ChannelState(pts: state.pts, invalidatedPts: nil, synchronizedUntilMessageId: state.top == 0 ? nil : state.top))
+                    if state.top != 0 {
+                        setHistoryAnchorFromDialogTop(transaction: transaction, peerId: peerId, topMessageId: state.top)
+                    }
+                }
+                // A private chat or basic group without an anchor takes its dialog's top (R1).
+                setFirstHistoryAnchorsFromDialogTops(transaction: transaction, tops: Dictionary(topMessageIds.map { ($0.peerId, $0.id) }, uniquingKeysWith: max))
             }
             
             updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
@@ -1156,6 +1293,39 @@ func updateChatListFiltersState(transaction: Transaction, _ f: (ChatListFiltersS
     return result ?? .default
 }
 
+/// The account's folders a first launch's batch carried (M8b; the owner, 2026-11-10: "First load the folder tabs in
+/// that batch"), so the chat list's folder tabs show with its first page.
+struct FirstLaunchFolders {
+    let filters: [ChatListFilter]
+    let displayTags: Bool
+
+    init(_ answer: Api.messages.DialogFilters) {
+        switch answer {
+        case let .dialogFilters(data):
+            self.filters = data.filters.map(ChatListFilter.init(apiFilter:))
+            self.displayTags = (data.flags & (1 << 0)) != 0
+        }
+    }
+}
+
+/// Stores a first launch's folders in its write's transaction, as the folders' sync stores an answer into a store that
+/// never synced them (`synchronizeChatListFilters`: the server's folders, and the same as the stored base). A store
+/// that synced them, or has folders of its own, is left to that sync, which merges against its base. The peers the
+/// folders name are not resolved first: the folders' sync, which still runs, does it.
+func storeFirstLaunchFolders(transaction: Transaction, _ folders: FirstLaunchFolders) {
+    let _ = updateChatListFiltersState(transaction: transaction, { state in
+        guard state.remoteFilters == nil, state.filters.isEmpty else {
+            return state
+        }
+        var state = state
+        state.filters = folders.filters
+        state.remoteFilters = folders.filters
+        state.displayTags = folders.displayTags
+        state.remoteDisplayTags = folders.displayTags
+        return state
+    })
+}
+
 public struct ChatListFeaturedFilter: Codable, Equatable {
     public var title: ChatFolderTitle
     public var description: String
@@ -1258,6 +1428,26 @@ func _internal_unmarkChatListFeaturedFiltersAsSeen(transaction: Transaction) {
     })
 }
 
+/// The suggested folders as the featured state's list, whether they were seen kept.
+private func storeChatListFeaturedFilters(transaction: Transaction, result: [Api.DialogFilterSuggested]) {
+    transaction.updatePreferencesEntry(key: PreferencesKeys.chatListFiltersFeaturedState, { entry in
+        var state = entry?.get(ChatListFiltersFeaturedState.self) ?? ChatListFiltersFeaturedState(filters: [], isSeen: false)
+        state.filters = result.compactMap { item -> ChatListFeaturedFilter? in
+            switch item {
+            case let .dialogFilterSuggested(dialogFilterSuggestedData):
+                let (filter, description) = (dialogFilterSuggestedData.filter, dialogFilterSuggestedData.description)
+                let parsedFilter = ChatListFilter(apiFilter: filter)
+                if case let .filter(_, title, _, data) = parsedFilter {
+                    return ChatListFeaturedFilter(title: title, description: description, data: data)
+                } else {
+                    return nil
+                }
+            }
+        }
+        return PreferencesEntry(state)
+    })
+}
+
 func _internal_updateChatListFeaturedFilters(postbox: Postbox, network: Network) -> Signal<Never, NoError> {
     return network.request(Api.functions.messages.getSuggestedDialogFilters())
     |> `catch` { _ -> Signal<[Api.DialogFilterSuggested], NoError> in
@@ -1265,23 +1455,26 @@ func _internal_updateChatListFeaturedFilters(postbox: Postbox, network: Network)
     }
     |> mapToSignal { result -> Signal<Never, NoError> in
         return postbox.transaction { transaction -> Void in
-            transaction.updatePreferencesEntry(key: PreferencesKeys.chatListFiltersFeaturedState, { entry in
-                var state = entry?.get(ChatListFiltersFeaturedState.self) ?? ChatListFiltersFeaturedState(filters: [], isSeen: false)
-                state.filters = result.compactMap { item -> ChatListFeaturedFilter? in
-                    switch item {
-                    case let .dialogFilterSuggested(filter, description):
-                        let parsedFilter = ChatListFilter(apiFilter: filter)
-                        if case let .filter(_, title, _, data) = parsedFilter {
-                            return ChatListFeaturedFilter(title: title, description: description, data: data)
-                        } else {
-                            return nil
-                        }
-                    }
-                }
-                return PreferencesEntry(state)
-            })
+            storeChatListFeaturedFilters(transaction: transaction, result: result)
         }
         |> ignoreValues
+    }
+}
+
+/// One refresh of the suggested folders (launch sync time, Part 4b): `messages.getSuggestedDialogFilters`, stored, then
+/// the outcome. Unlike the old path's fetch, an error writes nothing (it stored an empty list).
+func synchronizeSuggestedChatListFiltersOnce(postbox: Postbox, network: Network) -> Signal<RefreshOutcome, NoError> {
+    return refreshAnswer(network.request(Api.functions.messages.getSuggestedDialogFilters()))
+    |> mapToSignal { answer -> Signal<RefreshOutcome, NoError> in
+        switch answer {
+        case let .error(error):
+            return .single(refreshOutcome(failure: error))
+        case let .value(result):
+            return postbox.transaction { transaction -> RefreshOutcome in
+                storeChatListFeaturedFilters(transaction: transaction, result: result)
+                return .answered(nextMillis: nil)
+            }
+        }
     }
 }
 
@@ -1312,17 +1505,26 @@ private enum SynchronizeChatListFiltersOperationContent: PostboxCoding {
 
 final class SynchronizeChatListFiltersOperation: PostboxCoding {
     fileprivate let content: SynchronizeChatListFiltersOperationContent
+    /// A pull (the loop's start, the state replay asking for one): the server's folders fetched, no local edit to push;
+    /// the priority hold keeps it while a catch-up runs (launch sync time, Part 4c). Stored under `pl` only when true, so
+    /// an edit's entry is encoded as before and every entry an older build wrote reads as an edit.
+    let isPull: Bool
     
-    fileprivate init(content: SynchronizeChatListFiltersOperationContent) {
+    fileprivate init(content: SynchronizeChatListFiltersOperationContent, isPull: Bool = false) {
         self.content = content
+        self.isPull = isPull
     }
     
     init(decoder: PostboxDecoder) {
         self.content = decoder.decodeObjectForKey("c", decoder: { SynchronizeChatListFiltersOperationContent(decoder: $0) }) as! SynchronizeChatListFiltersOperationContent
+        self.isPull = decoder.decodeOptionalInt32ForKey("pl") == 1
     }
     
     func encode(_ encoder: PostboxEncoder) {
         encoder.encodeObject(self.content, forKey: "c")
+        if self.isPull {
+            encoder.encodeInt32(1, forKey: "pl")
+        }
     }
 }
 
@@ -1388,7 +1590,10 @@ private func withTakenOperation(postbox: Postbox, peerId: PeerId, tag: PeerOpera
     |> switchToLatest
 }
 
-func requestChatListFiltersSync(transaction: Transaction) {
+/// Asks for a folders sync. `isPull`: a fetch of the server's folders with no local edit behind it (the loop's start,
+/// the state replay's request); an edit's sync replacing a stored pull makes the one entry an edit, and a pull replacing a
+/// stored edit leaves it one (launch sync time, Part 4c: the priority hold keeps only a pull).
+func requestChatListFiltersSync(transaction: Transaction, isPull: Bool = false) {
     let tag: PeerOperationLogTag = OperationLogTags.SynchronizeChatListFilters
     let peerId = PeerId(0)
     
@@ -1400,11 +1605,13 @@ func requestChatListFiltersSync(transaction: Transaction) {
         return false
     })
     
+    var keepsAnEdit = false
     if let (topOperation, topLocalIndex) = topOperation, case .sync = topOperation.content {
+        keepsAnEdit = !topOperation.isPull
         let _ = transaction.operationLogRemoveEntry(peerId: peerId, tag: tag, tagLocalIndex: topLocalIndex)
     }
     
-    transaction.operationLogAddEntry(peerId: peerId, tag: tag, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: SynchronizeChatListFiltersOperation(content: .sync))
+    transaction.operationLogAddEntry(peerId: peerId, tag: tag, tagLocalIndex: .automatic, tagMergedIndex: .automatic, contents: SynchronizeChatListFiltersOperation(content: .sync, isPull: isPull && !keepsAnEdit))
 }
 
 func _internal_chatListFiltersAreSynced(postbox: Postbox) -> Signal<Bool, NoError> {
@@ -1415,11 +1622,35 @@ func _internal_chatListFiltersAreSynced(postbox: Postbox) -> Signal<Bool, NoErro
     |> distinctUntilChanged
 }
 
-func managedChatListFilters(postbox: Postbox, network: Network, accountPeerId: PeerId) -> Signal<Void, NoError> {
+/// On the core path (`stateManager` with the Lean sync core on) the entries go to the outbox's machine, one slot merged
+/// against the stored base (M6b); otherwise each runs here.
+func managedChatListFilters(postbox: Postbox, network: Network, accountPeerId: PeerId, stateManager: AccountStateManager? = nil) -> Signal<Void, NoError> {
+    if let stateManager, stateManager.usesLeanSyncCore {
+        return Signal { _ in
+            // The suggested folders are the refresh machine's on the core path (`synchronizeSuggestedChatListFiltersOnce`;
+            // the main app's `AccountTaskManager` hands the machine its environment and starts this loop).
+            let _ = postbox.transaction({ transaction in
+                requestChatListFiltersSync(transaction: transaction, isPull: true)
+            }).start()
+            let disposable = syncCoreOutboxLoop(postbox: postbox, stateManager: stateManager, tag: .chatListFilters, runner: SyncCoreOutboxRunner(pick: .oldest, isPull: { contents in
+                return (contents as? SynchronizeChatListFiltersOperation)?.isPull == true
+            }, run: { transaction, entries, _, attempt in
+                guard let operation = entries.first?.contents as? SynchronizeChatListFiltersOperation else {
+                    return .complete()
+                }
+                return synchronizeChatListFilters(transaction: transaction, accountPeerId: accountPeerId, postbox: postbox, network: network, operation: operation, once: attempt)
+                |> map { _ -> Void in
+                }
+            })).start()
+            return ActionDisposable {
+                disposable.dispose()
+            }
+        }
+    }
     return Signal { _ in
         let updateFeaturedDisposable = _internal_updateChatListFeaturedFilters(postbox: postbox, network: network).start()
         let _ = postbox.transaction({ transaction in
-            requestChatListFiltersSync(transaction: transaction)
+            requestChatListFiltersSync(transaction: transaction, isPull: true)
         }).start()
         
         let tag: PeerOperationLogTag = OperationLogTags.SynchronizeChatListFilters
@@ -1471,7 +1702,7 @@ func managedChatListFilters(postbox: Postbox, network: Network, accountPeerId: P
     }
 }
 
-private func synchronizeChatListFilters(transaction: Transaction, accountPeerId: PeerId, postbox: Postbox, network: Network, operation: SynchronizeChatListFiltersOperation) -> Signal<Never, NoError> {
+func synchronizeChatListFilters(transaction: Transaction, accountPeerId: PeerId, postbox: Postbox, network: Network, operation: SynchronizeChatListFiltersOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Never, NoError> {
     switch operation.content {
     case .sync:
         let settings = transaction.getPreferencesEntry(key: PreferencesKeys.chatListFilters)?.get(ChatListFiltersState.self) ?? ChatListFiltersState.default
@@ -1480,7 +1711,7 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
         let localDisplayTags = settings.displayTags
         let locallyKnownRemoteDisplayTags = settings.remoteDisplayTags ?? false
         
-        return requestChatListFilters(accountPeerId: accountPeerId, postbox: postbox, network: network)
+        return requestChatListFilters(accountPeerId: accountPeerId, postbox: postbox, network: network, once: once)
         |> `catch` { _ -> Signal<([ChatListFilter], Bool), NoError> in
             return .complete()
         }
@@ -1489,8 +1720,12 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
                 return postbox.transaction { transaction -> Void in
                     let _ = updateChatListFiltersState(transaction: transaction, { state in
                         var state = state
-                        state.filters = remoteFilters
-                        state.remoteFilters = state.filters
+                        let currentFilters = state.filters
+                        let serverFilters = remoteFilters.map { remoteFilter in
+                            return remoteFilter.withLocalOnlyPeers(from: currentFilters.first(where: { $0.id == remoteFilter.id }))
+                        }
+                        state.filters = chatListFiltersMergedOntoCurrent(current: currentFilters, read: localFilters, merged: serverFilters)
+                        state.remoteFilters = serverFilters
                         state.displayTags = remoteTagsEnabled
                         state.remoteDisplayTags = state.displayTags
                         return state
@@ -1514,21 +1749,77 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
             for id in remotelyAddedFilters {
                 if let filter = remoteFilters.first(where: { $0.id == id }) {
                     if let index = mergedFilters.firstIndex(where: { $0.id == id }) {
-                        mergedFilters[index] = filter
+                        mergedFilters[index] = filter.withLocalOnlyPeers(from: mergedFilters[index])
                     } else {
                         mergedFilters.append(filter)
                     }
                 }
             }
-            
+
+            // A three-way merge against the stored base (the truth server's chat folders, finding A; owner, 2026-11-04:
+            // "Three-way merge (Recommended)"): a folder the app did not change (its copy is the base's) takes the
+            // server's, and the order is the app's only when the app reordered, otherwise the server's, the folders only
+            // the app has after it. The app reordered when its order is not the base's (of the folders it still has)
+            // followed by the folders it made, which a new folder is appended as. Merged against the server alone, a
+            // sync of any local change sent the app's stale copy of every folder and order changed elsewhere.
+            for index in mergedFilters.indices {
+                let filter = mergedFilters[index]
+                if let base = locallyKnownRemoteFilters.first(where: { $0.id == filter.id }), base == filter, let remote = remoteFilters.first(where: { $0.id == filter.id }) {
+                    mergedFilters[index] = remote.withLocalOnlyPeers(from: filter)
+                }
+            }
+            let localFilterIds = localFilters.map { $0.id }
+            let reorderedLocally = localFilterIds != locallyKnownRemoteFilterIds.filter { localFilterIds.contains($0) } + localFilterIds.filter { !locallyKnownRemoteFilterIds.contains($0) }
+            if !reorderedLocally {
+                let remotePosition: (ChatListFilter) -> Int? = { filter in
+                    return remoteFilterIds.firstIndex(of: filter.id)
+                }
+                let onServer = mergedFilters.filter { remotePosition($0) != nil }.sorted(by: { remotePosition($0)! < remotePosition($1)! })
+                mergedFilters = onServer + mergedFilters.filter { remotePosition($0) == nil }
+            }
+
             let mergedFilterIds = mergedFilters.map { $0.id }
+            
+            // What the server has once the calls below have run: only the calls that succeeded move the stored base
+            // (`remoteFilters`, `remoteDisplayTags`), so a failed change is sent again by the next sync (M6's O-4: the
+            // base was set to the merged result whatever the calls answered, and the change was never retried).
+            let succeededDeletions = Atomic<Set<Int32>>(value: Set())
+            let succeededUpdates = Atomic<Set<Int32>>(value: Set())
+            let reorderSucceeded = Atomic<Bool>(value: false)
+            let tagsSucceeded = Atomic<Bool>(value: false)
+            var deletedIds = Set<Int32>()
+            var updatedIds = Set<Int32>()
+            
+            // Each answered call moves the stored base at once (the truth server's chat folders, finding K; owner,
+            // 2026-11-04: "Store per answer (Recommended)"), so an app killed before the sync's end still knows what the
+            // server holds; the last transaction below stores the same base, computed from every answer, as before. The
+            // base moved only there, so a kill in between lost every answered call (a folder deleted elsewhere
+            // meanwhile was then sent again as new, a local deletion undone).
+            let storeAnswered: (@escaping (inout ChatListFiltersState) -> Void) -> Signal<Never, NoError> = { f in
+                return postbox.transaction { transaction -> Void in
+                    let _ = updateChatListFiltersState(transaction: transaction, { state in
+                        var state = state
+                        f(&state)
+                        return state
+                    })
+                }
+                |> ignoreValues
+            }
             
             var deleteSignals: Signal<Never, NoError> = .complete()
             for filter in remoteFilters {
                 if !mergedFilterIds.contains(where: { $0 == filter.id }) {
+                    let id = filter.id
+                    deletedIds.insert(id)
                     deleteSignals = deleteSignals
                     |> then(
-                        _internal_requestUpdateChatListFilter(postbox: postbox, network: network, id: filter.id, filter: nil)
+                        _internal_requestUpdateChatListFilter(postbox: postbox, network: network, id: filter.id, filter: nil, retryingTransientErrors: true, once: once)
+                        |> afterCompleted {
+                            let _ = succeededDeletions.modify { $0.union([id]) }
+                        }
+                        |> then(storeAnswered({ state in
+                            state.remoteFilters = (state.remoteFilters ?? []).filter { $0.id != id }
+                        }) |> castError(RequestUpdateChatListFilterError.self))
                         |> `catch` { _ -> Signal<Never, NoError> in
                             return .complete()
                         }
@@ -1541,14 +1832,28 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
             for filter in mergedFilters {
                 let updated: Bool
                 if let index = remoteFilters.firstIndex(where: { $0.id == filter.id }) {
-                    updated = remoteFilters[index] != filter
+                    updated = remoteFilters[index].withLocalOnlyPeers(from: filter) != filter
                 } else {
                     updated = true
                 }
                 if updated {
+                    let id = filter.id
+                    updatedIds.insert(id)
                     addSignals = addSignals
                     |> then(
-                        _internal_requestUpdateChatListFilter(postbox: postbox, network: network, id: filter.id, filter: filter)
+                        _internal_requestUpdateChatListFilter(postbox: postbox, network: network, id: filter.id, filter: filter, retryingTransientErrors: true, once: once)
+                        |> afterCompleted {
+                            let _ = succeededUpdates.modify { $0.union([id]) }
+                        }
+                        |> then(storeAnswered({ state in
+                            var base = state.remoteFilters ?? []
+                            if let index = base.firstIndex(where: { $0.id == id }) {
+                                base[index] = filter
+                            } else {
+                                base.append(filter)
+                            }
+                            state.remoteFilters = base
+                        }) |> castError(RequestUpdateChatListFilterError.self))
                         |> `catch` { _ -> Signal<Never, NoError> in
                             return .complete()
                         }
@@ -1558,20 +1863,46 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
             }
             
             let reorderFilters: Signal<Never, NoError>
-            if mergedFilterIds != remoteFilterIds {
-                reorderFilters = network.request(Api.functions.messages.updateDialogFiltersOrder(order: mergedFilters.map { $0.id }))
+            let reorderNeeded = mergedFilterIds != remoteFilterIds
+            if reorderNeeded {
+                reorderFilters = requestRetryingTransientErrors(network.request(Api.functions.messages.updateDialogFiltersOrder(order: mergedFilters.map { $0.id })), once: once, logTag: "SynchronizeChatListFilters", describe: { "messages.updateDialogFiltersOrder" })
                 |> ignoreValues
+                |> afterCompleted {
+                    let _ = reorderSucceeded.swap(true)
+                }
                 |> `catch` { _ -> Signal<Never, NoError> in
                     return .complete()
                 }
+                |> then(deferred { () -> Signal<Never, NoError> in
+                    guard reorderSucceeded.with({ $0 }) else {
+                        return .complete()
+                    }
+                    return storeAnswered({ state in
+                        let position: (ChatListFilter) -> Int = { filter in
+                            return mergedFilterIds.firstIndex(of: filter.id) ?? mergedFilterIds.count
+                        }
+                        state.remoteFilters = (state.remoteFilters ?? []).enumerated().sorted(by: { lhs, rhs in
+                            let lhsPosition = position(lhs.element)
+                            let rhsPosition = position(rhs.element)
+                            if lhsPosition != rhsPosition {
+                                return lhsPosition < rhsPosition
+                            }
+                            return lhs.offset < rhs.offset
+                        }).map { $0.element }
+                    })
+                })
             } else {
                 reorderFilters = .complete()
             }
             
             let updateTagsEnabled: Signal<Never, NoError>
-            if localDisplayTags != remoteTagsEnabled {
-                updateTagsEnabled = network.request(Api.functions.messages.toggleDialogFilterTags(enabled: localDisplayTags ? .boolTrue : .boolFalse))
+            let tagsNeeded = localDisplayTags != remoteTagsEnabled
+            if tagsNeeded {
+                updateTagsEnabled = requestRetryingTransientErrors(network.request(Api.functions.messages.toggleDialogFilterTags(enabled: localDisplayTags ? .boolTrue : .boolFalse)), once: once, logTag: "SynchronizeChatListFilters", describe: { "messages.toggleDialogFilterTags" })
                 |> ignoreValues
+                |> afterCompleted {
+                    let _ = tagsSucceeded.swap(true)
+                }
                 |> `catch` { _ -> Signal<Never, NoError> in
                     return .complete()
                 }
@@ -1579,7 +1910,48 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
                 updateTagsEnabled = .complete()
             }
             
-            return deleteSignals
+            // The answer itself moves the base at once (core seed 70 again; owner, 2026-11-04: "Store at answer
+            // (Recommended)"): every folder the merge keeps as the server has it takes the server's copy, a folder the
+            // server no longer has and the merge drops leaves it, and the base takes the server's order when the merge
+            // keeps it. They reached the base only in the last write, so a kill before it left a stale copy, and a later
+            // change back to that copy read as no change.
+            // The local folders move with it (the merge applied onto them, as the last write does), so a sync stopped
+            // after this write leaves the two agreeing: the base alone moved made a folder made elsewhere read as
+            // deleted here, and one deleted elsewhere as made here, by the next sync.
+            let storeAtAnswer = storeAnswered({ state in
+                state.filters = chatListFiltersMergedOntoCurrent(current: state.filters, read: localFilters, merged: mergedFilters)
+                var base = state.remoteFilters ?? []
+                for remoteFilter in remoteFilters {
+                    guard let merged = mergedFilters.first(where: { $0.id == remoteFilter.id }), remoteFilter.withLocalOnlyPeers(from: merged) == merged else {
+                        continue
+                    }
+                    if let index = base.firstIndex(where: { $0.id == remoteFilter.id }) {
+                        base[index] = merged
+                    } else {
+                        base.append(merged)
+                    }
+                }
+                base.removeAll(where: { filter in !remoteFilterIds.contains(filter.id) && !mergedFilterIds.contains(filter.id) })
+                if !reorderedLocally {
+                    let position: (ChatListFilter) -> Int = { filter in
+                        return remoteFilterIds.firstIndex(of: filter.id) ?? remoteFilterIds.count
+                    }
+                    base = base.enumerated().sorted(by: { lhs, rhs in
+                        let lhsPosition = position(lhs.element)
+                        let rhsPosition = position(rhs.element)
+                        if lhsPosition != rhsPosition {
+                            return lhsPosition < rhsPosition
+                        }
+                        return lhs.offset < rhs.offset
+                    }).map { $0.element }
+                }
+                state.remoteFilters = base
+            })
+            
+            return storeAtAnswer
+            |> then(
+                deleteSignals
+            )
             |> then(
                 addSignals
             )
@@ -1593,9 +1965,21 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
                 postbox.transaction { transaction -> Void in
                     let _ = updateChatListFiltersState(transaction: transaction, { state in
                         var state = state
-                        state.filters = mergedFilters
-                        state.remoteFilters = state.filters
-                        state.remoteDisplayTags = state.displayTags
+                        state.filters = chatListFiltersMergedOntoCurrent(current: state.filters, read: localFilters, merged: mergedFilters)
+                        state.remoteFilters = chatListFiltersKnownToServer(
+                            remoteFilters: remoteFilters,
+                            mergedFilters: mergedFilters,
+                            deletedIds: deletedIds,
+                            succeededDeletions: succeededDeletions.with { $0 },
+                            updatedIds: updatedIds,
+                            succeededUpdates: succeededUpdates.with { $0 },
+                            reordered: !reorderNeeded || reorderSucceeded.with { $0 }
+                        )
+                        if !tagsNeeded || tagsSucceeded.with({ $0 }) {
+                            state.remoteDisplayTags = state.displayTags
+                        } else {
+                            state.remoteDisplayTags = remoteTagsEnabled
+                        }
                         return state
                     })
                 }
@@ -1603,4 +1987,91 @@ private func synchronizeChatListFilters(transaction: Transaction, accountPeerId:
             )
         }
     }
+}
+
+/// The folders the sync stores: its merge (`merged`, made from the local folders it read, `read`) applied onto the local
+/// folders as they are now (`current`), so a change the app made while the sync was out is kept, and the sync it queued
+/// sends it (the truth server's chat folders, core seed 70; owner, 2026-11-04: "Merge onto current (Recommended)"). A
+/// folder unchanged since the read takes the merge's (and is gone if the merge dropped it: a deletion wins); one changed
+/// or made since keeps the app's; one deleted since stays deleted; the order is the merge's unless the app added,
+/// deleted or reordered folders since, then the app's, the merge's new folders after it. The sync stored its merge over
+/// the change, and the queued sync found nothing to send.
+func chatListFiltersMergedOntoCurrent(current: [ChatListFilter], read: [ChatListFilter], merged: [ChatListFilter]) -> [ChatListFilter] {
+    if current == read {
+        return merged
+    }
+    let currentIds = current.map { $0.id }
+    let readIds = read.map { $0.id }
+    let sequence: [Int32]
+    if currentIds != readIds {
+        sequence = currentIds + merged.map { $0.id }.filter { !currentIds.contains($0) && !readIds.contains($0) }
+    } else {
+        sequence = merged.map { $0.id }
+    }
+    var result: [ChatListFilter] = []
+    for id in sequence {
+        let currentFilter = current.first(where: { $0.id == id })
+        let readFilter = read.first(where: { $0.id == id })
+        let mergedFilter = merged.first(where: { $0.id == id })
+        if let currentFilter {
+            if let readFilter {
+                if readFilter == currentFilter {
+                    if let mergedFilter {
+                        result.append(mergedFilter)
+                    }
+                } else if mergedFilter != nil {
+                    result.append(currentFilter)
+                }
+            } else {
+                result.append(currentFilter)
+            }
+        } else if readFilter == nil, let mergedFilter {
+            result.append(mergedFilter)
+        }
+    }
+    return result
+}
+
+/// The server's folders after a sync sent `deletedIds` (deletions), `updatedIds` (updates and additions) and, when
+/// needed, a reorder to `mergedFilters`, of which only the `succeeded…` ones (and the reorder when `reordered`) were
+/// answered: the stored base of the next sync's three-way merge (M6's O-4). With every call answered it is
+/// `mergedFilters`, as before; otherwise a failed deletion keeps the server's folder, a failed update keeps the server's
+/// version (a failed addition leaves the folder out), and a failed reorder keeps the server's order, so the next sync
+/// finds the difference and sends it again.
+func chatListFiltersKnownToServer(remoteFilters: [ChatListFilter], mergedFilters: [ChatListFilter], deletedIds: Set<Int32>, succeededDeletions: Set<Int32>, updatedIds: Set<Int32>, succeededUpdates: Set<Int32>, reordered: Bool) -> [ChatListFilter] {
+    if deletedIds.isSubset(of: succeededDeletions) && updatedIds.isSubset(of: succeededUpdates) && reordered {
+        return mergedFilters
+    }
+    var result: [ChatListFilter] = []
+    for remoteFilter in remoteFilters {
+        if deletedIds.contains(remoteFilter.id) {
+            if !succeededDeletions.contains(remoteFilter.id) {
+                result.append(remoteFilter)
+            }
+        } else if let mergedFilter = mergedFilters.first(where: { $0.id == remoteFilter.id }), !updatedIds.contains(remoteFilter.id) || succeededUpdates.contains(remoteFilter.id) {
+            result.append(mergedFilter)
+        } else {
+            result.append(remoteFilter)
+        }
+    }
+    for mergedFilter in mergedFilters {
+        if !remoteFilters.contains(where: { $0.id == mergedFilter.id }) && succeededUpdates.contains(mergedFilter.id) {
+            result.append(mergedFilter)
+        }
+    }
+    if reordered {
+        let mergedFilterIds = mergedFilters.map { $0.id }
+        let position: (ChatListFilter) -> Int = { filter in
+            return mergedFilterIds.firstIndex(of: filter.id) ?? mergedFilterIds.count
+        }
+        result = result.enumerated().sorted(by: { lhs, rhs in
+            let lhsPosition = position(lhs.element)
+            let rhsPosition = position(rhs.element)
+            if lhsPosition != rhsPosition {
+                return lhsPosition < rhsPosition
+            }
+            return lhs.offset < rhs.offset
+        }).map { $0.element }
+    }
+    return result
 }

@@ -1,6 +1,3 @@
-[submodule "submodules/rlottie/rlottie"]
-    path = submodules/rlottie/rlottie
-    url = https://github.com/TelegramMessenger/rlottie.git
 [submodule "build-system/bazel-rules/rules_apple"]
     path = build-system/bazel-rules/rules_apple
     url = https://github.com/bazelbuild/rules_apple.git
@@ -22,15 +19,24 @@
 [submodule "build-system/bazel-rules/rules_xcodeproj"]
     path = build-system/bazel-rules/rules_xcodeproj
     url = https://github.com/MobileNativeFoundation/rules_xcodeproj.git
-[submodule "submodules/LottieCpp/lottiecpp"]
-	path = submodules/LottieCpp/lottiecpp
-	url = https://github.com/ali-fareed/lottiecpp.git
 [submodule "third-party/dav1d/dav1d"]
 	path = third-party/dav1d/dav1d
 	url = https://github.com/ali-fareed/dav1d.git
 [submodule "third-party/td/td"]
 	path = third-party/td/td
 	url = https://github.com/tdlib/td
-[submodule "third-party/XcodeGen"]
-	path = third-party/XcodeGen
-	url = https://github.com/yonaskolb/XcodeGen.git
+[submodule "third-party/wallet-engine"]
+	path = third-party/wallet-engine/wallet-engine
+	url = https://github.com/i582/wallet-engine.git
+[submodule "submodules/tlottie/tlottie"]
+	path = submodules/tlottie/tlottie
+	url = https://github.com/dkaraush/tlottie.git
+[submodule "third-party/mtproto-engine"]
+	path = third-party/mtproto-engine
+	url = https://github.com/TelegramMessenger/mtproto-engine.git
+[submodule "third-party/tinyasr/tinyasr"]
+	path = third-party/tinyasr/tinyasr
+	url = https://github.com/dkaraush/tinyasr.git
+[submodule "third-party/tinylid/tinylid"]
+	path = third-party/tinylid/tinylid
+	url = https://github.com/dkaraush/tinylid.git

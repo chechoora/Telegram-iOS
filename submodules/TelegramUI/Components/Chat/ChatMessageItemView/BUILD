@@ -12,7 +12,6 @@ swift_library(
     deps = [
         "//submodules/AsyncDisplayKit",
         "//submodules/Display",
-        "//submodules/Postbox",
         "//submodules/TelegramCore",
         "//submodules/AccountContext",
         "//submodules/LocalizedPeerData",
@@ -26,6 +25,7 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatMessageItem",
         "//submodules/TelegramUI/Components/Chat/ChatMessageTransitionNode",
         "//submodules/TelegramAnimatedStickerNode",
+        "//submodules/UrlEscaping",
     ],
     visibility = [
         "//visibility:public",

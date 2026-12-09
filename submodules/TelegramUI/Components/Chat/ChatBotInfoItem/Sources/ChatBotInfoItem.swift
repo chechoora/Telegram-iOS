@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TextFormat
@@ -15,6 +14,10 @@ import TelegramUniversalVideoContent
 import WallpaperBackgroundNode
 import ChatControllerInteraction
 import ChatMessageBubbleContentNode
+import Markdown
+import ComponentFlow
+import PeerInfoCoverComponent
+import ComponentDisplayAdapters
 
 private let messageFont = Font.regular(17.0)
 private let messageBoldFont = Font.semibold(17.0)
@@ -27,21 +30,31 @@ public final class ChatBotInfoItem: ListViewItem {
     fileprivate let text: String
     fileprivate let photo: TelegramMediaImage?
     fileprivate let video: TelegramMediaFile?
+    fileprivate let peer: EnginePeer?
+    fileprivate let managedByBot: EnginePeer?
     fileprivate let controllerInteraction: ChatControllerInteraction
     fileprivate let presentationData: ChatPresentationData
     fileprivate let context: AccountContext
-    
-    public init(title: String, text: String, photo: TelegramMediaImage?, video: TelegramMediaFile?, controllerInteraction: ChatControllerInteraction, presentationData: ChatPresentationData, context: AccountContext) {
+
+    // Decodes to nil on the chat side, which is the same branch a missing neighbor takes — and
+    // being one shared constant, swapping one info item for another triggers no neighbor relayout.
+    public var neighborDescriptor: AnyEquatable {
+        return AnyEquatable.noNeighborInfluence
+    }
+
+    public init(title: String, text: String, photo: TelegramMediaImage?, video: TelegramMediaFile?, peer: EnginePeer?, managedByBot: EnginePeer?, controllerInteraction: ChatControllerInteraction, presentationData: ChatPresentationData, context: AccountContext) {
         self.title = title
         self.text = text
         self.photo = photo
         self.video = video
+        self.peer = peer
+        self.managedByBot = managedByBot
         self.controllerInteraction = controllerInteraction
         self.presentationData = presentationData
         self.context = context
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         let configure = {
             let node = ChatBotInfoItemNode()
             
@@ -66,7 +79,7 @@ public final class ChatBotInfoItem: ListViewItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? ChatBotInfoItemNode {
                 let nodeLayout = nodeValue.asyncLayout()
@@ -88,6 +101,19 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
     public var controllerInteraction: ChatControllerInteraction?
     
     public let offsetContainer: ASDisplayNode
+
+    /// The vertical offset the LIST last asked this node to hold, via `updateTrailingItemSpace`.
+    ///
+    /// Remembered because the layout apply below rewrites `offsetContainer.frame` — it is the only
+    /// place the container's SIZE is set — and would otherwise discard the offset on every re-layout.
+    /// The list does re-issue the value at the end of the same pass, so the discard is invisible while
+    /// that re-issue is immediate; on a pass whose transition is animated it is not, and the block
+    /// springs from the discarded zero back to the position it never actually left. Holding the value
+    /// here means nothing needs restoring: an unchanged offset re-applies as a no-op
+    /// (`CALayer.animateFrame` returns early on `from == to`), while a genuine change still travels on
+    /// the pass transition.
+    private var trailingItemSpaceOffset: CGFloat = 0.0
+
     public let backgroundNode: ASImageNode
     public let imageNode: TransformImageNode
     public var videoNode: UniversalVideoNode?
@@ -104,6 +130,8 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
     private var wallpaperBackgroundNode: WallpaperBackgroundNode?
     private var backgroundContent: WallpaperBubbleBackgroundNode?
     
+    private var cover: ComponentView<Empty>?
+    
     private var absolutePosition: (CGRect, CGSize)?
     
     private var item: ChatBotInfoItem?
@@ -118,7 +146,7 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
         self.textNode = TextNode()
         self.titleNode = TextNode()
         
-        super.init(layerBacked: false, dynamicBounce: true, rotated: true)
+        super.init(layerBacked: false, rotated: true)
         
         self.transform = CATransform3DMakeRotation(CGFloat.pi, 0.0, 0.0, 1.0)
         
@@ -140,7 +168,7 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
         }
         
         let videoContent = NativeVideoContent(
-            id: .message(0, MediaId(namespace: 0, id: Int64.random(in: 0..<Int64.max))),
+            id: .message(0, EngineMedia.Id(namespace: 0, id: Int64.random(in: 0..<Int64.max))),
             userLocation: .other,
             fileReference: .standalone(media: file),
             streamVideo: .none,
@@ -175,7 +203,7 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
                     break
                 case .ignore:
                     return .fail
-                case .url, .phone, .peerMention, .textMention, .botCommand, .hashtag, .instantPage, .wallpaper, .theme, .call, .conferenceCall, .openMessage, .timecode, .bankCard, .tooltip, .openPollResults, .copy, .largeEmoji, .customEmoji, .custom:
+                case .url, .phone, .peerMention, .textMention, .botCommand, .hashtag, .instantPage, .wallpaper, .theme, .call, .conferenceCall, .openMessage, .timecode, .bankCard, .tonAddress, .tooltip, .openPollResults, .copy, .largeEmoji, .customEmoji, .date, .custom, .externalInstantPage:
                     return .waitForSingleTap
                 }
             }
@@ -194,12 +222,6 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
         super.updateAbsoluteRect(rect, within: containerSize)
         
         self.absolutePosition = (rect, containerSize)
-        if let backgroundContent = self.backgroundContent {
-            var backgroundFrame = backgroundContent.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += containerSize.height - rect.minY
-            backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-        }
     }
     
     public func asyncLayout() -> (_ item: ChatBotInfoItem, _ width: ListViewItemLayoutParams) -> (ListViewItemNodeLayout, (ListViewItemUpdateAnimation) -> Void) {
@@ -237,11 +259,43 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
             let verticalItemInset: CGFloat = 10.0
             let verticalContentInset: CGFloat = 8.0
             
-            let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: item.title, font: messageBoldFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: params.width - horizontalEdgeInset * 2.0 - horizontalContentInset * 2.0, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+            let titleString: NSAttributedString
+            let textString: NSAttributedString
+            let textSpacing: CGFloat
+            if let peer = item.peer, let managedByBot = item.managedByBot {
+                titleString = parseMarkdownIntoAttributedString(item.presentationData.strings.Chat_ManagedBot_CreatedTitle(peer.compactDisplayTitle).string, attributes: MarkdownAttributes(
+                    body: MarkdownAttributeSet(font: messageFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor),
+                    bold: MarkdownAttributeSet(font: messageBoldFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor),
+                    link: MarkdownAttributeSet(font: messageFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor),
+                    linkAttribute: { url in
+                        return ("URL", url)
+                    }
+                ))
+                let rawTextString = item.presentationData.strings.Chat_ManagedBot_CreatedText(managedByBot.compactDisplayTitle).string
+                textString = parseMarkdownIntoAttributedString(rawTextString, attributes: MarkdownAttributes(
+                    body: MarkdownAttributeSet(font: messageFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor),
+                    bold: MarkdownAttributeSet(font: messageBoldFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor),
+                    link: MarkdownAttributeSet(font: messageFont, textColor: item.presentationData.theme.theme.chat.message.incoming.accentTextColor),
+                    linkAttribute: { url in
+                        return (TelegramTextAttributes.URL, url)
+                    }
+                ))
+                textSpacing = 16.0
+            } else {
+                titleString = NSAttributedString(string: item.title, font: messageBoldFont, textColor: item.presentationData.theme.theme.chat.message.infoPrimaryTextColor)
+                textString = attributedText
+                textSpacing = 1.0
+            }
             
-            let (textLayout, textApply) = makeTextLayout(TextNodeLayoutArguments(attributedString: attributedText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: params.width - horizontalEdgeInset * 2.0 - horizontalContentInset * 2.0, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+            var maxTextWidth: CGFloat = params.width - horizontalEdgeInset * 2.0 - horizontalContentInset * 2.0
+            if item.managedByBot != nil {
+                maxTextWidth = min(maxTextWidth, 320.0 - horizontalEdgeInset * 2.0 - horizontalContentInset * 2.0)
+            }
             
-            let textSpacing: CGFloat = 1.0
+            let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: titleString, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: maxTextWidth, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+            
+            let (textLayout, textApply) = makeTextLayout(TextNodeLayoutArguments(attributedString: textString, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: maxTextWidth, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+            
             let textSize = CGSize(width: max(titleLayout.size.width, textLayout.size.width), height: (titleLayout.size.height + (titleLayout.size.width.isZero ? 0.0 : textSpacing) + textLayout.size.height))
             
             var mediaUpdated = false
@@ -276,6 +330,12 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
                 imageSize = imageDimensions
                 imageSize.height += 4.0
             }
+            var displayCover = false
+            if imageSize.width == 0.0, let _ = item.peer {
+                displayCover = true
+                imageDimensions = CGSize(width: 100.0, height: 50.0).aspectFitted(CGSize(width: textSize.width + horizontalContentInset * 2.0 - imageInset * 2.0, height: CGFloat.greatestFiniteMagnitude))
+                imageSize = imageDimensions
+            }
             
             let backgroundFrame = CGRect(origin: CGPoint(x: floor((params.width - textSize.width - horizontalContentInset * 2.0) / 2.0), y: verticalItemInset + 4.0), size: CGSize(width: textSize.width + horizontalContentInset * 2.0, height: imageSize.height + textSize.height + verticalContentInset * 2.0))
             let titleFrame = CGRect(origin: CGPoint(x: backgroundFrame.origin.x + horizontalContentInset, y: backgroundFrame.origin.y + imageSize.height + verticalContentInset), size: titleLayout.size)
@@ -308,9 +368,51 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
                     }
                     strongSelf.imageNode.frame = imageFrame
                     
+                    if displayCover, let peer = item.peer {
+                        let cover: ComponentView<Empty>
+                        if let current = strongSelf.cover {
+                            cover = current
+                        } else {
+                            cover = ComponentView()
+                            strongSelf.cover = cover
+                        }
+                        let _ = cover.update(
+                            transition: .immediate,
+                            component: AnyComponent(PeerInfoCoverComponent(
+                                context: item.context,
+                                subject: .managedBot(peer),
+                                files: [:],
+                                isDark: item.presentationData.theme.theme.overallDarkAppearance,
+                                avatarCenter: CGPoint(x: imageFrame.width * 0.5, y: imageFrame.height * 0.5),
+                                avatarScale: 1.0,
+                                defaultHeight: imageFrame.height,
+                                avatarTransitionFraction: 0.0,
+                                patternTransitionFraction: 0.0,
+                                patternIconScale: 1.0
+                            )),
+                            environment: {},
+                            containerSize: imageFrame.size
+                        )
+                        if let coverView = cover.view {
+                            if coverView.superview == nil {
+                                strongSelf.offsetContainer.view.addSubview(coverView)
+                                coverView.clipsToBounds = true
+                                coverView.layer.cornerRadius = item.presentationData.chatBubbleCorners.mainRadius + imageInset
+                                coverView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                            }
+                            coverView.frame = imageFrame
+                        }
+                    } else {
+                        if let cover = strongSelf.cover {
+                            strongSelf.cover = nil
+                            cover.view?.removeFromSuperview()
+                        }
+                    }
+                    
                     let _ = titleApply()
                     let _ = textApply()
-                    strongSelf.offsetContainer.frame = CGRect(origin: CGPoint(), size: itemLayout.contentSize)
+                    
+                    strongSelf.offsetContainer.frame = CGRect(origin: CGPoint(x: 0.0, y: strongSelf.trailingItemSpaceOffset), size: itemLayout.contentSize)
                     strongSelf.backgroundNode.frame = backgroundFrame
                     strongSelf.titleNode.frame = titleFrame
                     strongSelf.textNode.frame = textFrame
@@ -331,12 +433,6 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
                         strongSelf.backgroundNode.isHidden = true
                         backgroundContent.cornerRadius = item.presentationData.chatBubbleCorners.mainRadius
                         backgroundContent.frame = backgroundFrame
-                        if let (rect, containerSize) = strongSelf.absolutePosition {
-                            var backgroundFrame = backgroundContent.frame
-                            backgroundFrame.origin.x += rect.minX
-                            backgroundFrame.origin.y += containerSize.height - rect.minY
-                            backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-                        }
                     } else {
                         strongSelf.backgroundNode.isHidden = false
                     }
@@ -352,11 +448,8 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
     }
     
     override public func updateTrailingItemSpace(_ height: CGFloat, transition: ContainedViewLayoutTransition) {
-        if height.isLessThanOrEqualTo(0.0) {
-            transition.updateFrame(node: self.offsetContainer, frame: CGRect(origin: CGPoint(), size: self.offsetContainer.bounds.size))
-        } else {
-            transition.updateFrame(node: self.offsetContainer, frame: CGRect(origin: CGPoint(x: 0.0, y: -floorToScreenPixels(height / 2.0)), size: self.offsetContainer.bounds.size))
-        }
+        self.trailingItemSpaceOffset = height.isLessThanOrEqualTo(0.0) ? 0.0 : -floorToScreenPixels(height / 2.0)
+        transition.updateFrame(node: self.offsetContainer, frame: CGRect(origin: CGPoint(x: 0.0, y: self.trailingItemSpaceOffset), size: self.offsetContainer.bounds.size))
     }
     
     override public func animateAdded(_ currentTimestamp: Double, duration: Double) {
@@ -423,6 +516,19 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
         let textNodeFrame = self.textNode.frame
         if let (index, attributes) = self.textNode.attributesAtPoint(CGPoint(x: point.x - self.offsetContainer.frame.minX - textNodeFrame.minX, y: point.y - self.offsetContainer.frame.minY - textNodeFrame.minY)) {
             if let url = attributes[NSAttributedString.Key(rawValue: TelegramTextAttributes.URL)] as? String {
+                if url.isEmpty {
+                    if let item = self.item, item.managedByBot != nil, case .tap = gesture {
+                        return ChatMessageBubbleContentTapAction(content: .custom({ [weak self] in
+                            guard let self else {
+                                return
+                            }
+                            self.item?.controllerInteraction.openSetPeerAvatar()
+                        }), hasLongTapAction: false)
+                    }
+                    
+                    return ChatMessageBubbleContentTapAction(content: .none)
+                }
+                
                 var concealed = true
                 if let (attributeText, fullText) = self.textNode.attributeSubstring(name: TelegramTextAttributes.URL, index: index) {
                     concealed = !doesUrlMatchText(url: url, text: attributeText, fullText: fullText)
@@ -471,9 +577,11 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
                             self.item?.controllerInteraction.sendBotCommand(nil, command)
                         case let .hashtag(peerName, hashtag):
                             self.item?.controllerInteraction.openHashtag(peerName, hashtag)
+                        case let .custom(f):
+                            f()
                         default:
                             break
-                            }
+                        }
                         case .longTap, .doubleTap:
                             if let item = self.item, self.backgroundNode.frame.contains(location) {
                                 let tapAction = self.tapActionAtPoint(location, gesture: gesture, isEstimating: false)
@@ -481,15 +589,15 @@ public final class ChatBotInfoItemNode: ListViewItemNode {
                                 case .none, .ignore:
                                     break
                                 case let .url(url):
-                                    item.controllerInteraction.longTap(.url(url.url), ChatControllerInteraction.LongTapParams())
+                                    item.controllerInteraction.longTap(.url(url.url), ChatControllerInteraction.LongTapParams(messageNode: self.backgroundNode, gesture: recognizer))
                                 case let .peerMention(peerId, mention, _):
-                                    item.controllerInteraction.longTap(.peerMention(peerId, mention), ChatControllerInteraction.LongTapParams())
+                                    item.controllerInteraction.longTap(.peerMention(peerId, mention), ChatControllerInteraction.LongTapParams(messageNode: self.backgroundNode, gesture: recognizer))
                                 case let .textMention(name):
-                                    item.controllerInteraction.longTap(.mention(name), ChatControllerInteraction.LongTapParams())
+                                    item.controllerInteraction.longTap(.mention(name), ChatControllerInteraction.LongTapParams(messageNode: self.backgroundNode, gesture: recognizer))
                                 case let .botCommand(command):
-                                    item.controllerInteraction.longTap(.command(command), ChatControllerInteraction.LongTapParams())
+                                    item.controllerInteraction.longTap(.command(command), ChatControllerInteraction.LongTapParams(messageNode: self.backgroundNode, gesture: recognizer))
                                 case let .hashtag(_, hashtag):
-                                    item.controllerInteraction.longTap(.hashtag(hashtag), ChatControllerInteraction.LongTapParams())
+                                    item.controllerInteraction.longTap(.hashtag(hashtag), ChatControllerInteraction.LongTapParams(messageNode: self.backgroundNode, gesture: recognizer))
                                 default:
                                     break
                                 }

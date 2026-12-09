@@ -51,6 +51,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
         self.addSubnode(self.activityIndicator)
         
         self.scrollNode.view.alwaysBounceVertical = true
+        self.scrollNode.view.scrollsToTop = false
         self.addSubnode(self.scrollNode)
         
         self.backgroundColor = presentationData.theme.list.blocksBackgroundColor
@@ -121,6 +122,15 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
         let activitySize = self.activityIndicator.measure(CGSize(width: 100.0, height: 100.0))
         transition.updateFrame(node: self.activityIndicator, frame: CGRect(origin: CGPoint(x: floor((layout.size.width - activitySize.width) / 2.0), y: insets.top + floor((layout.size.height - insets.top - insets.bottom - activitySize.height) / 2.0)), size: activitySize))
         
+        // The header and the form lay out in the band between the side insets when they differ (iPhone Duo's side
+        // strip: the form rows and their disclosure arrows ran under it); across the screen otherwise. The accept
+        // panel at the bottom keeps the whole width; its button spans the strip and keeps clear only of a corner block
+        // at the bottom (folded landscape-left).
+        let insetsDiffer = layout.safeInsets.left != layout.safeInsets.right
+        let acceptInsets: (left: CGFloat, right: CGFloat) = insetsDiffer ? layout.bottomEdgeSideInsets() : (0.0, 0.0)
+        let bandMinX: CGFloat = insetsDiffer ? layout.safeInsets.left : 0.0
+        let bandWidth: CGFloat = insetsDiffer ? layout.size.width - layout.safeInsets.left - layout.safeInsets.right : layout.size.width
+        
         var headerNodeTransition: ContainedViewLayoutTransition = self.headerNode.bounds.height.isZero ? .immediate : transition
         if self.previousHeaderNodeAlpha.isZero && !self.headerNode.alpha.isZero {
             headerNodeTransition = .immediate
@@ -130,10 +140,10 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
         if self.headerNode.alpha.isZero {
             headerLayout = (0.0, 0.0, { _ in })
         } else {
-            headerLayout = self.headerNode.updateLayout(width: layout.size.width, transition: headerNodeTransition)
+            headerLayout = self.headerNode.updateLayout(width: bandWidth, transition: headerNodeTransition)
         }
         
-        let acceptHeight = self.acceptNode.updateLayout(width: layout.size.width, bottomInset: layout.intrinsicInsets.bottom, transition: transition)
+        let acceptHeight = self.acceptNode.updateLayout(width: layout.size.width, leftInset: acceptInsets.left, rightInset: acceptInsets.right, bottomInset: layout.intrinsicInsets.bottom, transition: transition)
         
         var footerHeight: CGFloat = 0.0
         var contentSpacing: CGFloat
@@ -168,7 +178,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
         if let contentNode = self.contentNode {
             let contentFirstTime = contentNode.bounds.isEmpty
             let contentNodeTransition: ContainedViewLayoutTransition = contentFirstTime ? .immediate : transition
-            let contentLayout = contentNode.updateLayout(width: layout.size.width, transition: contentNodeTransition)
+            let contentLayout = contentNode.updateLayout(width: bandWidth, transition: contentNodeTransition)
             
             let headerHeight: CGFloat
             if self.contentNode is SecureIdAuthPasswordOptionContentNode && headerLayout.expanded + contentLayout.height + minContentSpacing + 14.0 + 16.0 > contentRect.height {
@@ -192,12 +202,12 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
             boundingRect.origin.y = max(boundingRect.origin.y, 14.0)
             
             if self.headerNode.alpha.isZero {
-                headerNodeTransition.updateFrame(node: self.headerNode, frame: CGRect(origin: CGPoint(x: -boundingRect.width, y: self.headerNode.frame.minY), size: CGSize(width: boundingRect.width, height: headerHeight)))
+                headerNodeTransition.updateFrame(node: self.headerNode, frame: CGRect(origin: CGPoint(x: -bandWidth, y: self.headerNode.frame.minY), size: CGSize(width: bandWidth, height: headerHeight)))
             } else {
-                headerNodeTransition.updateFrame(node: self.headerNode, frame: CGRect(origin: CGPoint(x: 0.0, y: boundingRect.minY), size: CGSize(width: boundingRect.width, height: headerHeight)))
+                headerNodeTransition.updateFrame(node: self.headerNode, frame: CGRect(origin: CGPoint(x: bandMinX, y: boundingRect.minY), size: CGSize(width: bandWidth, height: headerHeight)))
             }
             
-            contentNodeTransition.updateFrame(node: contentNode, frame: CGRect(origin: CGPoint(x: 0.0, y: boundingRect.minY + headerHeight + contentSpacing), size: CGSize(width: boundingRect.width, height: contentLayout.height)))
+            contentNodeTransition.updateFrame(node: contentNode, frame: CGRect(origin: CGPoint(x: bandMinX, y: boundingRect.minY + headerHeight + contentSpacing), size: CGSize(width: bandWidth, height: contentLayout.height)))
             
             if contentFirstTime {
                 contentNode.didAppear()
@@ -303,7 +313,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
                                     current.updateValues(formData.values)
                                     contentNode = current
                                 } else {
-                                    let current = SecureIdAuthFormContentNode(theme: self.presentationData.theme, strings: self.presentationData.strings, nameDisplayOrder: self.presentationData.nameDisplayOrder, peer: EnginePeer(encryptedFormData.servicePeer), privacyPolicyUrl: encryptedFormData.form.termsUrl, form: formData, primaryLanguageByCountry: encryptedFormData.primaryLanguageByCountry, openField: { [weak self] field in
+                                    let current = SecureIdAuthFormContentNode(theme: self.presentationData.theme, strings: self.presentationData.strings, nameDisplayOrder: self.presentationData.nameDisplayOrder, peer: encryptedFormData.servicePeer, privacyPolicyUrl: encryptedFormData.form.termsUrl, form: formData, primaryLanguageByCountry: encryptedFormData.primaryLanguageByCountry, openField: { [weak self] field in
                                         if let strongSelf = self {
                                             switch field {
                                                 case .identity, .address:
@@ -651,7 +661,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
             })
             
             if let attachmentType = attachmentType, let type = attachmentTarget {
-                presentLegacySecureIdAttachmentMenu(context: strongSelf.context, present: { [weak self] c in
+                presentSecureIdAttachmentMenu(context: strongSelf.context, present: { [weak self] c in
                     self?.interaction.present(c, nil)
                     }, validLayout: validLayout, type: attachmentType, recognizeDocumentData: true, completion: { [weak self] resources, recognizedData in
                         guard let strongSelf = self else {
@@ -684,7 +694,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
         var currentValue: SecureIdValueWithContext?
         switch type {
             case .phone:
-                if let peer = form.encryptedFormData?.accountPeer as? TelegramUser, let phone = peer.phone, !phone.isEmpty {
+                if case let .user(peer)? = form.encryptedFormData?.accountPeer, let phone = peer.phone, !phone.isEmpty {
                     immediatelyAvailableValue = .phone(SecureIdPhoneValue(phone: phone))
                 }
                 currentValue = findValue(formData.values, key: .phone)?.1
@@ -783,7 +793,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
             return
         }
         
-        let updatedValues: (SecureIdValueKey) -> ([SecureIdValueWithContext]) -> Void = { valueKey in
+        let updatedValues: (SecureIdValueKey) -> ([SecureIdValueWithContext]) -> Void = { [weak self] valueKey in
             return { [weak self] updatedValues in
                 guard let strongSelf = self else {
                     return
@@ -936,7 +946,7 @@ final class SecureIdAuthControllerNode: ViewControllerTracingNode {
                     deleteField(.phone)
                 } else {
                     var immediatelyAvailableValue: SecureIdValue?
-                    if let peer = list.accountPeer as? TelegramUser, let phone = peer.phone, !phone.isEmpty {
+                    if case let .user(peer)? = list.accountPeer, let phone = peer.phone, !phone.isEmpty {
                         immediatelyAvailableValue = .phone(SecureIdPhoneValue(phone: phone))
                     }
                     self.interaction.push(SecureIdPlaintextFormController(context: self.context, secureIdContext: secureIdContext, type: .phone, immediatelyAvailableValue: immediatelyAvailableValue, updatedValue: { value in

@@ -1,4 +1,6 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+load("@build_bazel_rules_apple//apple:ios.bzl", "ios_unit_test")
+load("@build_bazel_rules_apple//apple/testing/default_runner:ios_test_runner.bzl", "ios_test_runner")
 load(
     "@build_bazel_rules_apple//apple:resources.bzl",
     "apple_resource_bundle",
@@ -49,11 +51,18 @@ swift_library(
     copts = [
         "-warnings-as-errors",
     ],
+    # ScreenCaptureKit (in-app screen sharing, iOS 27) is in the device SDK only: weak, so iOS 15-26
+    # launch, and not on the simulator, whose SDK has no such framework to link against.
+    linkopts = select({
+        "@build_bazel_apple_support//constraints:simulator": [],
+        "//conditions:default": ["-Wl,-weak_framework,ScreenCaptureKit"],
+    }),
     data = [
         ":TelegramCallsUIBundle",
     ],
     deps = [
         "//submodules/SSignalKit/SSignalKit",
+        "//submodules/Postbox:Postbox",
     	"//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
         "//submodules/Display:Display",
         "//submodules/TelegramPresentationData:TelegramPresentationData",
@@ -64,6 +73,7 @@ swift_library(
         "//submodules/DeviceAccess:DeviceAccess",
         "//submodules/TelegramAudio:TelegramAudio",
         "//submodules/TelegramVoip:TelegramVoip",
+        "//submodules/BroadcastPlayback:BroadcastPlayback",
         "//submodules/ItemListUI:ItemListUI",
         "//submodules/OverlayStatusController:OverlayStatusController",
         "//submodules/AppBundle:AppBundle",
@@ -84,13 +94,11 @@ swift_library(
         "//submodules/AnimatedAvatarSetNode:AnimatedAvatarSetNode",
         "//submodules/AlertUI:AlertUI",
         "//submodules/DirectionalPanGesture:DirectionalPanGesture",
-        "//submodules/PeerInfoUI:PeerInfoUI",
         "//submodules/AnimatedCountLabelNode:AnimatedCountLabelNode",
         "//submodules/DeviceProximity:DeviceProximity",
         "//submodules/ManagedAnimationNode:ManagedAnimationNode",
         "//submodules/TemporaryCachedPeerDataManager:TemporaryCachedPeerDataManager",
         "//submodules/PeerInfoAvatarListNode:PeerInfoAvatarListNode",
-        "//submodules/WebSearchUI:WebSearchUI",
         "//submodules/MapResourceToAvatarSizes:MapResourceToAvatarSizes",
         "//submodules/TextFormat:TextFormat",
         "//submodules/Markdown:Markdown",
@@ -116,13 +124,70 @@ swift_library(
         "//submodules/TelegramUI/Components/LottieComponent",
         "//submodules/TelegramUI/Components/Stories/PeerListItemComponent",
         "//submodules/TelegramUI/Components/BackButtonComponent",
-        "//submodules/TelegramUI/Components/AlertComponent",
         "//submodules/Components/BlurredBackgroundComponent",
         "//submodules/DirectMediaImageCache",
         "//submodules/FastBlur",
         "//submodules/InviteLinksUI",
         "//third-party/td:TdBinding",
         "//submodules/TelegramUI/Components/AnimatedTextComponent",
+        "//submodules/TelegramUI/Components/GlassBackgroundComponent",
+        "//submodules/TelegramUI/Components/LiquidGlassShapes",
+        "//submodules/ChatPresentationInterfaceState",
+        "//submodules/TelegramUI/Components/MessageInputPanelComponent",
+        "//submodules/TelegramUI/Components/TextFieldComponent",
+        "//submodules/ReactionSelectionNode",
+        "//submodules/TelegramUI/Components/EntityKeyboard",
+        "//submodules/TelegramUI/Components/EdgeEffect",
+        "//submodules/PremiumUI",
+        "//submodules/TelegramUI/Components/Calls/VideoChatMicButtonComponent",
+        "//submodules/TelegramUI/Components/AlertComponent",
+        "//submodules/TelegramUI/Components/AlertComponent/AlertInputFieldComponent",
+        "//submodules/TelegramUI/Components/AlertComponent/AlertHeaderComponent",
+        "//submodules/TelegramUI/Components/AvatarComponent",
+        "//submodules/TelegramUI/Components/GlassControls",
+    ],
+    visibility = [
+        "//visibility:public",
+    ],
+)
+
+swift_library(
+    name = "TelegramCallsUITestsLib",
+    testonly = True,
+    srcs = glob([
+        "Tests/**/*.swift",
+    ]),
+    deps = [
+        ":TelegramCallsUI",
+        "//submodules/AccountContext:AccountContext",
+        "//submodules/AsyncDisplayKit:AsyncDisplayKit",
+        "//submodules/ChatTitleActivityNode:ChatTitleActivityNode",
+        "//submodules/ContextUI:ContextUI",
+        "//submodules/Display:Display",
+        "//submodules/TelegramAudio:TelegramAudio",
+        "//submodules/TelegramUI/Components/Calls/CallScreen",
+        "//submodules/TelegramCore:TelegramCore",
+        "//submodules/SSignalKit/SwiftSignalKit:SwiftSignalKit",
+        "//submodules/MediaPlayer:UniversalMediaPlayer",
+        "//submodules/TelegramVoip:TelegramVoip",
+    ],
+)
+
+ios_test_runner(
+    name = "TelegramCallsUITestRunner",
+    device_type = "iPhone 17",
+    os_version = "26.5",
+)
+
+ios_unit_test(
+    name = "TelegramCallsUITests",
+    minimum_os_version = "15.0",
+    runner = ":TelegramCallsUITestRunner",
+    resources = [
+        "//submodules/MediaPlayer:Tests/Fixtures/fragment.mp4",
+    ],
+    deps = [
+        ":TelegramCallsUITestsLib",
     ],
     visibility = [
         "//visibility:public",

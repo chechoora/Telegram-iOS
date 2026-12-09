@@ -16,7 +16,6 @@ import BottomButtonPanelComponent
 import UndoUI
 import MoreHeaderButton
 import SaveToCameraRoll
-import ShareController
 import OpenInExternalAppUI
 
 final class StorySearchGridScreenComponent: Component {
@@ -144,10 +143,15 @@ final class StorySearchGridScreenComponent: Component {
                 })
             }
             
+            // iPhone Duo: when the side insets differ (one is the side strip, whose top corner holds the status
+            // corner), the grid is laid out in the band between them, as in PeerInfoStoryGridScreen; equal insets keep
+            // the full-width grid.
+            let insetsDiffer = environment.safeInsets.left != environment.safeInsets.right
+            let paneFrame = insetsDiffer ? CGRect(x: environment.safeInsets.left, y: 0.0, width: availableSize.width - environment.safeInsets.left - environment.safeInsets.right, height: availableSize.height) : CGRect(origin: CGPoint(), size: availableSize)
             paneNode.update(
-                size: availableSize,
+                size: paneFrame.size,
                 topInset: environment.navigationHeight,
-                sideInset: environment.safeInsets.left,
+                sideInset: insetsDiffer ? 0.0 : environment.safeInsets.left,
                 bottomInset: bottomInset,
                 deviceMetrics: environment.deviceMetrics,
                 visibleHeight: availableSize.height,
@@ -158,7 +162,7 @@ final class StorySearchGridScreenComponent: Component {
                 synchronous: false,
                 transition: transition.containedViewLayoutTransition
             )
-            transition.setFrame(view: paneNode.view, frame: CGRect(origin: CGPoint(), size: availableSize))
+            transition.setFrame(view: paneNode.view, frame: paneFrame)
             
             return availableSize
         }
@@ -250,14 +254,14 @@ public final class StorySearchGridScreen: ViewControllerComponentContainer {
             guard let self else {
                 return
             }
-            self.present(ShareController(context: self.context, subject: .mapMedia(locationMap), externalShare: true), in: .window(.root), with: nil)
+            self.present(self.context.sharedContext.makeShareScreen(context: self.context, params: ShareControllerParams(subject: .mapMedia(locationMap), externalShare: true)), in: .window(.root), with: nil)
         })
-        self.present(OpenInActionSheetController(context: self.context, updatedPresentationData: nil, item: .location(location: locationMap, directions: nil), additionalAction: shareAction, openUrl: { [weak self] url in
+        self.push(OpenInOptionsScreen(context: self.context, updatedPresentationData: nil, item: .location(location: locationMap, directions: nil), additionalAction: shareAction, openUrl: { [weak self] url in
             guard let self else {
                 return
             }
             self.context.sharedContext.applicationBindings.openUrl(url)
-        }), in: .window(.root), with: nil)
+        }))
     }
     
     func updateTitle() {
@@ -277,12 +281,12 @@ public final class StorySearchGridScreen: ViewControllerComponentContainer {
         switch self.scope {
         case let .query(peer, query):
             if let peer, let addressName = peer.addressName {
-                self.titleView?.titleContent = .custom("\(query)@\(addressName)", title, false)
+                self.titleView?.titleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text("\(query)@\(addressName)"))], subtitle: title, isEnabled: false)
             } else {
-                self.titleView?.titleContent = .custom("\(query)", title, false)
+                self.titleView?.titleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text("\(query)"))], subtitle: title, isEnabled: false)
             }
         case .location:
-            self.titleView?.titleContent = .custom(presentationData.strings.StoryGridScreen_TitleLocationSearch, nil, false)
+            self.titleView?.titleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(presentationData.strings.StoryGridScreen_TitleLocationSearch))], subtitle: nil, isEnabled: false)
         }
     }
     
@@ -303,6 +307,6 @@ private final class PeerInfoContextReferenceContentSource: ContextReferenceConte
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

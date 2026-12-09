@@ -3,11 +3,12 @@ import SwiftSignalKit
 import AVFoundation
 import MobileCoreServices
 import Display
-import Postbox
 import TelegramCore
 import MediaPlayer
 import TelegramAudio
+import TelegramVoip
 import UniversalMediaPlayer
+import AudioFeatureExtraction
 import TelegramPresentationData
 import TelegramUIPreferences
 import AccountContext
@@ -15,6 +16,7 @@ import TelegramUniversalVideoContent
 import DeviceProximity
 import MediaResources
 import PhotoResources
+import PeerMessagesMediaPlaylist
 
 enum SharedMediaPlayerGroup: Int {
     case music = 0
@@ -22,7 +24,21 @@ enum SharedMediaPlayerGroup: Int {
 }
 
 private let sharedAudioSession: ManagedAudioSession = {
-    let audioSession = ManagedAudioSessionImpl()
+    // Decided at launch, before ExperimentalUISettings and the app configuration load, so both inputs come from
+    // UserDefaults: Debug Settings ▸ "Concurrent Audio Session [Restart App]" (on when never set) and the server's
+    // killswitch as last remembered (`ConcurrentAudioSessionSwitch`).
+    let audioSession: ManagedAudioSession
+    let isConcurrent = ConcurrentAudioSessionSwitch.usesConcurrentSession(
+        debugFlag: UserDefaults.standard.object(forKey: ExperimentalUISettings.concurrentAudioSessionDefaultsKey) as? Bool,
+        rememberedKillswitch: ConcurrentAudioSessionSwitch.rememberedKillswitch()
+    )
+    if isConcurrent {
+        audioSession = ConcurrentManagedAudioSession()
+    } else {
+        audioSession = ManagedAudioSessionImpl()
+    }
+    // Media can play during calls only with the concurrent session; the call then ducks it less.
+    OngoingCallContext.AudioDevice.setReducesOtherAudioDucking(isConcurrent)
     let _ = (audioSession.headsetConnected() |> deliverOnMainQueue).startStandalone(next: { value in
         DeviceProximityManager.shared().setGloballyEnabled(!value)
     })
@@ -77,7 +93,7 @@ public final class MediaManagerImpl: NSObject, MediaManager {
         didSet {
             if self.voiceMediaPlayer !== oldValue {
                 if let voiceMediaPlayer = self.voiceMediaPlayer {
-                    let account = voiceMediaPlayer.account
+                    let account = voiceMediaPlayer.engine.account
                     self.voiceMediaPlayerStateDisposable.set((voiceMediaPlayer.playbackState
                     |> deliverOnMainQueue).startStrict(next: { [weak self, weak voiceMediaPlayer] state in
                         guard let strongSelf = self else {
@@ -110,13 +126,15 @@ public final class MediaManagerImpl: NSObject, MediaManager {
     }
     
     private let voiceMediaPlayerAudioLevelEvents = Promise<(AccountRecordId, SharedMediaPlaylistId, SharedMediaPlaylistItemId, Signal<Float, NoError>)?>(nil)
+    /// The music player's item and its analysis frames (`filteredMusicPlayerAudioFeatures`).
+    private let musicMediaPlayerAudioFeatures = Promise<(AccountRecordId, SharedMediaPlaylistId, SharedMediaPlaylistItemId, Signal<[AudioFeatureFrame], NoError>)?>(nil)
     
     private var musicMediaPlayer: SharedMediaPlayer? {
         didSet {
             if self.musicMediaPlayer !== oldValue {
                 if let musicMediaPlayer = self.musicMediaPlayer {
                     let type = musicMediaPlayer.type
-                    let account = musicMediaPlayer.account
+                    let account = musicMediaPlayer.engine.account
                     self.musicMediaPlayerStateValue.set(musicMediaPlayer.playbackState
                     |> map { state -> (Account, SharedMediaPlayerItemPlaybackStateOrLoading, MediaManagerPlayerType)? in
                         guard let state = state else {
@@ -128,8 +146,29 @@ public final class MediaManagerImpl: NSObject, MediaManager {
                             return (account, .loading, type)
                         }
                     } |> deliverOnMainQueue)
+                    // The item's analysis frames, once per item (a status update re-subscribing would start the stream over).
+                    let audioFeatures = musicMediaPlayer.audioFeatures
+                    self.musicMediaPlayerAudioFeatures.set(musicMediaPlayer.playbackState
+                    |> map { state -> (AccountRecordId, SharedMediaPlaylistId, SharedMediaPlaylistItemId, Signal<[AudioFeatureFrame], NoError>)? in
+                        guard let state, case let .item(item) = state else {
+                            return nil
+                        }
+                        return (account.id, item.playlistId, item.item.id, audioFeatures)
+                    }
+                    |> distinctUntilChanged(isEqual: { lhs, rhs in
+                        switch (lhs, rhs) {
+                        case (nil, nil):
+                            return true
+                        case let (lhs?, rhs?):
+                            return lhs.0 == rhs.0 && lhs.1.isEqual(to: rhs.1) && lhs.2.isEqual(to: rhs.2)
+                        default:
+                            return false
+                        }
+                    }))
                 } else {
                     self.musicMediaPlayerStateValue.set(.single(nil))
+                    self.musicMediaPlayerAudioFeatures.set(.single(nil))
+                    self.musicListenTracker?.playerClosed()
                 }
             }
         }
@@ -185,7 +224,10 @@ public final class MediaManagerImpl: NSObject, MediaManager {
     private let globalControlsArtwork = Promise<(Account, SharedMediaPlaybackAlbumArt)?>(nil)
     private let globalControlsStatusDisposable = MetaDisposable()
     private let globalAudioSessionForegroundDisposable = MetaDisposable()
-    
+
+    private var musicListenTracker: MusicListenTracker?
+    private let musicListenTrackingDisposable = MetaDisposable()
+
     public let universalVideoManager: UniversalVideoManager = UniversalVideoManagerImpl()
     
     public let galleryHiddenMediaManager: GalleryHiddenMediaManager = GalleryHiddenMediaManagerImpl()
@@ -326,7 +368,7 @@ public final class MediaManagerImpl: NSObject, MediaManager {
         |> distinctUntilChanged(isEqual: { $0?.0 === $1?.0 && $0?.1 == $1?.1 })
         |> mapToSignal { value -> Signal<UIImage?, NoError> in
             if let (account, value) = value {
-                return playerAlbumArt(postbox: account.postbox, engine: TelegramEngine(account: account), fileReference: value.fullSizeResource.file, albumArt: value, thumbnail: false)
+                return playerAlbumArt(engine: TelegramEngine(account: account), fileReference: value.fullSizeResource.file, albumArt: value, thumbnail: false)
                 |> map { generator -> UIImage? in
                     let arguments = TransformImageArguments(corners: ImageCorners(), imageSize: CGSize(width: 640, height: 640), boundingSize: CGSize(width: 640, height: 640), intrinsicInsets: .zero)
                     return generator(arguments)?.generateImage()
@@ -428,7 +470,12 @@ public final class MediaManagerImpl: NSObject, MediaManager {
                 }
             }
         }))
-        
+
+        self.musicListenTrackingDisposable.set((self.musicMediaPlayerState
+        |> deliverOnMainQueue).startStrict(next: { [weak self] stateAndType in
+            self?.musicListenTracker?.update(with: stateAndType)
+        }))
+
         self.globalAudioSessionForegroundDisposable.set((shouldKeepAudioSession |> deliverOnMainQueue).startStrict(next: { [weak self] value in
             guard let strongSelf = self else {
                 return
@@ -445,6 +492,7 @@ public final class MediaManagerImpl: NSObject, MediaManager {
         self.globalControlsStatusDisposable.dispose()
         self.setPlaylistByTypeDisposables.dispose()
         self.mediaPlaybackStateDisposable.dispose()
+        self.musicListenTrackingDisposable.dispose()
         self.globalAudioSessionForegroundDisposable.dispose()
         self.voiceMediaPlayerStateDisposable.dispose()
     }
@@ -452,16 +500,17 @@ public final class MediaManagerImpl: NSObject, MediaManager {
     public func audioRecorder(
         resumeData: AudioRecorderResumeData?,
         beginWithTone: Bool,
+        pauseMusicOnRecording: Bool,
         applicationBindings: TelegramApplicationBindings,
         beganWithTone: @escaping (Bool) -> Void
     ) -> Signal<ManagedAudioRecorder?, NoError> {
         return Signal { subscriber in
             let disposable = MetaDisposable()
             
-            self.queue.async {
+            self.queue.async { [applicationBindings] in
                 let audioRecorder = ManagedAudioRecorderImpl(mediaManager: self, resumeData: resumeData, pushIdleTimerExtension: { [weak applicationBindings] in
                     return applicationBindings?.pushIdleTimerExtension() ?? EmptyDisposable
-                }, beginWithTone: beginWithTone, beganWithTone: beganWithTone)
+                }, beginWithTone: beginWithTone, pauseMusicOnRecording: pauseMusicOnRecording, beganWithTone: beganWithTone)
                 subscriber.putNext(audioRecorder)
                 
                 disposable.set(ActionDisposable {
@@ -513,7 +562,7 @@ public final class MediaManagerImpl: NSObject, MediaManager {
                                     controlPlaybackWithProximity = playlist.context.sharedContext.currentMediaInputSettings.with({ $0.enableRaiseToSpeak })
                                 }
                                 
-                                let voiceMediaPlayer = SharedMediaPlayer(context: context, mediaManager: strongSelf, inForeground: strongSelf.inForeground, account: context.account, audioSession: strongSelf.audioSession, overlayMediaManager: strongSelf.overlayMediaManager, playlist: playlist, initialOrder: .reversed, initialLooping: .none, initialPlaybackRate: settings.voicePlaybackRate, playerIndex: nextPlayerIndex, controlPlaybackWithProximity: controlPlaybackWithProximity, type: type, continueInstantVideoLoopAfterFinish: continueInstantVideoLoopAfterFinish)
+                                let voiceMediaPlayer = SharedMediaPlayer(context: context, mediaManager: strongSelf, inForeground: strongSelf.inForeground, engine: context.engine, audioSession: strongSelf.audioSession, overlayMediaManager: strongSelf.overlayMediaManager, playlist: playlist, initialOrder: .reversed, initialLooping: .none, initialPlaybackRate: settings.voicePlaybackRate, playerIndex: nextPlayerIndex, controlPlaybackWithProximity: controlPlaybackWithProximity, type: type, continueInstantVideoLoopAfterFinish: continueInstantVideoLoopAfterFinish)
                                 strongSelf.voiceMediaPlayer = voiceMediaPlayer
                                 voiceMediaPlayer.playedToEnd = { [weak voiceMediaPlayer] in
                                     if let strongSelf = self, let voiceMediaPlayer = voiceMediaPlayer, voiceMediaPlayer === strongSelf.voiceMediaPlayer {
@@ -547,8 +596,9 @@ public final class MediaManagerImpl: NSObject, MediaManager {
                                 strongSelf.musicMediaPlayer?.control(control)
                             } else {
                                 strongSelf.musicMediaPlayer?.stop()
-                                let musicMediaPlayer = SharedMediaPlayer(context: context, mediaManager: strongSelf, inForeground: strongSelf.inForeground, account: context.account, audioSession: strongSelf.audioSession, overlayMediaManager: strongSelf.overlayMediaManager, playlist: playlist, initialOrder: settings.order, initialLooping: settings.looping, initialPlaybackRate: storedState?.playbackRate ?? .x1, playerIndex: nextPlayerIndex, controlPlaybackWithProximity: false, type: type, continueInstantVideoLoopAfterFinish: true)
+                                let musicMediaPlayer = SharedMediaPlayer(context: context, mediaManager: strongSelf, inForeground: strongSelf.inForeground, engine: context.engine, audioSession: strongSelf.audioSession, overlayMediaManager: strongSelf.overlayMediaManager, playlist: playlist, initialOrder: settings.order, initialLooping: settings.looping, initialPlaybackRate: storedState?.playbackRate ?? .x1, playerIndex: nextPlayerIndex, controlPlaybackWithProximity: false, type: type, continueInstantVideoLoopAfterFinish: true)
                                 strongSelf.musicMediaPlayer = musicMediaPlayer
+                                strongSelf.musicListenTracker = MusicListenTracker(engine: context.engine)
                                 musicMediaPlayer.cancelled = { [weak musicMediaPlayer] in
                                     if let strongSelf = self, let musicMediaPlayer = musicMediaPlayer, musicMediaPlayer === strongSelf.musicMediaPlayer {
                                         musicMediaPlayer.stop()
@@ -623,6 +673,16 @@ public final class MediaManagerImpl: NSObject, MediaManager {
         })
     }
     
+    public func filteredMusicPlayerAudioFeatures(accountId: AccountRecordId, playlistId: SharedMediaPlaylistId, itemId: SharedMediaPlaylistItemId) -> Signal<[AudioFeatureFrame], NoError> {
+        return self.musicMediaPlayerAudioFeatures.get()
+        |> mapToSignal { value -> Signal<[AudioFeatureFrame], NoError> in
+            guard let (accountIdValue, playlistIdValue, itemIdValue, signal) = value, accountIdValue == accountId, playlistId.isEqual(to: playlistIdValue), itemId.isEqual(to: itemIdValue) else {
+                return .never()
+            }
+            return signal
+        }
+    }
+
     public func filteredPlayerAudioLevelEvents(accountId: AccountRecordId, playlistId: SharedMediaPlaylistId, itemId: SharedMediaPlaylistItemId, type: MediaManagerPlayerType) -> Signal<Float, NoError> {
         switch type {
             case .voice:

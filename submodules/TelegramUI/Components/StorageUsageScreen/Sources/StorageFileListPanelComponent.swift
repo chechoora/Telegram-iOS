@@ -11,7 +11,6 @@ import AccountContext
 import TelegramCore
 import MultilineTextComponent
 import EmojiStatusComponent
-import Postbox
 import TelegramStringFormatting
 import CheckNode
 import AvatarNode
@@ -102,35 +101,22 @@ private let smallExtensionFont = Font.with(size: 12.0, design: .round, weight: .
 private final class FileListItemComponent: Component {
     enum Icon: Equatable {
         case fileExtension(String)
-        case media(Media, TelegramMediaImageRepresentation)
+        case mediaFile(TelegramMediaFile, TelegramMediaImageRepresentation)
+        case mediaImage(TelegramMediaImage, TelegramMediaImageRepresentation)
         case audio
-        
+
         static func ==(lhs: Icon, rhs: Icon) -> Bool {
-            switch lhs {
-            case let .fileExtension(value):
-                if case .fileExtension(value) = rhs {
-                    return true
-                } else {
-                    return false
-                }
-            case let .media(media, representation):
-                if case let .media(rhsMedia, rhsRepresentation) = rhs {
-                    if media.id != rhsMedia.id {
-                        return false
-                    }
-                    if representation != rhsRepresentation {
-                        return false
-                    }
-                    return true
-                } else {
-                    return false
-                }
-            case .audio:
-                if case .audio = rhs {
-                    return true
-                } else {
-                    return false
-                }
+            switch (lhs, rhs) {
+            case let (.fileExtension(l), .fileExtension(r)):
+                return l == r
+            case let (.mediaFile(lFile, lRepresentation), .mediaFile(rFile, rRepresentation)):
+                return lFile.fileId == rFile.fileId && lRepresentation == rRepresentation
+            case let (.mediaImage(lImage, lRepresentation), .mediaImage(rImage, rRepresentation)):
+                return lImage.imageId == rImage.imageId && lRepresentation == rRepresentation
+            case (.audio, .audio):
+                return true
+            default:
+                return false
             }
         }
     }
@@ -151,7 +137,7 @@ private final class FileListItemComponent: Component {
     let selectionState: SelectionState
     let hasNext: Bool
     let action: (EngineMessage.Id) -> Void
-    let contextAction: (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture) -> Void
+    let contextAction: (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture?) -> Void
     
     init(
         context: AccountContext,
@@ -165,7 +151,7 @@ private final class FileListItemComponent: Component {
         selectionState: SelectionState,
         hasNext: Bool,
         action: @escaping (EngineMessage.Id) -> Void,
-        contextAction: @escaping (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture) -> Void
+        contextAction: @escaping (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture?) -> Void
     ) {
         self.context = context
         self.theme = theme
@@ -329,8 +315,33 @@ private final class FileListItemComponent: Component {
             component.action(component.messageId)
         }
         
+        private var moreAccessibilityAction: UIAccessibilityCustomAction?
+        
         func update(component: FileListItemComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
             let themeUpdated = self.component?.theme !== component.theme
+            
+            // VoiceOver: the row is one button (title; subtitle and size as the value; selected while picked in edit
+            // mode); its long-press menu is the "More" custom action.
+            self.containerButton.isAccessibilityElement = true
+            self.containerButton.accessibilityLabel = component.title
+            self.containerButton.accessibilityValue = [component.subtitle, component.label].filter { !$0.isEmpty }.joined(separator: ", ")
+            if case .editing(true) = component.selectionState {
+                self.containerButton.accessibilityTraits = [.button, .selected]
+            } else {
+                self.containerButton.accessibilityTraits = .button
+            }
+            if self.moreAccessibilityAction == nil {
+                // Created once per row view (the strings are read here, not on every update).
+                let title = component.context.sharedContext.currentPresentationData.with { $0 }.strings.Common_More
+                self.moreAccessibilityAction = UIAccessibilityCustomAction(name: title, actionHandler: { [weak self] _ in
+                    guard let self, self.isGestureEnabled, let component = self.component else {
+                        return false
+                    }
+                    component.contextAction(component.messageId, self.extractedContainerView, nil)
+                    return true
+                })
+            }
+            self.containerButton.accessibilityCustomActions = self.moreAccessibilityAction.flatMap { [$0] }
             
             var hasSelectionUpdated = false
             if let previousComponent = self.component {
@@ -445,25 +456,34 @@ private final class FileListItemComponent: Component {
                 }
             }
             
-            if case let .media(media, representation) = component.icon {
+            let mediaRepresentation: TelegramMediaImageRepresentation?
+            switch component.icon {
+            case let .mediaFile(_, representation), let .mediaImage(_, representation):
+                mediaRepresentation = representation
+            default:
+                mediaRepresentation = nil
+            }
+
+            if let representation = mediaRepresentation {
                 var resetImage = false
-                
+
                 let iconImageNode: TransformImageNode
                 if let current = self.iconImageNode {
                     iconImageNode = current
                 } else {
                     resetImage = true
-                    
+
                     iconImageNode = TransformImageNode()
                     self.iconImageNode = iconImageNode
                     self.containerButton.addSubview(iconImageNode.view)
                 }
-                
+
                 let iconSize = CGSize(width: 40.0, height: 40.0)
                 let imageSize: CGSize = representation.dimensions.cgSize
-                
+
                 if resetImage {
-                    if let file = media as? TelegramMediaFile {
+                    switch component.icon {
+                    case let .mediaFile(file, _):
                         iconImageNode.setSignal(chatWebpageSnippetFile(
                             account: component.context.account,
                             userLocation: .peer(component.messageId.peerId),
@@ -471,19 +491,21 @@ private final class FileListItemComponent: Component {
                             representation: representation,
                             automaticFetch: false
                         ))
-                    } else if let image = media as? TelegramMediaImage {
+                    case let .mediaImage(image, _):
                         iconImageNode.setSignal(mediaGridMessagePhoto(
                             account: component.context.account,
                             userLocation: .peer(component.messageId.peerId),
                             photoReference: ImageMediaReference.standalone(media: image),
                             automaticFetch: false
                         ))
+                    default:
+                        break
                     }
                 }
-                
+
                 let iconFrame = CGRect(origin: CGPoint(x: iconLeftInset + floor((leftInset - iconLeftInset - iconSize.width) / 2.0), y: floor((height - verticalInset * 2.0 - iconSize.height) / 2.0)), size: iconSize)
                 transition.setFrame(view: iconImageNode.view, frame: iconFrame)
-                
+
                 let iconImageLayout = iconImageNode.asyncLayout()
                 let iconImageApply = iconImageLayout(TransformImageArguments(
                     corners: ImageCorners(radius: 8.0),
@@ -631,11 +653,11 @@ final class StorageFileListPanelComponent: Component {
     typealias EnvironmentType = StorageUsagePanelEnvironment
     
     final class Item: Equatable {
-        let message: Message
+        let message: EngineMessage
         let size: Int64
-        
+
         init(
-            message: Message,
+            message: EngineMessage,
             size: Int64
         ) {
             self.message = message
@@ -672,14 +694,14 @@ final class StorageFileListPanelComponent: Component {
     let items: Items?
     let selectionState: StorageUsageScreenComponent.SelectionState?
     let action: (EngineMessage.Id) -> Void
-    let contextAction: (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture) -> Void
+    let contextAction: (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture?) -> Void
 
     init(
         context: AccountContext,
         items: Items?,
         selectionState: StorageUsageScreenComponent.SelectionState?,
         action: @escaping (EngineMessage.Id) -> Void,
-        contextAction: @escaping (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture) -> Void
+        contextAction: @escaping (EngineMessage.Id, ContextExtractedContentContainingView, ContextGesture?) -> Void
     ) {
         self.context = context
         self.items = items
@@ -704,43 +726,49 @@ final class StorageFileListPanelComponent: Component {
     private struct ItemLayout: Equatable {
         let containerInsets: UIEdgeInsets
         let containerWidth: CGFloat
+        let sideInset: CGFloat
+        let rightSideInset: CGFloat
         let itemHeight: CGFloat
         let itemCount: Int
-        
+
         let contentHeight: CGFloat
-        
+
         init(
             containerInsets: UIEdgeInsets,
             containerWidth: CGFloat,
+            sideInset: CGFloat,
+            rightSideInset: CGFloat,
             itemHeight: CGFloat,
             itemCount: Int
         ) {
             self.containerInsets = containerInsets
             self.containerWidth = containerWidth
+            self.sideInset = sideInset
+            self.rightSideInset = rightSideInset
             self.itemHeight = itemHeight
             self.itemCount = itemCount
-            
+
             self.contentHeight = containerInsets.top + containerInsets.bottom + CGFloat(itemCount) * itemHeight
         }
-        
+
         func visibleItems(for rect: CGRect) -> Range<Int>? {
             let offsetRect = rect.offsetBy(dx: -self.containerInsets.left, dy: -self.containerInsets.top)
             var minVisibleRow = Int(floor((offsetRect.minY) / (self.itemHeight)))
             minVisibleRow = max(0, minVisibleRow)
             let maxVisibleRow = Int(ceil((offsetRect.maxY) / (self.itemHeight)))
-            
+
             let minVisibleIndex = minVisibleRow
             let maxVisibleIndex = maxVisibleRow
-            
+
             if maxVisibleIndex >= minVisibleIndex {
                 return minVisibleIndex ..< (maxVisibleIndex + 1)
             } else {
                 return nil
             }
         }
-        
+
         func itemFrame(for index: Int) -> CGRect {
-            return CGRect(origin: CGPoint(x: 0.0, y: self.containerInsets.top + CGFloat(index) * self.itemHeight), size: CGSize(width: self.containerWidth, height: self.itemHeight))
+            return CGRect(origin: CGPoint(x: self.sideInset, y: self.containerInsets.top + CGFloat(index) * self.itemHeight), size: CGSize(width: self.containerWidth - self.sideInset - self.rightSideInset, height: self.itemHeight))
         }
     }
     
@@ -752,37 +780,50 @@ final class StorageFileListPanelComponent: Component {
     
     class View: UIView, UIScrollViewDelegate {
         private let scrollView: ScrollViewImpl
-        
+        private let listBackgroundView: UIImageView
+        private let listMaskView: UIImageView
+
         private let measureItem = ComponentView<Empty>()
         private var visibleItems: [EngineMessage.Id: ComponentView<Empty>] = [:]
-        
+
         private var ignoreScrolling: Bool = false
-        
+
         private var component: StorageFileListPanelComponent?
         private var environment: StorageUsagePanelEnvironment?
         private var itemLayout: ItemLayout?
-        
+
         override init(frame: CGRect) {
             self.scrollView = ScrollViewImpl()
-            
+            self.listBackgroundView = UIImageView()
+            self.listBackgroundView.accessibilityElementsHidden = true // decoration
+            self.listBackgroundView.image = generateStretchableFilledCircleImage(diameter: 26.0 * 2.0, color: .white)?.withRenderingMode(.alwaysTemplate)
+            self.listMaskView = UIImageView()
+            self.listMaskView.accessibilityElementsHidden = true // decoration
+            self.listMaskView.image = generateImage(CGSize(width: 16.0 + 26.0 * 2.0 + 16.0, height: 26.0 * 2.0), rotatedContext: { size, context in
+                context.clear(CGRect(origin: CGPoint(), size: size))
+                context.setFillColor(UIColor.white.cgColor)
+                context.fill(CGRect(origin: CGPoint(), size: size))
+                context.setFillColor(UIColor.clear.cgColor)
+                context.setBlendMode(.copy)
+                context.fillEllipse(in: CGRect(origin: CGPoint(x: 16.0, y: 0.0), size: CGSize(width: 26.0 * 2.0, height: 26.0 * 2.0)))
+            })?.stretchableImage(withLeftCapWidth: 16 + 26, topCapHeight: 26).withRenderingMode(.alwaysTemplate)
+
             super.init(frame: frame)
-            
+
+            self.addSubview(self.listBackgroundView)
+
             self.scrollView.delaysContentTouches = true
             self.scrollView.canCancelContentTouches = true
-            self.scrollView.clipsToBounds = false
-            if #available(iOSApplicationExtension 11.0, iOS 11.0, *) {
-                self.scrollView.contentInsetAdjustmentBehavior = .never
-            }
-            if #available(iOS 13.0, *) {
-                self.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-            }
-            self.scrollView.showsVerticalScrollIndicator = true
+            self.scrollView.contentInsetAdjustmentBehavior = .never
+            self.scrollView.automaticallyAdjustsScrollIndicatorInsets = false
+            self.scrollView.showsVerticalScrollIndicator = false
             self.scrollView.showsHorizontalScrollIndicator = false
             self.scrollView.alwaysBounceHorizontal = false
             self.scrollView.scrollsToTop = false
             self.scrollView.delegate = self
             self.scrollView.clipsToBounds = true
             self.addSubview(self.scrollView)
+            self.addSubview(self.listMaskView)
         }
         
         required init?(coder: NSCoder) {
@@ -792,13 +833,44 @@ final class StorageFileListPanelComponent: Component {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             if !self.ignoreScrolling {
                 self.updateScrolling(transition: .immediate)
+                self.updateListBackground(transition: .immediate)
             }
         }
-        
+
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             cancelContextGestures(view: scrollView)
         }
-        
+
+        private func updateListBackground(transition: ComponentTransition) {
+            guard let itemLayout = self.itemLayout else {
+                return
+            }
+            let size = CGSize(width: itemLayout.containerWidth, height: self.scrollView.bounds.height)
+            guard size.width != 0.0 else {
+                return
+            }
+
+            let topInset = itemLayout.containerInsets.top
+
+            var distanceToTop: CGFloat = -100.0
+            var distanceToBottom: CGFloat = -100.0
+
+            let scrollingOffset = self.scrollView.contentOffset.y
+            distanceToTop = -scrollingOffset + topInset
+
+            let itemsContentHeight = self.scrollView.contentSize.height - itemLayout.containerInsets.bottom
+            let contentBottomOffset = itemsContentHeight - scrollingOffset - self.scrollView.bounds.height
+            distanceToBottom = -contentBottomOffset
+
+            distanceToTop = max(-100.0, distanceToTop)
+            distanceToBottom = max(-100.0, distanceToBottom)
+
+            let listBackgroundFrame = CGRect(origin: CGPoint(x: itemLayout.sideInset, y: distanceToTop), size: CGSize(width: max(1.0, size.width - itemLayout.sideInset - itemLayout.rightSideInset), height: max(1.0, size.height - distanceToBottom - distanceToTop)))
+            let listMaskFrame = CGRect(origin: CGPoint(x: listBackgroundFrame.minX - 16.0, y: listBackgroundFrame.minY), size: CGSize(width: listBackgroundFrame.width + 16.0 * 2.0, height: listBackgroundFrame.height))
+            transition.setFrame(view: self.listBackgroundView, frame: listBackgroundFrame)
+            transition.setFrame(view: self.listMaskView, frame: listMaskFrame)
+        }
+
         private func updateScrolling(transition: ComponentTransition) {
             guard let component = self.component, let environment = self.environment, let items = component.items, let itemLayout = self.itemLayout else {
                 return
@@ -937,14 +1009,14 @@ final class StorageFileListPanelComponent: Component {
                                 extensionIconValue = fileExtension
                                 
                                 if let representation = smallestImageRepresentation(file.previewRepresentations) {
-                                    imageIconValue = .media(file, representation)
+                                    imageIconValue = .mediaFile(file, representation)
                                 }
                             }
                         } else if let image = media as? TelegramMediaImage {
                             title = environment.strings.Message_Photo
                             
                             if let representation = largestImageRepresentation(image.representations) {
-                                imageIconValue = .media(image, representation)
+                                imageIconValue = .mediaImage(image, representation)
                             }
                         }
                     }
@@ -968,14 +1040,14 @@ final class StorageFileListPanelComponent: Component {
                             subtitle: subtitle,
                             label: dataSizeString(item.size, formatting: dataSizeFormatting),
                             icon: icon,
-                            sideInset: environment.containerInsets.left,
+                            sideInset: min(environment.containerInsets.left, environment.containerInsets.right),
                             selectionState: itemSelectionState,
                             hasNext: index != items.items.count - 1,
                             action: component.action,
                             contextAction: component.contextAction
                         )),
                         environment: {},
-                        containerSize: CGSize(width: itemLayout.containerWidth, height: itemLayout.itemHeight)
+                        containerSize: CGSize(width: itemLayout.containerWidth - itemLayout.sideInset - itemLayout.rightSideInset, height: itemLayout.itemHeight)
                     )
                     let itemFrame = itemLayout.itemFrame(for: index)
                     if let itemComponentView = itemView.view {
@@ -1008,18 +1080,21 @@ final class StorageFileListPanelComponent: Component {
             
             let environment = environment[StorageUsagePanelEnvironment.self].value
             self.environment = environment
+
+            self.listBackgroundView.tintColor = environment.theme.list.itemBlocksBackgroundColor
+            self.listMaskView.tintColor = environment.theme.list.blocksBackgroundColor
             
             let measureItemSize = self.measureItem.update(
                 transition: .immediate,
                 component: AnyComponent(FileListItemComponent(
                     context: component.context,
                     theme: environment.theme,
-                    messageId: EngineMessage.Id(peerId: PeerId(namespace: PeerId.Namespace._internalFromInt32Value(0), id: PeerId.Id._internalFromInt64Value(0)), namespace: 0, id: 0),
+                    messageId: EngineMessage.Id(peerId: component.context.account.peerId, namespace: 0, id: 0),
                     title: "ABCDEF",
                     subtitle: "ABCDEF",
                     label: "1000",
                     icon: .fileExtension("file"),
-                    sideInset: environment.containerInsets.left,
+                    sideInset: min(environment.containerInsets.left, environment.containerInsets.right),
                     selectionState: .none,
                     hasNext: false,
                     action: { _ in
@@ -1034,6 +1109,11 @@ final class StorageFileListPanelComponent: Component {
             let itemLayout = ItemLayout(
                 containerInsets: environment.containerInsets,
                 containerWidth: availableSize.width,
+                // iPhone Duo: the part of one side's inset beyond the other's is the side strip; the list keeps 16pt
+                // clear of it, and the rows' own inset is the part both sides share. Equal insets give 16pt
+                // margins and the left inset in the rows, as before.
+                sideInset: 16.0 + max(0.0, environment.containerInsets.left - environment.containerInsets.right),
+                rightSideInset: 16.0 + max(0.0, environment.containerInsets.right - environment.containerInsets.left),
                 itemHeight: measureItemSize.height,
                 itemCount: component.items?.items.count ?? 0
             )
@@ -1060,7 +1140,8 @@ final class StorageFileListPanelComponent: Component {
             }
             self.ignoreScrolling = false
             self.updateScrolling(transition: transition)
-            
+            self.updateListBackground(transition: transition)
+
             return availableSize
         }
     }

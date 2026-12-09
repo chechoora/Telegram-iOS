@@ -3,11 +3,11 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import AccountContext
 import TelegramPresentationData
 import ContextUI
+import ContextControllerImpl
 
 final class GiftAttributeListContextItem: ContextMenuCustomItem {
     let context: AccountContext
@@ -50,7 +50,7 @@ private func actionForAttribute(attribute: StarGift.UniqueGift.Attribute, presen
     let searchComponents = searchQuery.lowercased().components(separatedBy: .whitespaces).filter { !$0.isEmpty }
         
     switch attribute {
-    case let .model(name, file, _), let .pattern(name, file, _):
+    case let .model(name, file, _, _), let .pattern(name, file, _):
         let attributeId: ResaleGiftsContext.Attribute
         if case .model = attribute {
             attributeId = .model(file.fileId.id)
@@ -82,7 +82,6 @@ private func actionForAttribute(attribute: StarGift.UniqueGift.Attribute, presen
             )
             title += count
         }
-      
         
         let words = title.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
         var wordStartIndices: [String.Index] = []
@@ -117,8 +116,10 @@ private func actionForAttribute(attribute: StarGift.UniqueGift.Attribute, presen
             }
         }
              
-        return ContextMenuActionItem(text: title, entities: entities, entityFiles: entityFiles, enableEntityAnimations: false, parseMarkdown: true, icon: { theme in
-            return isSelected ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
+        return ContextMenuActionItem(text: title, entities: entities, entityFiles: entityFiles, enableEntityAnimations: false, customTextInsets: UIEdgeInsets(top: 0.0, left: 18.0 + 5.0, bottom: 0.0, right: 0.0), parseMarkdown: true, icon: { _ in
+            return nil
+        }, additionalLeftIcon: { theme in
+            return isSelected ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
         }, action: { _, f in
             getController()?.dismiss(result: .dismissWithoutContent, completion: nil)
             
@@ -133,7 +134,7 @@ private func actionForAttribute(attribute: StarGift.UniqueGift.Attribute, presen
         let isSelected = selectedAttributes.isEmpty || selectedAttributes.contains(attributeId)
         
         var entities: [MessageTextEntity] = []
-        var title = "   \(name)"
+        var title = "\(name)"
         var count = ""
         if let counter = item.attributeCount[attributeId] {
             count = "  \(presentationStringsFormattedNumber(counter, presentationData.dateTimeFormat.groupingSeparator))"
@@ -176,10 +177,10 @@ private func actionForAttribute(attribute: StarGift.UniqueGift.Attribute, presen
             }
         }
         
-        return ContextMenuActionItem(text: title, entities: entities, icon: { theme in
-            return isSelected ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
-        }, additionalLeftIcon: { _ in
+        return ContextMenuActionItem(text: title, entities: entities, icon: { _ in
             return generateGradientFilledCircleImage(diameter: 24.0, colors: [UIColor(rgb: UInt32(bitPattern: innerColor)).cgColor, UIColor(rgb: UInt32(bitPattern: outerColor)).cgColor])
+        }, additionalLeftIcon: { theme in
+            return isSelected ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
         }, action: { _, f in
             getController()?.dismiss(result: .dismissWithoutContent, completion: nil)
             
@@ -201,8 +202,11 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
     private let actionSelected: (ContextMenuActionResult) -> Void
     
     private let scrollNode: ASScrollNode
+    private let scrollMaskView: UIImageView
     private var actionNodes: [AnyHashable: ContextControllerActionsListActionItemNode] = [:]
     private var separatorNodes: [AnyHashable: ASDisplayNode] = [:]
+    private let highlightBackgroundView: UIView
+    private var highlightedItemId: AnyHashable?
     
     private var searchDisposable: Disposable?
     private var searchQuery = ""
@@ -211,6 +215,9 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
     private var totalContentHeight: CGFloat = 0
     private var itemFrames: [AnyHashable: CGRect] = [:]
     
+    // The menu's 10pt above the list when it comes first (no search field) and below it as the last item.
+    let needsPadding: Bool = true
+    
     init(presentationData: PresentationData, item: GiftAttributeListContextItem, getController: @escaping () -> ContextControllerProtocol?, actionSelected: @escaping (ContextMenuActionResult) -> Void) {
         self.item = item
         self.presentationData = presentationData.withUpdate(listsFontSize: .regular)
@@ -218,10 +225,31 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
         self.actionSelected = actionSelected
         
         self.scrollNode = ASScrollNode()
+        
+        // Soft top and bottom edges of the scrolling list, as the wallet's currency list has.
+        self.scrollMaskView = UIImageView()
+        let gradientHeight: CGFloat = 12.0
+        let maskHeight = gradientHeight * 2.0 + 1.0
+        self.scrollMaskView.image = generateGradientImage(
+            size: CGSize(width: 1.0, height: maskHeight),
+            colors: [
+                UIColor(white: 1.0, alpha: 0.0),
+                UIColor(white: 1.0, alpha: 1.0),
+                UIColor(white: 1.0, alpha: 1.0),
+                UIColor(white: 1.0, alpha: 0.0)
+            ],
+            locations: [0.0, gradientHeight / maskHeight, (gradientHeight + 1.0) / maskHeight, 1.0]
+        )?.resizableImage(withCapInsets: UIEdgeInsets(top: gradientHeight, left: 0.0, bottom: gradientHeight, right: 0.0), resizingMode: .stretch)
+        
+        self.highlightBackgroundView = UIView()
+        self.highlightBackgroundView.isUserInteractionEnabled = false
+        self.highlightBackgroundView.isAccessibilityElement = false
+        self.highlightBackgroundView.alpha = 0.0
                                         
         super.init()
         
         self.addSubnode(self.scrollNode)
+        self.scrollNode.view.addSubview(self.highlightBackgroundView)
         
         self.searchDisposable = (item.searchQuery
         |> deliverOnMainQueue).start(next: { [weak self] searchQuery in
@@ -241,10 +269,13 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
     override func didLoad() {
         super.didLoad()
         
+        self.view.mask = self.scrollMaskView
+        
         self.scrollNode.view.delegate = self.wrappedScrollViewDelegate
         self.scrollNode.view.alwaysBounceVertical = false
         self.scrollNode.view.showsHorizontalScrollIndicator = false
         self.scrollNode.view.scrollIndicatorInsets = UIEdgeInsets(top: 0.0, left: 0.0, bottom: 5.0, right: 0.0)
+        self.scrollNode.view.scrollsToTop = false
     }
     
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -272,6 +303,8 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
         var yOffset: CGFloat = 0
         
         let defaultHeight: CGFloat = 42.0
+        // The standard menu's separator row (ContextControllerActionsStackNode).
+        let separatorHeight: CGFloat = 20.0
         if self.searchQuery.isEmpty {
             let selectAllId = AnyHashable("selectAll")
             let height = self.itemHeights[selectAllId] ?? defaultHeight
@@ -280,24 +313,17 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
             yOffset += height
             
             let separatorId = AnyHashable("separator_selectAll")
-            let separatorFrame = CGRect(x: 0, y: yOffset, width: constrainedWidth, height: UIScreenPixel)
+            let separatorFrame = CGRect(x: 0, y: yOffset, width: constrainedWidth, height: separatorHeight)
             items.append((separatorId, .separator, separatorFrame))
-            yOffset += UIScreenPixel
+            yOffset += separatorHeight
         }
         
-        for (index, attribute) in effectiveAttributes.enumerated() {
+        for (_, attribute) in effectiveAttributes.enumerated() {
             let attributeId = self.getAttributeId(from: attribute)
             let height = self.itemHeights[attributeId] ?? defaultHeight
             let frame = CGRect(x: 0, y: yOffset, width: constrainedWidth, height: height)
             items.append((attributeId, .attribute(attribute), frame))
             yOffset += height
-            
-            if index < effectiveAttributes.count - 1 {
-                let separatorId = AnyHashable("separator_\(attributeId)")
-                let separatorFrame = CGRect(x: 0, y: yOffset, width: constrainedWidth, height: UIScreenPixel)
-                items.append((separatorId, .separator, separatorFrame))
-                yOffset += UIScreenPixel
-            }
         }
         
         if !self.searchQuery.isEmpty && effectiveAttributes.isEmpty {
@@ -320,7 +346,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
     
     private func getAttributeId(from attribute: StarGift.UniqueGift.Attribute) -> AnyHashable {
         switch attribute {
-        case let .model(_, file, _):
+        case let .model(_, file, _, _):
             return AnyHashable("model_\(file.fileId.id)")
         case let .pattern(_, file, _):
             return AnyHashable("pattern_\(file.fileId.id)")
@@ -348,7 +374,10 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
                 if self.actionNodes[itemId] == nil {
                     let selectAllAction = ContextMenuActionItem(text: presentationData.strings.Gift_Store_SelectAll, icon: { theme in
                         return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor)
-                    }, iconPosition: .left, action: { _, f in
+                    }, iconPosition: .left, action: { [weak self] _, f in
+                        guard let self else {
+                            return
+                        }
                         self.getController()?.dismiss(result: .dismissWithoutContent, completion: nil)
                         self.item.selectAll()
                     })
@@ -362,6 +391,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
                     )
                     self.actionNodes[itemId] = actionNode
                     self.scrollNode.addSubnode(actionNode)
+                    self.setupHighlight(actionNode: actionNode, itemId: itemId)
                 }
             case let .attribute(attribute):
                 if self.actionNodes[itemId] == nil {
@@ -384,6 +414,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
                     )
                     self.actionNodes[itemId] = actionNode
                     self.scrollNode.addSubnode(actionNode)
+                    self.setupHighlight(actionNode: actionNode, itemId: itemId)
                 } else {
                     let selectedAttributes = Set(self.item.selectedAttributes)
                     if let action = actionForAttribute(
@@ -415,6 +446,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
                     )
                     self.actionNodes[itemId] = actionNode
                     self.scrollNode.addSubnode(actionNode)
+                    self.setupHighlight(actionNode: actionNode, itemId: itemId)
                 }
             case .separator:
                 if self.separatorNodes[itemId] == nil {
@@ -432,7 +464,8 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
                 self.itemHeights[itemId] = minSize.height
                 complete(CGSize(width: maxWidth, height: minSize.height), .immediate)
             } else if let separatorNode = self.separatorNodes[itemId] {
-                separatorNode.frame = frame
+                let sideInset: CGFloat = 18.0
+                separatorNode.frame = CGRect(x: sideInset, y: frame.minY + floorToScreenPixels((frame.height - 1.0) * 0.5), width: max(0.0, frame.width - sideInset * 2.0), height: 1.0)
             }
         }
         
@@ -445,6 +478,12 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
         }
         for nodeId in nodesToRemove {
             self.actionNodes.removeValue(forKey: nodeId)
+            if self.highlightedItemId == nodeId {
+                self.updateHighlight(itemId: nil)
+            }
+        }
+        if let highlightedItemId = self.highlightedItemId, let frame = self.itemFrames[highlightedItemId] {
+            self.highlightBackgroundView.frame = self.highlightFrame(itemFrame: frame)
         }
         
         var separatorsToRemove: [AnyHashable] = []
@@ -459,6 +498,45 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
         }
     }
     
+    private func setupHighlight(actionNode: ContextControllerActionsListActionItemNode, itemId: AnyHashable) {
+        let previous = actionNode.highligthedChanged
+        actionNode.highligthedChanged = { [weak self] highlighted in
+            previous(highlighted)
+            guard let self else {
+                return
+            }
+            if highlighted {
+                self.updateHighlight(itemId: itemId)
+            } else if self.highlightedItemId == itemId {
+                self.updateHighlight(itemId: nil)
+            }
+        }
+    }
+    
+    // The standard menu's row highlight: a pill inset 10 from the menu's sides.
+    private func highlightFrame(itemFrame: CGRect) -> CGRect {
+        let sideInset: CGFloat = 10.0
+        return CGRect(x: sideInset, y: itemFrame.minY, width: max(0.0, itemFrame.width - sideInset * 2.0), height: itemFrame.height)
+    }
+    
+    private func updateHighlight(itemId: AnyHashable?) {
+        self.highlightedItemId = itemId
+        if let itemId, let frame = self.itemFrames[itemId] {
+            let color: UIColor = self.presentationData.theme.overallDarkAppearance ? .white : .black
+            self.highlightBackgroundView.backgroundColor = color
+            self.highlightBackgroundView.setMonochromaticEffect(tintColor: color)
+            let highlightFrame = self.highlightFrame(itemFrame: frame)
+            self.highlightBackgroundView.frame = highlightFrame
+            self.highlightBackgroundView.layer.cornerRadius = min(20.0, highlightFrame.height * 0.5)
+            self.highlightBackgroundView.layer.removeAnimation(forKey: "opacity")
+            self.highlightBackgroundView.alpha = 0.1
+        } else if self.highlightBackgroundView.alpha != 0.0 {
+            let currentAlpha = self.highlightBackgroundView.alpha
+            self.highlightBackgroundView.alpha = 0.0
+            self.highlightBackgroundView.layer.animateAlpha(from: currentAlpha, to: 0.0, duration: 0.3)
+        }
+    }
+    
     private func invalidateLayout() {
         self.itemHeights.removeAll()
         self.itemFrames.removeAll()
@@ -466,7 +544,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
     }
 
     func updateLayout(constrainedWidth: CGFloat, constrainedHeight: CGFloat) -> (CGSize, (CGSize, ContainedViewLayoutTransition) -> Void) {
-        let minActionsWidth: CGFloat = 250.0
+        let minActionsWidth: CGFloat = 270.0
         let maxActionsWidth: CGFloat = 300.0
         let constrainedWidth = min(constrainedWidth, maxActionsWidth)
         let maxWidth = max(constrainedWidth, minActionsWidth)
@@ -481,6 +559,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
             self.maxWidth = maxWidth
             
             transition.updateFrame(node: self.scrollNode, frame: CGRect(origin: CGPoint(), size: size))
+            transition.updateFrame(view: self.scrollMaskView, frame: CGRect(origin: CGPoint(), size: size))
             self.scrollNode.view.contentSize = CGSize(width: size.width, height: self.totalContentHeight)
 
             self.updateScrolling(maxWidth: maxWidth)
@@ -502,7 +581,7 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
     }
     
     func canBeHighlighted() -> Bool {
-        return self.isActionEnabled
+        return false
     }
     
     func updateIsHighlighted(isHighlighted: Bool) {
@@ -517,24 +596,25 @@ private final class GiftAttributeListContextItemNode: ASDisplayNode, ContextMenu
         for (_, actionNode) in self.actionNodes {
             actionNode.updateIsHighlighted(isHighlighted: false)
         }
+        self.updateHighlight(itemId: nil)
     }
 }
 
 
-private func stringTokens(_ string: String) -> [ValueBoxKey] {
+private func stringTokens(_ string: String) -> [EngineDataBuffer] {
     let nsString = string.folding(options: .diacriticInsensitive, locale: .current).lowercased() as NSString
     
     let flag = UInt(kCFStringTokenizerUnitWord)
     let tokenizer = CFStringTokenizerCreate(kCFAllocatorDefault, nsString, CFRangeMake(0, nsString.length), flag, CFLocaleCopyCurrent())
     var tokenType = CFStringTokenizerAdvanceToNextToken(tokenizer)
-    var tokens: [ValueBoxKey] = []
+    var tokens: [EngineDataBuffer] = []
     
-    var addedTokens = Set<ValueBoxKey>()
+    var addedTokens = Set<EngineDataBuffer>()
     while tokenType != [] {
         let currentTokenRange = CFStringTokenizerGetCurrentTokenRange(tokenizer)
         
         if currentTokenRange.location >= 0 && currentTokenRange.length != 0 {
-            let token = ValueBoxKey(length: currentTokenRange.length * 2)
+            let token = EngineDataBuffer(length: currentTokenRange.length * 2)
             nsString.getCharacters(token.memory.assumingMemoryBound(to: unichar.self), range: NSMakeRange(currentTokenRange.location, currentTokenRange.length))
             if !addedTokens.contains(token) {
                 tokens.append(token)
@@ -547,7 +627,7 @@ private func stringTokens(_ string: String) -> [ValueBoxKey] {
     return tokens
 }
 
-private func matchStringTokens(_ tokens: [ValueBoxKey], with other: [ValueBoxKey]) -> Bool {
+private func matchStringTokens(_ tokens: [EngineDataBuffer], with other: [EngineDataBuffer]) -> Bool {
     if other.isEmpty {
         return false
     } else if other.count == 1 {
@@ -582,7 +662,7 @@ private func filteredAttributes(attributes: [StarGift.UniqueGift.Attribute], que
     for attribute in attributes {
         let string: String
         switch attribute {
-        case let .model(name, _, _):
+        case let .model(name, _, _, _):
             string = name
         case let .pattern(name, _, _):
             string = name

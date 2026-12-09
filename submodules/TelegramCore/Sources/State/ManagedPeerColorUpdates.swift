@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 public final class EngineAvailableColorOptions: Codable, Equatable {
@@ -244,14 +244,16 @@ private extension EngineAvailableColorOptions.ColorOption {
         let stories: EngineAvailableColorOptions.MultiColorPack?
         
         switch apiColors {
-        case let .peerColorSet(colors):
+        case let .peerColorSet(peerColorSetData):
+            let colors = peerColorSetData.colors
             if colors.isEmpty {
                 return nil
             }
             palette = EngineAvailableColorOptions.MultiColorPack(colors: colors.map(UInt32.init(bitPattern:)))
             background = palette
             stories = nil
-        case let .peerColorProfileSet(palleteColors, bgColors, storyColors):
+        case let .peerColorProfileSet(peerColorProfileSetData):
+            let (palleteColors, bgColors, storyColors) = (peerColorProfileSetData.paletteColors, peerColorProfileSetData.bgColors, peerColorProfileSetData.storyColors)
             if palleteColors.isEmpty {
                 return nil
             }
@@ -278,7 +280,8 @@ private extension EngineAvailableColorOptions {
         var mappedOptions: [Option] = []
         for apiColor in apiColors {
             switch apiColor {
-            case let .peerColorOption(flags, colorId, colors, darkColors, requiredChannelMinBoostLevel, requiredGroupMinBoostLevel):
+            case let .peerColorOption(peerColorOptionData):
+                let (flags, colorId, colors, darkColors, requiredChannelMinBoostLevel, requiredGroupMinBoostLevel) = (peerColorOptionData.flags, peerColorOptionData.colorId, peerColorOptionData.colors, peerColorOptionData.darkColors, peerColorOptionData.channelMinLevel, peerColorOptionData.groupMinLevel)
                 let isHidden = (flags & (1 << 0)) != 0
                 
                 let mappedColors = colors.flatMap(EngineAvailableColorOptions.ColorOption.init(apiColors:))
@@ -323,15 +326,22 @@ public enum PeerColorsScope {
 }
 
 private func _internal_fetchPeerColors(postbox: Postbox, network: Network, scope: PeerColorsScope) -> Signal<Never, NoError> {
+    return synchronizePeerColorsOnce(postbox: postbox, network: network, scope: scope, sendsHash: true)
+    |> ignoreValues
+}
+
+/// One refresh of a scope's peer colours (launch sync time, Part 4b): its request with the stored hash when `sendsHash`
+/// (a debug build asks with 0, as the loop always did), the answer stored, then the outcome; an error stores nothing.
+func synchronizePeerColorsOnce(postbox: Postbox, network: Network, scope: PeerColorsScope, sendsHash: Bool) -> Signal<RefreshOutcome, NoError> {
     return postbox.transaction { transaction -> Int32 in
         #if DEBUG
         if "".isEmpty {
             return 0
         }
         #endif
-        return _internal_cachedAvailableColorOptions(transaction: transaction, scope: scope).hash
+        return sendsHash ? _internal_cachedAvailableColorOptions(transaction: transaction, scope: scope).hash : 0
     }
-    |> mapToSignal { hash -> Signal<Never, NoError> in
+    |> mapToSignal { hash -> Signal<RefreshOutcome, NoError> in
         let signal: Signal<Api.help.PeerColors, MTRpcError>
         switch scope {
         case .replies:
@@ -340,20 +350,20 @@ private func _internal_fetchPeerColors(postbox: Postbox, network: Network, scope
             signal = network.request(Api.functions.help.getPeerProfileColors(hash: hash))
         }
         
-        return signal
-        |> `catch` { _ -> Signal<Api.help.PeerColors, NoError> in
-            return .single(.peerColorsNotModified)
-        }
-        |> mapToSignal { result -> Signal<Never, NoError> in
-            switch result {
-            case .peerColorsNotModified:
-                return .complete()
-            case let .peerColors(hash, colors):
-                return postbox.transaction { transaction -> Void in
+        return refreshAnswer(signal)
+        |> mapToSignal { answer -> Signal<RefreshOutcome, NoError> in
+            switch answer {
+            case let .error(error):
+                return .single(refreshOutcome(failure: error))
+            case .value(.peerColorsNotModified):
+                return .single(.answered(nextMillis: nil))
+            case let .value(.peerColors(peerColorsData)):
+                let (hash, colors) = (peerColorsData.hash, peerColorsData.colors)
+                return postbox.transaction { transaction -> RefreshOutcome in
                     let value = EngineAvailableColorOptions(hash: hash, apiColors: colors)
                     _internal_setCachedAvailableColorOptions(transaction: transaction, scope: scope, value: value)
+                    return .answered(nextMillis: nil)
                 }
-                |> ignoreValues
             }
         }
     }

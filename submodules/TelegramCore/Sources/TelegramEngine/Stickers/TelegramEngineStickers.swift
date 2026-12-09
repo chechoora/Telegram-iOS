@@ -1,6 +1,6 @@
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 
 public extension TelegramEngine {
     final class Stickers {
@@ -26,12 +26,26 @@ public extension TelegramEngine {
             return _internal_loadedStickerPack(postbox: self.account.postbox, network: self.account.network, reference: reference, forceActualized: forceActualized, ignoreCache: ignoreCache)
         }
 
+        /// The pack a custom emoji comes from, as a final answer. Unlike `loadedStickerPack` it
+        /// emits exactly once: the loaded pack (always `.result`), or nil when the emoji names no
+        /// pack or its pack cannot be loaded, which is how a pack deleted by its owner arrives.
+        public func customEmojiPack(file: TelegramMediaFile) -> Signal<LoadedStickerPack?, NoError> {
+            let account = self.account
+            return _internal_customEmojiPack(file: file, loadPack: { reference in
+                return _internal_loadedStickerPack(postbox: account.postbox, network: account.network, reference: reference, forceActualized: false)
+            })
+        }
+
         public func randomGreetingSticker() -> Signal<FoundStickerItem?, NoError> {
             return _internal_randomGreetingSticker(account: self.account)
         }
 
         public func searchStickers(query: String?, emoticon: [String], inputLanguageCode: String = "", scope: SearchStickersScope = [.installed, .remote]) -> Signal<(items: [FoundStickerItem], isFinalResult: Bool), NoError> {
             return _internal_searchStickers(account: self.account, query: query, emoticon: emoticon, inputLanguageCode: inputLanguageCode, scope: scope)
+        }
+        
+        public func stickerSearchContext(query: String?, emoticon: [String], inputLanguageCode: String = "", scope: SearchStickersScope = [.installed, .remote]) -> StickerSearchContext {
+            return StickerSearchContext(account: self.account, query: query, emoticon: emoticon, inputLanguageCode: inputLanguageCode, scope: scope)
         }
         
         public func searchStickers(category: EmojiSearchCategories.Group, scope: SearchStickersScope = [.installed, .remote]) -> Signal<(items: [FoundStickerItem], isFinalResult: Bool), NoError> {
@@ -58,8 +72,8 @@ public extension TelegramEngine {
             return _internal_searchGifs(account: self.account, query: query, nextOffset: nextOffset)
         }
 
-        public func addStickerPackInteractively(info: StickerPackCollectionInfo, items: [StickerPackItem], positionInList: Int? = nil) -> Signal<Void, NoError> {
-            return _internal_addStickerPackInteractively(postbox: self.account.postbox, info: info, items: items, positionInList: positionInList)
+        public func addStickerPackInteractively(info: StickerPackCollectionInfo, items: [StickerPackItem], positionInList: Int? = nil, noDelay: Bool = false) -> Signal<AddStickerPackResult, NoError> {
+            return _internal_addStickerPackInteractively(postbox: self.account.postbox, info: info, items: items, positionInList: positionInList, noDelay: noDelay)
         }
 
         public func removeStickerPackInteractively(id: ItemCollectionId, option: RemoveStickerPackOption) -> Signal<(Int, [ItemCollectionItem])?, NoError> {
@@ -82,8 +96,8 @@ public extension TelegramEngine {
             return _internal_stickerPacksAttachedToMedia(account: self.account, media: media)
         }
         
-        public func uploadSticker(peer: Peer, resource: MediaResource, thumbnail: MediaResource?, alt: String, dimensions: PixelDimensions, duration: Double?, mimeType: String) -> Signal<UploadStickerStatus, UploadStickerError> {
-            return _internal_uploadSticker(account: self.account, peer: peer, resource: resource, thumbnail: thumbnail, alt: alt, dimensions: dimensions, duration: duration, mimeType: mimeType)
+        public func uploadSticker(peer: EnginePeer, resource: EngineMediaResource, thumbnail: EngineMediaResource?, alt: String, dimensions: PixelDimensions, duration: Double?, mimeType: String) -> Signal<UploadStickerStatus, UploadStickerError> {
+            return _internal_uploadSticker(account: self.account, peer: peer._asPeer(), resource: resource._asResource(), thumbnail: thumbnail?._asResource(), alt: alt, dimensions: dimensions, duration: duration, mimeType: mimeType)
         }
         
         public func createStickerSet(title: String, shortName: String, stickers: [ImportSticker], thumbnail: ImportSticker?, type: CreateStickerSetType, software: String?) -> Signal<CreateStickerSetStatus, CreateStickerSetError> {
@@ -92,6 +106,10 @@ public extension TelegramEngine {
         
         public func renameStickerSet(packReference: StickerPackReference, title: String) -> Signal<Never, RenameStickerSetError> {
             return _internal_renameStickerSet(account: self.account, packReference: packReference, title: title)
+        }
+
+        public func renameStickerSetWithResult(packReference: StickerPackReference, title: String) -> Signal<Bool, RenameStickerSetError> {
+            return _internal_renameStickerSetWithResult(account: self.account, packReference: packReference, title: title)
         }
         
         public func deleteStickerSet(packReference: StickerPackReference) -> Signal<Never, DeleteStickerSetError> {
@@ -113,6 +131,10 @@ public extension TelegramEngine {
         public func replaceSticker(previousSticker: FileMediaReference, sticker: ImportSticker) -> Signal<Never, ReplaceStickerError> {
             return _internal_replaceSticker(account: self.account, previousSticker: previousSticker, sticker: sticker)
         }
+
+        public func replaceStickerWithResult(previousSticker: FileMediaReference, sticker: ImportSticker) -> Signal<Bool, ReplaceStickerError> {
+            return _internal_replaceStickerWithResult(account: self.account, previousSticker: previousSticker, sticker: sticker)
+        }
         
         public func getMyStickerSets() -> Signal<[(StickerPackCollectionInfo, StickerPackItem?)], NoError> {
             return _internal_getMyStickerSets(account: self.account)
@@ -124,6 +146,10 @@ public extension TelegramEngine {
         
         public func toggleStickerSaved(file: TelegramMediaFile, saved: Bool) -> Signal<SavedStickerResult, AddSavedStickerError> {
             return _internal_toggleStickerSaved(postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId, file: file, saved: saved)
+        }
+
+        public func saveStickerWithResult(file: TelegramMediaFile) -> Signal<SavedStickerUpdateResult, AddSavedStickerError> {
+            return _internal_saveStickerWithResult(postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId, file: file)
         }
         
         public func validateStickerSetShortNameInteractive(shortName: String) -> Signal<AddressNameValidationStatus, NoError> {
@@ -292,6 +318,10 @@ public extension TelegramEngine {
             |> map { items, isFinalResult -> (items: [TelegramMediaFile], isFinalResult: Bool) in
                 return (items.map(\.file), isFinalResult)
             }
+        }
+        
+        public func emojiSearchContext(query: String?, emoticon: [String], inputLanguageCode: String = "", scope: SearchStickersScope = [.installed, .remote]) -> EmojiSearchContext {
+            return EmojiSearchContext(account: self.account, query: query, emoticon: emoticon, inputLanguageCode: inputLanguageCode, scope: scope)
         }
         
         public func searchEmoji(category: EmojiSearchCategories.Group) -> Signal<(items: [TelegramMediaFile], isFinalResult: Bool), NoError> {

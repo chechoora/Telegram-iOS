@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramPresentationData
 import TelegramBaseController
@@ -11,7 +10,8 @@ import AlertUI
 import PresentationDataUtils
 import ChatPresentationInterfaceState
 import ChatNavigationButton
-import CounterControllerTitleView
+import ChatTitleView
+import ComponentFlow
 import AdminUserActionsSheet
 
 public final class ChatRecentActionsController: TelegramBaseController {
@@ -20,8 +20,8 @@ public final class ChatRecentActionsController: TelegramBaseController {
     }
     
     private let context: AccountContext
-    private let peer: Peer
-    private let initialAdminPeerId: PeerId?
+    private let peer: EnginePeer
+    private let initialAdminPeerId: EnginePeer.Id?
     let starsState: StarsRevenueStats?
     
     private var presentationData: PresentationData
@@ -34,12 +34,13 @@ public final class ChatRecentActionsController: TelegramBaseController {
     
     private var panelInteraction: ChatPanelInterfaceInteraction!
     
-    private let titleView: CounterControllerTitleView
+    private let titleView: ChatNavigationBarTitleView
     private var rightBarButton: ChatNavigationButton?
+    private var preferredGlassType: ChatPresentationInterfaceState.GlassType = .default
     
     private var adminsDisposable: Disposable?
     
-    public init(context: AccountContext, peer: Peer, adminPeerId: PeerId?, starsState: StarsRevenueStats?) {
+    public init(context: AccountContext, peer: EnginePeer, adminPeerId: EnginePeer.Id?, starsState: StarsRevenueStats?) {
         self.context = context
         self.peer = peer
         self.initialAdminPeerId = adminPeerId
@@ -47,9 +48,11 @@ public final class ChatRecentActionsController: TelegramBaseController {
         
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
-        self.titleView = CounterControllerTitleView(theme: self.presentationData.theme)
+        self.titleView = ChatNavigationBarTitleView(frame: CGRect())
         
-        super.init(context: context, navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentationData), mediaAccessoryPanelVisibility: .specific(size: .compact), locationBroadcastPanelSource: .none, groupCallPanelSource: .none)
+        super.init(context: context, navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentationData, hideBackground: false, hideBadge: false, glassStyle: .default))
+
+        self._hasGlassStyle = true
         
         self.automaticallyControlPresentationContextLayout = false
         
@@ -59,7 +62,7 @@ public final class ChatRecentActionsController: TelegramBaseController {
         }, setupEditMessage: { _, _ in
         }, beginMessageSelection: { _, _ in
         }, cancelMessageSelection: { _ in
-        }, deleteSelectedMessages: {
+        }, deleteSelectedMessages: { _ in
         }, reportSelectedMessages: {
         }, reportMessages: { _, _ in
         }, blockMessageAuthor: { _, _ in
@@ -100,6 +103,7 @@ public final class ChatRecentActionsController: TelegramBaseController {
         }, beginMediaRecording: { _ in
         }, finishMediaRecording: { _ in
         }, stopMediaRecording: {
+        }, stopIncomingStreamingMessage: {
         }, lockMediaRecording: {
         }, resumeMediaRecording: {
         }, deleteRecordedMedia: {
@@ -110,6 +114,7 @@ public final class ChatRecentActionsController: TelegramBaseController {
         }, setupMessageAutoremoveTimeout: {
         }, sendSticker: { _, _, _, _, _, _ in
             return false
+        }, editSticker: { _ in
         }, unblockPeer: {
         }, pinMessage: { _, _ in
         }, unpinMessage: { _, _, _ in
@@ -135,10 +140,10 @@ public final class ChatRecentActionsController: TelegramBaseController {
         }, updateInputLanguage: { _ in
         }, unarchiveChat: {
         }, openLinkEditing: {  
+        }, openDateEditing: {   
         }, displaySlowmodeTooltip: { _, _ in
         }, displaySendMessageOptions: { _, _ in
         }, openScheduledMessages: {
-        }, openPeersNearby: {
         }, displaySearchResultsTooltip: { _, _ in
         }, unarchivePeer: {
         }, scrollToTop: {
@@ -173,6 +178,15 @@ public final class ChatRecentActionsController: TelegramBaseController {
         }, updateRecordingTrimRange: { _, _, _, _ in
         }, dismissAllTooltips: {
         }, editTodoMessage: { _, _, _ in
+        }, dismissUrlPreview: {
+        }, dismissForwardMessages: {
+        }, dismissSuggestPost: {
+        }, displayUndo: { _ in
+        }, presentInputTextTranslation: { _, _ in
+        }, sendEmoji: { _, _, _ in
+        }, openAICompose: {
+        }, openExpandedInput: {
+        }, openSetPeerAvatar: {
         }, updateHistoryFilter: { _ in
         }, updateChatLocationThread: { _, _ in
         }, toggleChatSidebarMode: {
@@ -184,36 +198,48 @@ public final class ChatRecentActionsController: TelegramBaseController {
         
         self.navigationItem.titleView = self.titleView
         
-        let rightBarButton = ChatNavigationButton(action: .search(hasTags: false), buttonItem: UIBarButtonItem(image: PresentationResourcesRootController.navigationCompactSearchIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.activateSearch)))
+        let rightBarButton = ChatNavigationButton(action: .search(hasTags: false), buttonItem: UIBarButtonItem(image: PresentationResourcesRootController.navigationSearchIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.activateSearch)))
         self.rightBarButton = rightBarButton
         
-        self.titleView.title = CounterControllerTitle(title: EnginePeer(peer).compactDisplayTitle, counter: self.presentationData.strings.Channel_AdminLog_TitleAllEvents)
+        self.updateTitle()
         
-        let themeEmoticon = self.context.account.postbox.peerView(id: peer.id)
-        |> map { view -> String? in
+        let chatTheme = self.context.account.postbox.peerView(id: peer.id)
+        |> map { view -> ChatTheme? in
             let cachedData = view.cachedData
             if let cachedData = cachedData as? CachedUserData {
-                return cachedData.themeEmoticon
+                return cachedData.chatTheme
             } else if let cachedData = cachedData as? CachedGroupData {
-                return cachedData.themeEmoticon
+                return cachedData.chatTheme
             } else if let cachedData = cachedData as? CachedChannelData {
-                return cachedData.themeEmoticon
+                return cachedData.chatTheme
             } else {
                 return nil
             }
         }
         |> distinctUntilChanged
         
-        self.presentationDataDisposable = combineLatest(queue: Queue.mainQueue(), context.sharedContext.presentationData, context.engine.themes.getChatThemes(accountManager: context.sharedContext.accountManager, onlyCached: true), themeEmoticon).startStrict(next: { [weak self] presentationData, chatThemes, themeEmoticon in
+        self.presentationDataDisposable = combineLatest(
+            queue: Queue.mainQueue(),
+            context.sharedContext.presentationData,
+            context.engine.themes.getChatThemes(accountManager: context.sharedContext.accountManager, onlyCached: true),
+            chatTheme
+        ).startStrict(next: { [weak self] presentationData, chatThemes, chatTheme in
             if let strongSelf = self {
                 let previousTheme = strongSelf.presentationData.theme
                 let previousStrings = strongSelf.presentationData.strings
                 
                 var presentationData = presentationData
-                if let themeEmoticon = themeEmoticon, let theme = chatThemes.first(where: { $0.emoticon == themeEmoticon }) {
-                    if let theme = makePresentationTheme(cloudTheme: theme, dark: presentationData.theme.overallDarkAppearance) {
-                        presentationData = presentationData.withUpdated(theme: theme)
-                        presentationData = presentationData.withUpdated(chatWallpaper: theme.chat.defaultWallpaper)
+                if let chatTheme {
+                    switch chatTheme {
+                    case let .emoticon(emoticon):
+                        if let theme = chatThemes.first(where: { $0.emoticon == emoticon }), let theme = makePresentationTheme(cloudTheme: theme, dark: presentationData.theme.overallDarkAppearance) {
+                            presentationData = presentationData.withUpdated(theme: theme)
+                            presentationData = presentationData.withUpdated(chatWallpaper: theme.chat.defaultWallpaper)
+                        }
+                    case let .gift(gift, wallpaper):
+                        let _ = gift
+                        let _ = wallpaper
+                        //TODO:release
                     }
                 }
                 
@@ -239,20 +265,26 @@ public final class ChatRecentActionsController: TelegramBaseController {
     }
     
     private func updateThemeAndStrings() {
-        self.titleView.theme = self.presentationData.theme
+        self.updatePreferredGlassType()
         self.updateTitle()
         
-        let rightButton = ChatNavigationButton(action: .search(hasTags: false), buttonItem: UIBarButtonItem(image: PresentationResourcesRootController.navigationCompactSearchIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.activateSearch)))
+        let rightButton = ChatNavigationButton(action: .search(hasTags: false), buttonItem: UIBarButtonItem(image: PresentationResourcesRootController.navigationSearchIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.activateSearch)))
+        self.rightBarButton = rightButton
         self.navigationItem.setRightBarButton(rightButton.buttonItem, animated: false)
         
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
-        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData))
+        self.updateNavigationBarPresentation()
+        if let searchNode = self.navigationBar?.contentNode as? ChatRecentActionsSearchNavigationContentNode {
+            searchNode.updateThemeAndStrings(theme: self.presentationData.theme, preferClearGlass: self.preferredGlassType == .clear, strings: self.presentationData.strings)
+        }
         
-        self.controllerNode.updatePresentationData(self.presentationData)
+        if self.isNodeLoaded {
+            self.controllerNode.updatePresentationData(self.presentationData)
+        }
     }
     
     override public func loadDisplayNode() {
-        self.displayNode = ChatRecentActionsControllerNode(context: self.context, controller: self, peer: self.peer, presentationData: self.presentationData, pushController: { [weak self] c in
+        self.displayNode = ChatRecentActionsControllerNode(context: self.context, controller: self, peer: self.peer._asPeer(), presentationData: self.presentationData, pushController: { [weak self] c in
             (self?.navigationController as? NavigationController)?.pushViewController(c)
         }, presentController: { [weak self] c, t, a in
             self?.present(c, in: t, with: a, blockInteraction: true)
@@ -265,12 +297,17 @@ public final class ChatRecentActionsController: TelegramBaseController {
             }
             self.navigationItem.setRightBarButton(isEmpty ? nil : rightBarButton.buttonItem, animated: true)
         }
+        self.controllerNode.contentStatsUpdated = { [weak self] in
+            self?.updatePreferredGlassType()
+        }
+        self.controllerNode.updatePreferredGlassType(self.preferredGlassType, transition: .immediate)
         if let adminPeerId = self.initialAdminPeerId {
             self.controllerNode.updateFilter(events: .all, adminPeerIds: [adminPeerId])
             self.updateTitle()
         }
         
         self.displayNodeDidLoad()
+        self.updatePreferredGlassType()
     }
     
     override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
@@ -286,7 +323,7 @@ public final class ChatRecentActionsController: TelegramBaseController {
     @objc private func activateSearch() {
         if let navigationBar = self.navigationBar {
             if !(navigationBar.contentNode is ChatRecentActionsSearchNavigationContentNode) {
-                let searchNavigationNode = ChatRecentActionsSearchNavigationContentNode(theme: self.presentationData.theme, strings: self.presentationData.strings, cancel: { [weak self] in
+                let searchNavigationNode = ChatRecentActionsSearchNavigationContentNode(theme: self.presentationData.theme, preferClearGlass: self.preferredGlassType == .clear, strings: self.presentationData.strings, cancel: { [weak self] in
                     self?.deactivateSearch()
                 })
             
@@ -310,7 +347,7 @@ public final class ChatRecentActionsController: TelegramBaseController {
     func openFilterSetup() {
         if self.adminsPromise == nil {
             self.adminsPromise = Promise()
-            let (disposable, _) = self.context.peerChannelMemberCategoriesContextsManager.admins(engine: self.context.engine, postbox: self.context.account.postbox, network: self.context.account.network, accountPeerId: self.context.account.peerId, peerId: self.peer.id) { membersState in
+            let (disposable, _) = self.context.peerChannelMemberCategoriesContextsManager.admins(engine: self.context.engine, accountPeerId: self.context.account.peerId, peerId: self.peer.id) { membersState in
                 if case .loading = membersState.loadingState, membersState.list.isEmpty {
                     self.adminsPromise?.set(.single(nil))
                 } else {
@@ -334,12 +371,12 @@ public final class ChatRecentActionsController: TelegramBaseController {
             var adminPeers: [EnginePeer] = []
             if let result {
                 for participant in result {
-                    adminPeers.append(EnginePeer(participant.peer))
+                    adminPeers.append(participant.peer)
                 }
             }
             let controller = RecentActionsSettingsSheet(
                 context: self.context,
-                peer: EnginePeer(self.peer),
+                peer: self.peer,
                 adminPeers: adminPeers,
                 initialValue: RecentActionsSettingsSheet.Value(
                     events: self.controllerNode.filter.events,
@@ -357,14 +394,54 @@ public final class ChatRecentActionsController: TelegramBaseController {
         })
     }
     
+    private func updateNavigationBarPresentation() {
+        let navigationBarTheme = NavigationBarTheme(rootControllerTheme: self.presentationData.theme, hideBadge: false, edgeEffectColor: .clear, glassStyle: self.preferredGlassType == .clear ? .clear : .default)
+        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(theme: navigationBarTheme, strings: NavigationBarStrings(presentationStrings: self.presentationData.strings)), transition: .immediate)
+    }
+
+    private func updatePreferredGlassType() {
+        var preferredGlassType: ChatPresentationInterfaceState.GlassType = .default
+        if self.isNodeLoaded && self.controllerNode.backgroundContentIsSaturated {
+            preferredGlassType = .clear
+        }
+        if !self.presentationData.theme.overallDarkAppearance {
+            preferredGlassType = .default
+        }
+        if self.context.sharedContext.immediateExperimentalUISettings.forceClearGlass {
+            preferredGlassType = .clear
+        }
+
+        if self.preferredGlassType != preferredGlassType {
+            self.preferredGlassType = preferredGlassType
+            self.updateNavigationBarPresentation()
+            self.updateTitle()
+            if let searchNode = self.navigationBar?.contentNode as? ChatRecentActionsSearchNavigationContentNode {
+                searchNode.updateThemeAndStrings(theme: self.presentationData.theme, preferClearGlass: self.preferredGlassType == .clear, strings: self.presentationData.strings)
+            }
+            if self.isNodeLoaded {
+                self.controllerNode.updatePreferredGlassType(preferredGlassType, transition: .immediate)
+            }
+        }
+    }
+
     private func updateTitle() {
-        let title = EnginePeer(self.peer).compactDisplayTitle
+        let title = self.peer.compactDisplayTitle
         let subtitle: String
-        if self.controllerNode.filter.isEmpty {
+        if !self.isNodeLoaded || self.controllerNode.filter.isEmpty {
             subtitle = self.presentationData.strings.Channel_AdminLog_TitleAllEvents
         } else {
             subtitle = self.presentationData.strings.Channel_AdminLog_TitleSelectedEvents
         }
-        self.titleView.title = CounterControllerTitle(title: title, counter: subtitle)
+        let _ = self.titleView.update(
+            context: self.context,
+            theme: self.presentationData.theme,
+            preferClearGlass: self.preferredGlassType == .clear,
+            wallpaper: self.presentationData.chatWallpaper,
+            strings: self.presentationData.strings,
+            dateTimeFormat: self.presentationData.dateTimeFormat,
+            nameDisplayOrder: self.presentationData.nameDisplayOrder,
+            content: .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(title))], subtitle: subtitle, isEnabled: false),
+            transition: .immediate
+        )
     }
 }

@@ -3,7 +3,6 @@ import UIKit
 import Display
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import AccountContext
 import GalleryUI
 import InstantPageUI
@@ -51,13 +50,10 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
         if channel.flags.contains(.displayForumAsTabs) {
             viewForumAsMessages = .single(true)
         } else {
-            viewForumAsMessages = params.context.account.postbox.combinedView(keys: [.cachedPeerData(peerId: peer.id)])
+            viewForumAsMessages = params.context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.CachedData(id: peer.id))
             |> take(1)
-            |> map { combinedView in
-                guard let cachedDataView = combinedView.views[.cachedPeerData(peerId: peer.id)] as? CachedPeerDataView else {
-                    return false
-                }
-                if let cachedData = cachedDataView.cachedPeerData as? CachedChannelData, case let .known(viewForumAsMessages) = cachedData.viewForumAsMessages, viewForumAsMessages {
+            |> map { cachedPeerData in
+                if let cachedData = cachedPeerData as? CachedChannelData, case let .known(viewForumAsMessages) = cachedData.viewForumAsMessages, viewForumAsMessages {
                     return true
                 } else {
                     return false
@@ -87,11 +83,11 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
         
         if case let .peer(peer) = params.chatLocation, case let .channel(channel) = peer, channel.flags.contains(.isForum), !viewForumAsMessages {
             for controller in params.navigationController.viewControllers.reversed() {
-                var chatListController: ChatListControllerImpl?
-                if let controller = controller as? ChatListControllerImpl {
+                var chatListController: ChatListController?
+                if let controller = controller as? ChatListController {
                     chatListController = controller
                 } else if let controller = controller as? TabBarController {
-                    chatListController = controller.currentController as? ChatListControllerImpl
+                    chatListController = controller.currentController as? ChatListController
                 }
                 
                 if let chatListController = chatListController {
@@ -121,7 +117,7 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
                 chatListLocation = .forum(peerId: peer.id)
             }
             
-            let controller = ChatListControllerImpl(context: params.context, location: chatListLocation, controlsHistoryPreload: false, enableDebugActions: false)
+            let controller = params.context.sharedContext.makeChatListController(context: params.context, location: chatListLocation, controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false, isSideList: false)
             
             let activateMessageSearch = params.activateMessageSearch
             let chatListCompletion = params.chatListCompletion
@@ -139,12 +135,20 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
             return
         }
         
-        if !params.forceOpenChat, !viewForumAsMessages, params.subject == nil, case let .peer(peer) = params.chatLocation, peer.id == params.context.account.peerId {
-            if let controller = params.context.sharedContext.makePeerInfoController(context: params.context, updatedPresentationData: nil, peer: peer._asPeer(), mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-                params.navigationController.pushViewController(controller, animated: params.animated, completion: {
+        // With the chat side list, Saved Messages opens its own chat and lists its sub-chats in the side list.
+        let opensSavedMessagesAsChat = params.context.usesChatSideList && params.navigationController.traitCollection.horizontalSizeClass != .regular
+        if !params.forceOpenChat, !viewForumAsMessages, !opensSavedMessagesAsChat, params.subject == nil, case let .peer(peer) = params.chatLocation, peer.id == params.context.account.peerId, params.context.sharedContext.peerHasInfoController(peer) {
+            // Decided here, at once: the profile opens instead of the chat. The push follows its local data.
+            let context = params.context
+            let navigationController = params.navigationController
+            let animated = params.animated
+            Task { @MainActor [weak navigationController] in
+                context.sharedContext.pushPeerInfoController(context: context, peer: peer, push: { controller in
+                    navigationController?.pushViewController(controller, animated: animated, completion: {
+                    })
                 })
-                return
             }
+            return
         }
         
         var found = false
@@ -175,17 +179,60 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
                         controller.updateTextInputState(updateTextInputState)
                     }
                     var popAndComplete = true
-                    if let subject = params.subject, case let .message(messageSubject, highlight, timecode, setupReply) = subject {
+                    var switchToThreadHandled = false
+                    if let subject = params.subject, case let .message(messageSubject, highlight, timecode, setupReply, _) = subject {
                         if case let .id(messageId) = messageSubject {
                             let navigationController = params.navigationController
                             let animated = params.animated
-                            controller.navigateToMessage(messageLocation: .id(messageId, NavigateToMessageParams(timestamp: timecode, quote: (highlight?.quote).flatMap { quote in NavigateToMessageParams.Quote(string: quote.string, offset: quote.offset) }, setupReply: setupReply)), animated: isFirst || params.forceAnimatedScroll, completion: { [weak navigationController, weak controller] in
-                                if let navigationController = navigationController, let controller = controller {
-                                    let _ = navigationController.popToViewController(controller, animated: animated)
+                            let navigateToMessageParams = NavigateToMessageParams(timestamp: timecode, quote: (highlight?.quote).flatMap { quote in NavigateToMessageParams.Quote(string: quote.string, offset: quote.offset) }, subject: highlight?.subject, setupReply: setupReply)
+                            let navigateInCurrentThread: () -> Void = { [weak navigationController, weak controller] in
+                                guard let controller else {
+                                    return
                                 }
-                            }, customPresentProgress: { [weak navigationController] c, a in
-                                (navigationController?.viewControllers.last as? ViewController)?.present(c, in: .window(.root), with: a)
-                            })
+                                controller.navigateToMessage(messageLocation: .id(messageId, navigateToMessageParams), animated: isFirst || params.forceAnimatedScroll, completion: { [weak navigationController, weak controller] in
+                                    if let navigationController = navigationController, let controller = controller {
+                                        let _ = navigationController.popToViewController(controller, animated: animated)
+                                        params.completion(controller)
+                                    }
+                                }, customPresentProgress: { [weak navigationController] c, a in
+                                    (navigationController?.viewControllers.last as? ViewController)?.present(c, in: .window(.root), with: a)
+                                })
+                            }
+
+                            if switchToThread {
+                                // The message lives in a different thread of the same peer (a link to topic A tapped
+                                // inside topic B). Switch the reused controller to the target thread FIRST and seed the
+                                // new history node with the message subject, so the thread opens directly at the
+                                // message. Searching in the current thread first, as this path used to, could not find
+                                // the message, and the fallback that followed either opened the forum's topic list
+                                // (pre-12.8.1) or bounced through several navigate → switch → navigate round trips.
+                                //
+                                // `updateChatLocationThread` calls `completion` from every early return as well, without
+                                // applying the subject; the thread id comparison tells the two outcomes apart. Note that
+                                // on success `params.completion` fires once the new content is ready to display, which
+                                // is earlier than the old path (after the scroll landed); nothing depends on the message
+                                // already being on screen at that point.
+                                switchToThreadHandled = true
+                                let targetThreadId = params.chatLocation.threadId
+                                // A nil direction swaps the history node with no animation at all; the old
+                                // navigate-then-switch order at least had the follow-up scroll to show motion.
+                                let animationDirection = controller.chatLocationThreadSwitchDirection(to: targetThreadId)
+                                controller.updateChatLocationThread(threadId: targetThreadId, animationDirection: animationDirection, subject: subject, completion: { [weak navigationController, weak controller] in
+                                    guard let controller else {
+                                        return
+                                    }
+                                    if controller.chatLocation.threadId == targetThreadId {
+                                        if let navigationController {
+                                            let _ = navigationController.popToViewController(controller, animated: animated)
+                                        }
+                                        params.completion(controller)
+                                    } else {
+                                        navigateInCurrentThread()
+                                    }
+                                })
+                            } else {
+                                navigateInCurrentThread()
+                            }
                         }
                         popAndComplete = false
                     } else if params.scrollToEndIfExists && isFirst {
@@ -196,8 +243,17 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
                         controller.beginReportSelection(reason: reportReason)
                     }
                     
-                    if switchToThread {
-                        controller.updateChatLocationThread(threadId: params.chatLocation.threadId, animationDirection: nil)
+                    // The switch swaps the history node in asynchronously: until then the thread being left is still
+                    // the one on screen, so `params.completion` (which may let it read, see `ApplicationChatReadHold`)
+                    // waits for it, as on the message subject path above.
+                    var completeAfterThreadSwitch = false
+                    if switchToThread && !switchToThreadHandled {
+                        completeAfterThreadSwitch = popAndComplete
+                        controller.updateChatLocationThread(threadId: params.chatLocation.threadId, animationDirection: nil, completion: completeAfterThreadSwitch ? { [weak controller] in
+                            if let controller {
+                                params.completion(controller)
+                            }
+                        } : nil)
                     }
                     
                     if popAndComplete {
@@ -206,10 +262,14 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
                         } else {
                             let _ = params.navigationController.popToViewController(controller, animated: params.animated)
                         }
-                        params.completion(controller)
+                        if !completeAfterThreadSwitch {
+                            params.completion(controller)
+                        }
                     }
                     
                     controller.purposefulAction = params.purposefulAction
+                    // Entering the chat by any way but a recommendation ends the visit it had.
+                    controller.feedRecommendationVisit = params.feedRecommendationVisit
                     if let activateInput = params.activateInput {
                         if case let .replyThread(replyThread) = params.chatLocation, (replyThread.isForumPost || replyThread.isMonoforumPost) {
                         } else {
@@ -252,8 +312,14 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
                         controller.presentBotApp(botApp: botAppStart.botApp, botPeer: peer, payload: botAppStart.payload, mode: botAppStart.mode)
                     }
                 }
+                
+                if controller.chatLocation.peerId == params.chatLocation.asChatLocation.peerId && controller.chatLocation.threadId == params.chatLocation.asChatLocation.threadId && (controller.subject != .scheduledMessages || controller.subject == params.subject) {
+                    if let updateTextInputState = params.updateTextInputState {
+                        controller.updateTextInputState(updateTextInputState)
+                    }
+                }
             } else {
-                controller = ChatControllerImpl(context: params.context, chatLocation: params.chatLocation.asChatLocation, chatLocationContextHolder: params.chatLocationContextHolder, subject: params.subject, botStart: params.botStart, attachBotStart: params.attachBotStart, botAppStart: params.botAppStart, peekData: params.peekData, peerNearbyData: params.peerNearbyData, chatListFilter: params.chatListFilter, chatNavigationStack: params.chatNavigationStack, customChatNavigationStack: params.customChatNavigationStack)
+                controller = ChatControllerImpl(context: params.context, chatLocation: params.chatLocation.asChatLocation, chatLocationContextHolder: params.chatLocationContextHolder, subject: params.subject, botStart: params.botStart, attachBotStart: params.attachBotStart, botAppStart: params.botAppStart, peekData: params.peekData, chatListFilter: params.chatListFilter, chatNavigationStack: params.chatNavigationStack, customChatNavigationStack: params.customChatNavigationStack, showsUnreadChatsBackBadge: params.showsUnreadChatsBackBadge, initialTextInputState: params.updateTextInputState)
                 
                 if let botAppStart = params.botAppStart, case let .peer(peer) = params.chatLocation {
                     Queue.mainQueue().after(0.1) {
@@ -262,15 +328,8 @@ public func navigateToChatControllerImpl(_ params: NavigateToChatControllerParam
                 }
             }
             
-            if controller.chatLocation.peerId == params.chatLocation.asChatLocation.peerId && controller.chatLocation.threadId == params.chatLocation.asChatLocation.threadId && (controller.subject != .scheduledMessages || controller.subject == params.subject) {
-                if let updateTextInputState = params.updateTextInputState {
-                    Queue.mainQueue().after(0.1) {
-                        controller.updateTextInputState(updateTextInputState)
-                    }
-                }
-            }
-            
             controller.purposefulAction = params.purposefulAction
+            controller.feedRecommendationVisit = params.feedRecommendationVisit
             if let search = params.activateMessageSearch {
                 controller.activateSearch(domain: search.0, query: search.1)
             }
@@ -416,7 +475,8 @@ public func isOverlayControllerForChatNotificationOverlayPresentation(_ controll
 }
 
 public func navigateToForumThreadImpl(context: AccountContext, peerId: EnginePeer.Id, threadId: Int64, messageId: EngineMessage.Id?, navigationController: NavigationController, activateInput: ChatControllerActivateInput?, scrollToEndIfExists: Bool, keepStack: NavigateToChatKeepStack, animated: Bool) -> Signal<Never, NoError> {
-    return fetchAndPreloadReplyThreadInfo(context: context, subject: .groupMessage(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId))), atMessageId: messageId, preload: false)
+    Logger.shared.log("ReplyThreadOpen", "forum open start peer=\(peerId.id._internalGetInt64Value()) thread=\(threadId) message=\(String(describing: messageId))")
+    return fetchAndPreloadReplyThreadInfo(context: context, subject: .groupMessage(EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId))), atMessageId: messageId, preload: false)
     |> deliverOnMainQueue
     |> beforeNext { [weak context, weak navigationController] result in
         guard let context = context, let navigationController = navigationController else {
@@ -428,6 +488,7 @@ public func navigateToForumThreadImpl(context: AccountContext, peerId: EnginePee
             actualActivateInput = activateInput
         }
         
+        Logger.shared.log("ReplyThreadOpen", "forum push thread=\(threadId)")
         context.sharedContext.navigateToChatController(
             NavigateToChatControllerParams(
                 navigationController: navigationController,
@@ -448,7 +509,7 @@ public func navigateToForumThreadImpl(context: AccountContext, peerId: EnginePee
     }
 }
 
-public func chatControllerForForumThreadImpl(context: AccountContext, peerId: EnginePeer.Id, threadId: Int64) -> Signal<ChatController, NoError> {
+public func chatControllerForForumThreadImpl(context: AccountContext, peerId: EnginePeer.Id, threadId: Int64, initialTextInputState: ChatTextInputState? = nil) -> Signal<ChatController, NoError> {
     return context.engine.data.get(
         TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)
     )
@@ -476,10 +537,11 @@ public func chatControllerForForumThreadImpl(context: AccountContext, peerId: En
                     initialAnchor: .automatic,
                     isNotAvailable: false
                 )),
-                chatLocationContextHolder: Atomic(value: nil)
+                chatLocationContextHolder: Atomic(value: nil),
+                initialTextInputState: initialTextInputState
             ))
         } else {
-            return fetchAndPreloadReplyThreadInfo(context: context, subject: .groupMessage(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId))), atMessageId: nil, preload: false)
+            return fetchAndPreloadReplyThreadInfo(context: context, subject: .groupMessage(EngineMessage.Id(peerId: peerId, namespace: Namespaces.Message.Cloud, id: Int32(clamping: threadId))), atMessageId: nil, preload: false)
             |> deliverOnMainQueue
             |> `catch` { _ -> Signal<ReplyThreadInfo, NoError> in
                 return .complete()
@@ -488,7 +550,8 @@ public func chatControllerForForumThreadImpl(context: AccountContext, peerId: En
                 return ChatControllerImpl(
                     context: context,
                     chatLocation: .replyThread(message: result.message),
-                    chatLocationContextHolder: result.contextHolder
+                    chatLocationContextHolder: result.contextHolder,
+                    initialTextInputState: initialTextInputState
                 )
             }
         }
@@ -496,7 +559,7 @@ public func chatControllerForForumThreadImpl(context: AccountContext, peerId: En
 }
 
 public func navigateToForumChannelImpl(context: AccountContext, peerId: EnginePeer.Id, navigationController: NavigationController) {
-    let controller = ChatListControllerImpl(context: context, location: .forum(peerId: peerId), controlsHistoryPreload: false, enableDebugActions: false)
+    let controller = context.sharedContext.makeChatListController(context: context, location: .forum(peerId: peerId), controlsHistoryPreload: false, hideNetworkActivityStatus: false, previewing: false, enableDebugActions: false, isSideList: false)
     controller.navigationPresentation = .master
     navigationController.pushViewController(controller)
 }

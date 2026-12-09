@@ -7,7 +7,6 @@ import TelegramPresentationData
 import AccountContext
 import ContextUI
 import TelegramCore
-import Postbox
 import TextFormat
 import ReactionSelectionNode
 import ViewControllerComponent
@@ -16,7 +15,6 @@ import ComponentDisplayAdapters
 import WallpaperBackgroundNode
 import ReactionSelectionNode
 import EntityKeyboard
-import LottieMetal
 import TelegramAnimatedStickerNode
 import AnimatedStickerNode
 import ChatInputTextNode
@@ -50,6 +48,33 @@ public protocol ChatSendMessageContextScreenMediaPreview: AnyObject {
     func update(containerSize: CGSize, transition: ComponentTransition) -> CGSize
 }
 
+public protocol ChatSendMessageContextScreenRichTextPreview: AnyObject {
+    var view: UIView { get }
+    // Lays out the rich content for the given bubble width and theme, returning its content
+    // size. Called every layout pass; the implementation memoizes internally.
+    func update(boundingWidth: CGFloat, presentationData: PresentationData, transition: ComponentTransition) -> CGSize
+}
+
+public protocol ChatSendMessageContextScreenTextInputSource: AnyObject {
+    // The live editor view — used only for frame conversion and to hide the real text
+    // during the morph. (`UIView`, not a UITextView, so any backend qualifies.)
+    var sourceView: UIView { get }
+    var attributedText: NSAttributedString? { get }
+    var defaultTextContainerInset: UIEdgeInsets { get }
+    var contentOffset: CGPoint { get }
+    var currentRightInset: CGFloat { get }
+    var quoteLineStyle: ChatInputTextView.Theme.Quote.LineStyle? { get }
+}
+
+// Declared here (not in ChatInputTextNode) because ChatSendMessageActionUI imports
+// ChatInputTextNode — the reverse would cycle. ChatInputTextView already has every member.
+extension ChatInputTextView: ChatSendMessageContextScreenTextInputSource {
+    public var sourceView: UIView { return self }
+    public var quoteLineStyle: ChatInputTextView.Theme.Quote.LineStyle? {
+        return self.theme?.quote.lineStyle
+    }
+}
+
 final class ChatSendMessageContextScreenComponent: Component {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
     
@@ -59,9 +84,9 @@ final class ChatSendMessageContextScreenComponent: Component {
     let peerId: EnginePeer.Id?
     let params: SendMessageActionSheetControllerParams
     let hasEntityKeyboard: Bool
-    let gesture: ContextGesture
-    let sourceSendButton: ASDisplayNode
-    let textInputView: UITextView
+    let gesture: ContextGesture?
+    let sourceSendButton: UIView
+    let textInputSource: ChatSendMessageContextScreenTextInputSource?
     let emojiViewProvider: ((ChatTextInputTextCustomEmojiAttribute) -> UIView)?
     let wallpaperBackgroundNode: WallpaperBackgroundNode?
     let completion: () -> Void
@@ -72,6 +97,7 @@ final class ChatSendMessageContextScreenComponent: Component {
     let reactionItems: [ReactionItem]?
     let availableMessageEffects: AvailableMessageEffects?
     let isPremium: Bool
+    let richTextPreview: ChatSendMessageContextScreenRichTextPreview?
 
     init(
         initialData: ChatSendMessageContextScreen.InitialData,
@@ -80,9 +106,9 @@ final class ChatSendMessageContextScreenComponent: Component {
         peerId: EnginePeer.Id?,
         params: SendMessageActionSheetControllerParams,
         hasEntityKeyboard: Bool,
-        gesture: ContextGesture,
-        sourceSendButton: ASDisplayNode,
-        textInputView: UITextView,
+        gesture: ContextGesture?,
+        sourceSendButton: UIView,
+        textInputSource: ChatSendMessageContextScreenTextInputSource?,
         emojiViewProvider: ((ChatTextInputTextCustomEmojiAttribute) -> UIView)?,
         wallpaperBackgroundNode: WallpaperBackgroundNode?,
         completion: @escaping () -> Void,
@@ -92,7 +118,8 @@ final class ChatSendMessageContextScreenComponent: Component {
         openPremiumPaywall: @escaping (ViewController) -> Void,
         reactionItems: [ReactionItem]?,
         availableMessageEffects: AvailableMessageEffects?,
-        isPremium: Bool
+        isPremium: Bool,
+        richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil
     ) {
         self.initialData = initialData
         self.context = context
@@ -102,7 +129,7 @@ final class ChatSendMessageContextScreenComponent: Component {
         self.hasEntityKeyboard = hasEntityKeyboard
         self.gesture = gesture
         self.sourceSendButton = sourceSendButton
-        self.textInputView = textInputView
+        self.textInputSource = textInputSource
         self.emojiViewProvider = emojiViewProvider
         self.wallpaperBackgroundNode = wallpaperBackgroundNode
         self.completion = completion
@@ -113,6 +140,7 @@ final class ChatSendMessageContextScreenComponent: Component {
         self.reactionItems = reactionItems
         self.availableMessageEffects = availableMessageEffects
         self.isPremium = isPremium
+        self.richTextPreview = richTextPreview
     }
 
     static func ==(lhs: ChatSendMessageContextScreenComponent, rhs: ChatSendMessageContextScreenComponent) -> Bool {
@@ -178,6 +206,7 @@ final class ChatSendMessageContextScreenComponent: Component {
         private var updateSourcePositionsDisplayLink: SharedDisplayLinkDriver.Link?
         
         private var stableSourceSendButtonFrame: CGRect?
+        private var sourceSendButtonInitialScale: CGFloat?
         
         override init(frame: CGRect) {
             self.backgroundView = BlurredBackgroundView(color: .clear, enableBlur: true)
@@ -286,7 +315,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                     guard let self, let component = self.component else {
                         return
                     }
-                    let stableSourceSendButtonFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton.view, to: self)
+                    let stableSourceSendButtonFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton, to: self)
                     if self.stableSourceSendButtonFrame != stableSourceSendButtonFrame {
                         self.stableSourceSendButtonFrame = stableSourceSendButtonFrame
                         if !self.isUpdating {
@@ -331,7 +360,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                     self.mediaCaptionIsAbove = editMessage.mediaCaptionIsAbove?.0 ?? false
                 }
                 
-                component.gesture.externalUpdated = { [weak self] view, location in
+                component.gesture?.externalUpdated = { [weak self] view, location in
                     guard let self, let actionsStackNode = self.actionsStackNode else {
                         return
                     }
@@ -346,7 +375,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                     }
                     actionsStackNode.highlightGestureMoved(location: self.convert(localPoint, to: actionsStackNode.view))
                 }
-                component.gesture.externalEnded = { [weak self] viewAndLocation in
+                component.gesture?.externalEnded = { [weak self] viewAndLocation in
                     guard let self, let actionsStackNode = self.actionsStackNode else {
                         return
                     }
@@ -389,7 +418,7 @@ final class ChatSendMessageContextScreenComponent: Component {
             var isMessageVisible: Bool = mediaPreview != nil
             
             let textString: NSAttributedString
-            if let attributedText = component.textInputView.attributedText {
+            if let attributedText = component.textInputSource?.attributedText {
                 textString = attributedText
                 if textString.length != 0 {
                     isMessageVisible = true
@@ -423,23 +452,34 @@ final class ChatSendMessageContextScreenComponent: Component {
             let sourceSendButtonFrame: CGRect
             switch self.presentationAnimationState {
             case .animatedOut:
-                sourceSendButtonFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton.view, to: self)
+                sourceSendButtonFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton, to: self)
                 self.stableSourceSendButtonFrame = sourceSendButtonFrame
             default:
                 if let stableSourceSendButtonFrame = self.stableSourceSendButtonFrame {
                     sourceSendButtonFrame = stableSourceSendButtonFrame
                 } else {
-                    sourceSendButtonFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton.view, to: self)
+                    sourceSendButtonFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton, to: self)
                     self.stableSourceSendButtonFrame = sourceSendButtonFrame
                 }
             }
             
             let sendButtonScale: CGFloat
-            switch self.presentationAnimationState {
-            case .initial:
-                sendButtonScale = 0.75
-            default:
+            if component.sourceSendButton is ContextExtractedContentContainingView {
                 sendButtonScale = 1.0
+            } else {
+                switch self.presentationAnimationState {
+                case .initial:
+                    // The copy takes over from the size the source has when the menu opens: usually pressed in, but
+                    // not if the finger lifted while the menu's data was loading and the source has grown back.
+                    if let sourceSendButtonInitialScale = self.sourceSendButtonInitialScale {
+                        sendButtonScale = sourceSendButtonInitialScale
+                    } else {
+                        sendButtonScale = (component.sourceSendButton.asyncdisplaykit_node as? ChatSendMessageActionSheetControllerSourceSendButtonNode)?.sendButtonDisplayScale ?? 0.75
+                        self.sourceSendButtonInitialScale = sendButtonScale
+                    }
+                default:
+                    sendButtonScale = 1.0
+                }
             }
             
             var reminders = false
@@ -518,6 +558,29 @@ final class ChatSendMessageContextScreenComponent: Component {
                 
                 items.append(.separator)
             }
+            if case let .sendMessage(sendMessage) = component.params, let aiRewrite = sendMessage.aiRewrite {
+                // A setting of the chat rather than a way to send, so it goes first, apart from the sends: while the
+                // chat rewrites what is sent, turning that off; otherwise the AI Editor, once the menu is gone.
+                items.append(.action(ContextMenuActionItem(
+                    id: AnyHashable("aiRewrite"),
+                    text: aiRewrite.isOn ? environment.strings.Chat_SendMessageMenu_AIRewriteTurnOff : environment.strings.Chat_SendMessageMenu_RewriteWithAI,
+                    icon: { theme in
+                        return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Text/InputAIIcon"), color: theme.contextMenu.primaryColor)
+                    }, action: { [weak self] _, _ in
+                        guard let self else {
+                            return
+                        }
+                        if aiRewrite.isOn {
+                            aiRewrite.turnOff()
+                        } else {
+                            aiRewrite.open()
+                        }
+                        self.environment?.controller()?.dismiss()
+                    }
+                )))
+                items.append(.separator)
+            }
+            
             switch component.params {
             case let.sendMessage(sendMessage):
                 if !reminders {
@@ -592,7 +655,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                     let titleLayout: ContextMenuActionItemTextLayout
                     if let currentPrice {
                         title = environment.strings.Attachment_Paid_EditPrice
-                        titleLayout = .secondLineWithValue(environment.strings.Attachment_Paid_EditPrice_Stars(Int32(currentPrice)))
+                        titleLayout = .secondLineWithValue(environment.strings.Attachment_Paid_EditPrice_Stars(Int32(clamping: currentPrice)))
                     } else {
                         title = environment.strings.Attachment_Paid_Create
                         titleLayout = .twoLinesMax
@@ -650,7 +713,7 @@ final class ChatSendMessageContextScreenComponent: Component {
             if let current = self.actionsStackNode {
                 actionsStackNode = current
                 
-                actionsStackNode.replace(item: ContextControllerActionsListStackItem(
+                actionsStackNode.replace(item: makeContextControllerActionsListStackItem(
                     id: AnyHashable("items"),
                     items: items,
                     reactionItems: nil,
@@ -660,7 +723,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                     dismissed: nil
                 ), animated: !transition.animation.isImmediate)
             } else {
-                actionsStackNode = ContextControllerActionsStackNode(
+                actionsStackNode = makeContextControllerActionsStackNode(
                     context: component.context,
                     getController: {
                         return nil
@@ -681,7 +744,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                 }
                 
                 actionsStackNode.push(
-                    item: ContextControllerActionsListStackItem(
+                    item: makeContextControllerActionsListStackItem(
                         id: AnyHashable("items"),
                         items: items,
                         reactionItems: nil,
@@ -731,7 +794,12 @@ final class ChatSendMessageContextScreenComponent: Component {
                 wallpaperBackgroundNode.alpha = 0.0
             }
             
-            let localSourceTextInputViewFrame = convertFrame(component.textInputView.bounds, from: component.textInputView, to: self)
+            let localSourceTextInputViewFrame: CGRect
+            if let textInputSource = component.textInputSource {
+                localSourceTextInputViewFrame = convertFrame(textInputSource.sourceView.bounds, from: textInputSource.sourceView, to: self)
+            } else {
+                localSourceTextInputViewFrame = convertFrame(component.sourceSendButton.bounds, from: component.sourceSendButton, to: self)
+            }
             
             let sourceMessageTextInsets = UIEdgeInsets(top: 7.0, left: 12.0, bottom: 6.0, right: 20.0)
             let sourceBackgroundSize = CGSize(width: localSourceTextInputViewFrame.width + 32.0, height: localSourceTextInputViewFrame.height + 4.0)
@@ -767,19 +835,35 @@ final class ChatSendMessageContextScreenComponent: Component {
             if case .editMessage = component.params {
                 isEditMessage = true
             }
-            
+
+            // The bubble's right edge is pinned to the send button (see readyMessageItemFrame).
+            // Constrain the rich layout to the span between that edge and a fixed left margin
+            // (independent of where the source text input sits) so it isn't laid out at the
+            // full container width.
+            let richSendButtonWidth: CGFloat
+            if component.sourceSendButton is ContextExtractedContentContainingView {
+                richSendButtonWidth = sourceSendButtonFrame.width
+            } else {
+                richSendButtonWidth = min(sourceSendButtonFrame.width, 40.0)
+            }
+            let richBubbleRightEdge = sourceSendButtonFrame.maxX - richSendButtonWidth
+            let richBubbleLeftMargin: CGFloat = 16.0
+            let maxRichBubbleWidth = max(1.0, min(messageItemViewContainerSize.width, richBubbleRightEdge - richBubbleLeftMargin))
+
             let messageItemSize = messageItemView.update(
                 context: component.context,
                 presentationData: presentationData,
                 backgroundNode: wallpaperBackgroundNode,
                 textString: textString,
-                sourceTextInputView: component.textInputView as? ChatInputTextView,
+                richTextPreview: component.richTextPreview,
+                maxRichBubbleWidth: maxRichBubbleWidth,
+                textInputSource: component.textInputSource,
                 emojiViewProvider: component.emojiViewProvider,
                 sourceMediaPreview: mediaPreview,
                 mediaCaptionIsAbove: self.mediaCaptionIsAbove,
                 textInsets: messageTextInsets,
                 explicitBackgroundSize: explicitMessageBackgroundSize,
-                maxTextWidth: localSourceTextInputViewFrame.width,
+                maxTextWidth: component.richTextPreview != nil ? maxRichBubbleWidth : localSourceTextInputViewFrame.width,
                 maxTextHeight: 20000.0,
                 containerSize: messageItemViewContainerSize,
                 effect: self.presentationAnimationState.key == .animatedIn ? self.selectedMessageEffect : nil,
@@ -961,7 +1045,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                                 })
                             }
                             
-                            var customEffectResource: (FileMediaReference, MediaResource)?
+                            var customEffectResource: (FileMediaReference, TelegramMediaResource)?
                             if let effectAnimation = messageEffect.effectAnimation?._parse() {
                                 customEffectResource = (FileMediaReference.standalone(media: effectAnimation), effectAnimation.resource)
                             } else {
@@ -979,7 +1063,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                             loadEffectAnimationSignal = Signal { subscriber in
                                 let fetchDisposable = freeMediaFileResourceInteractiveFetched(account: context.account, userLocation: .other, fileReference: customEffectResourceFileReference, resource: customEffectResource).start()
                                 
-                                let dataDisposabke = (context.account.postbox.mediaBox.resourceStatus(customEffectResource)
+                                let dataDisposabke = (context.engine.resources.status(resource: EngineMediaResource(customEffectResource))
                                 |> filter { status in
                                     if status == .Local {
                                         return true
@@ -1025,12 +1109,6 @@ final class ChatSendMessageContextScreenComponent: Component {
                                 #else
                                 standaloneReactionAnimation = DirectAnimatedStickerNode()
                                 effectiveScale = 1.4
-                                /*if "".isEmpty {
-                                    standaloneReactionAnimation = DirectAnimatedStickerNode()
-                                    effectiveScale = 1.4
-                                } else {
-                                    standaloneReactionAnimation = LottieMetalAnimatedStickerNode()
-                                }*/
                                 #endif
                                 
                                 standaloneReactionAnimation.isUserInteractionEnabled = false
@@ -1042,7 +1120,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                                 standaloneReactionAnimation.updateLayout(size: effectFrame.size)
                                 self.addSubnode(standaloneReactionAnimation)
                                 
-                                let pathPrefix = component.context.account.postbox.mediaBox.shortLivedResourceCachePathPrefix(customEffectResource.id)
+                                let pathPrefix = component.context.engine.resources.shortLivedResourceCachePathPrefix(id: EngineMediaResource.Id(customEffectResource.id))
                                 let source = AnimatedStickerResourceSource(account: component.context.account, resource: customEffectResource, fitzModifier: nil)
                                 standaloneReactionAnimation.setup(source: source, width: Int(effectSize.width * effectiveScale), height: Int(effectSize.height * effectiveScale), playbackMode: .once, mode: .direct(cachePathPrefix: pathPrefix))
                                 standaloneReactionAnimation.completed = { [weak self, weak standaloneReactionAnimation] _ in
@@ -1116,41 +1194,62 @@ final class ChatSendMessageContextScreenComponent: Component {
                 }
             }
             
-            let sendButtonSize = CGSize(width: min(sourceSendButtonFrame.width, 44.0), height: sourceSendButtonFrame.height)
+            let sendButtonSize: CGSize
+            if component.sourceSendButton is ContextExtractedContentContainingView {
+                sendButtonSize = sourceSendButtonFrame.size
+            } else {
+                sendButtonSize = CGSize(width: min(sourceSendButtonFrame.width, 40.0), height: sourceSendButtonFrame.height)
+            }
             var readySendButtonFrame = CGRect(origin: CGPoint(x: sourceSendButtonFrame.maxX - sendButtonSize.width, y: sourceSendButtonFrame.minY), size: sendButtonSize)
             
-            var sourceActionsStackFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 1.0 - actionsStackSize.width, y: sourceMessageItemFrame.maxY + messageActionsSpacing), size: actionsStackSize)
+            var sourceActionsStackFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 1.0 - 8.0 - actionsStackSize.width, y: sourceMessageItemFrame.maxY + messageActionsSpacing), size: actionsStackSize)
             if !isMessageVisible {
                 sourceActionsStackFrame.origin.y = sourceSendButtonFrame.maxY - sourceActionsStackFrame.height - 5.0
             }
             
-            var readyMessageItemFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 8.0 - messageItemSize.width, y: readySendButtonFrame.maxY - 6.0 - messageItemSize.height), size: messageItemSize)
+            var readyMessageItemFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 0.0 - messageItemSize.width, y: readySendButtonFrame.maxY - 6.0 - messageItemSize.height), size: messageItemSize)
             if let mediaPreview {
                 switch mediaPreview.layoutType {
                 case .message, .media:
                     break
                 case .videoMessage:
-                    readyMessageItemFrame = CGRect(origin: CGPoint(x: floor((availableSize.width - messageItemSize.width) * 0.5), y: readySendButtonFrame.maxY - 6.0 - messageItemSize.height), size: messageItemSize)
+                    // Centred in the band beside iPhone Duo's side strip, where the video message camera puts the
+                    // circle this one animates from; equal insets keep it centred on the full width.
+                    let videoBandInsets: (left: CGFloat, right: CGFloat) = environment.safeInsets.left != environment.safeInsets.right ? (environment.safeInsets.left, environment.safeInsets.right) : (0.0, 0.0)
+                    readyMessageItemFrame = CGRect(origin: CGPoint(x: videoBandInsets.left + floor((availableSize.width - videoBandInsets.left - videoBandInsets.right - messageItemSize.width) * 0.5), y: readySendButtonFrame.maxY - 6.0 - messageItemSize.height), size: messageItemSize)
                 }
             }
             
-            var readyActionsStackFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 1.0 - actionsStackSize.width, y: readyMessageItemFrame.maxY + messageActionsSpacing), size: actionsStackSize)
+            var readyActionsStackFrame: CGRect
+            if component.sourceSendButton is ContextExtractedContentContainingView {
+                readyActionsStackFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 1.0 - 8.0 - actionsStackSize.width, y: readyMessageItemFrame.maxY + messageActionsSpacing + 4.0), size: actionsStackSize)
+            } else {
+                readyActionsStackFrame = CGRect(origin: CGPoint(x: readySendButtonFrame.minX + 1.0 - actionsStackSize.width, y: readyMessageItemFrame.maxY + messageActionsSpacing), size: actionsStackSize)
+            }
             if !isMessageVisible {
-                readyActionsStackFrame.origin.y = readySendButtonFrame.maxY - readyActionsStackFrame.height - 5.0
+                if component.sourceSendButton is ContextExtractedContentContainingView {
+                    readyActionsStackFrame.origin.y = readySendButtonFrame.maxY - readyActionsStackFrame.height
+                } else {
+                    readyActionsStackFrame.origin.y = readySendButtonFrame.maxY - readyActionsStackFrame.height - 5.0
+                }
             }
             
             let bottomOverflow = readyActionsStackFrame.maxY - (availableSize.height - environment.safeInsets.bottom)
             if bottomOverflow > 0.0 {
                 readyMessageItemFrame.origin.y -= bottomOverflow
                 readyActionsStackFrame.origin.y -= bottomOverflow
-                readySendButtonFrame.origin.y -= bottomOverflow
+                if !(component.sourceSendButton is ContextExtractedContentContainingView) {
+                    readySendButtonFrame.origin.y -= bottomOverflow
+                }
             }
-            
+
             let inputCoverOverflow = readyMessageItemFrame.maxY + 7.0 - (availableSize.height - environment.inputHeight)
             if inputCoverOverflow > 0.0 {
                 readyMessageItemFrame.origin.y -= inputCoverOverflow
                 readyActionsStackFrame.origin.y -= inputCoverOverflow
-                readySendButtonFrame.origin.y -= inputCoverOverflow
+                if !(component.sourceSendButton is ContextExtractedContentContainingView) {
+                    readySendButtonFrame.origin.y -= inputCoverOverflow
+                }
             }
             
             if let mediaPreview {
@@ -1226,16 +1325,17 @@ final class ChatSendMessageContextScreenComponent: Component {
                     actionsStackNode.layer.animateSpring(from: 0.001 as NSNumber, to: 1.0 as NSNumber, keyPath: "transform.scale", duration: 0.42, damping: 104.0)
                     
                     messageItemView.animateIn(
-                        sourceTextInputView: component.textInputView as? ChatInputTextView,
+                        textInputSource: component.textInputSource,
                         isEditMessage: isEditMessage,
                         transition: transition
                     )
                 case .animatedOut:
-                    transition.setAlpha(view: actionsStackNode.view, alpha: 0.0)
+                    // The menu leaves by scale alone, as it came. Its native glass does not follow an alpha animation
+                    // of an ancestor: it vanished on the first frame while the rows were still fading out.
                     transition.setScale(view: actionsStackNode.view, scale: 0.001)
                     
                     messageItemView.animateOut(
-                        sourceTextInputView: component.textInputView as? ChatInputTextView,
+                        textInputSource: component.textInputSource,
                         toEmpty: self.animateOutToEmpty,
                         isEditMessage: isEditMessage,
                         transition: transition
@@ -1260,10 +1360,12 @@ final class ChatSendMessageContextScreenComponent: Component {
             }
             
             if let reactionContextNode = self.reactionContextNode {
-                let reactionContextY = environment.statusBarHeight
+                let reactionContextY = environment.fullStatusBarHeight
                 let size = availableSize
                 var reactionsAnchorRect = messageItemFrame
-                if let mediaPreview {
+                if !isMessageVisible {
+                    reactionsAnchorRect.origin.y = actionsStackFrame.minY
+                } else if let mediaPreview {
                     switch mediaPreview.layoutType {
                     case .message, .media:
                         reactionsAnchorRect.size.width += 100.0
@@ -1285,7 +1387,10 @@ final class ChatSendMessageContextScreenComponent: Component {
                     }
                 }
                 transition.setFrame(view: reactionContextNode.view, frame: CGRect(origin: CGPoint(x: 0.0, y: reactionContextY), size: CGSize(width: availableSize.width, height: availableSize.height - reactionContextY)))
-                reactionContextNode.updateLayout(size: size, insets: UIEdgeInsets(), anchorRect: reactionsAnchorRect, centerAligned: false, isCoveredByInput: false, isAnimatingOut: false, transition: transition.containedViewLayoutTransition)
+                // Beside iPhone Duo's side strip (the side insets differ) the effects panel keeps clear of the strip and
+                // its status corner, as the context menu's reactions do; equal insets keep the old full-width clamp.
+                let reactionsSideInsets: (left: CGFloat, right: CGFloat) = environment.safeInsets.left != environment.safeInsets.right ? (environment.safeInsets.left, environment.safeInsets.right) : (0.0, 0.0)
+                reactionContextNode.updateLayout(size: size, insets: UIEdgeInsets(top: 0.0, left: reactionsSideInsets.left, bottom: 0.0, right: reactionsSideInsets.right), anchorRect: reactionsAnchorRect, centerAligned: false, isCoveredByInput: false, isAnimatingOut: false, transition: transition.containedViewLayoutTransition)
                 reactionContextNode.updateIsIntersectingContent(isIntersectingContent: isIntersectingContent, transition: transition.containedViewLayoutTransition)
                 if self.presentationAnimationState.key == .animatedIn && previousAnimationState.key == .initial {
                     reactionContextNode.animateIn(from: reactionsAnchorRect)
@@ -1337,14 +1442,14 @@ final class ChatSendMessageContextScreenComponent: Component {
                                     return
                                 }
                                 if mediaPreview == nil {
-                                    component.textInputView.isHidden = true
+                                    component.textInputSource?.sourceView.isHidden = true
                                 }
                                 component.sourceSendButton.isHidden = true
                             })
                         }
                     } else {
                         if mediaPreview == nil {
-                            component.textInputView.isHidden = true
+                            component.textInputSource?.sourceView.isHidden = true
                         }
                         component.sourceSendButton.isHidden = true
                     }
@@ -1356,7 +1461,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                 
                 if self.animateOutToEmpty {
                     if mediaPreview == nil {
-                        component.textInputView.isHidden = false
+                        component.textInputSource?.sourceView.isHidden = false
                     }
                     component.sourceSendButton.isHidden = false
                     
@@ -1378,7 +1483,7 @@ final class ChatSendMessageContextScreenComponent: Component {
                         self.performedActionsOnAnimateOut = true
                         if let component = self.component, !self.animateOutToEmpty {
                             if mediaPreview == nil {
-                                component.textInputView.isHidden = false
+                                component.textInputSource?.sourceView.isHidden = false
                             }
                             component.sourceSendButton.isHidden = false
                         }
@@ -1431,9 +1536,9 @@ public class ChatSendMessageContextScreen: ViewControllerComponentContainer, Cha
         peerId: EnginePeer.Id?,
         params: SendMessageActionSheetControllerParams,
         hasEntityKeyboard: Bool,
-        gesture: ContextGesture,
-        sourceSendButton: ASDisplayNode,
-        textInputView: UITextView,
+        gesture: ContextGesture?,
+        sourceSendButton: UIView,
+        textInputSource: ChatSendMessageContextScreenTextInputSource?,
         emojiViewProvider: ((ChatTextInputTextCustomEmojiAttribute) -> UIView)?,
         wallpaperBackgroundNode: WallpaperBackgroundNode?,
         completion: @escaping () -> Void,
@@ -1443,10 +1548,11 @@ public class ChatSendMessageContextScreen: ViewControllerComponentContainer, Cha
         openPremiumPaywall: @escaping (ViewController) -> Void,
         reactionItems: [ReactionItem]?,
         availableMessageEffects: AvailableMessageEffects?,
-        isPremium: Bool
+        isPremium: Bool,
+        richTextPreview: ChatSendMessageContextScreenRichTextPreview? = nil
     ) {
         self.context = context
-        
+
         super.init(
             context: context,
             component: ChatSendMessageContextScreenComponent(
@@ -1458,7 +1564,7 @@ public class ChatSendMessageContextScreen: ViewControllerComponentContainer, Cha
                 hasEntityKeyboard: hasEntityKeyboard,
                 gesture: gesture,
                 sourceSendButton: sourceSendButton,
-                textInputView: textInputView,
+                textInputSource: textInputSource,
                 emojiViewProvider: emojiViewProvider,
                 wallpaperBackgroundNode: wallpaperBackgroundNode,
                 completion: completion,
@@ -1468,7 +1574,8 @@ public class ChatSendMessageContextScreen: ViewControllerComponentContainer, Cha
                 openPremiumPaywall: openPremiumPaywall,
                 reactionItems: reactionItems,
                 availableMessageEffects: availableMessageEffects,
-                isPremium: isPremium
+                isPremium: isPremium,
+                richTextPreview: richTextPreview
             ),
             navigationBarAppearance: .none,
             statusBarStyle: .none,

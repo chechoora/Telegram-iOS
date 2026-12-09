@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import AsyncDisplayKit
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import Display
 import TelegramPresentationData
@@ -14,81 +13,94 @@ import PresentationDataUtils
 import TextFormat
 import Markdown
 import TelegramNotices
+import TelegramStringFormatting
 import ChatPresentationInterfaceState
 import TextNodeWithEntities
 import AnimationCache
 import MultiAnimationRenderer
 import AccessoryPanelNode
 import AppBundle
+import ComponentFlow
+import AlertComponent
 
-func textStringForForwardedMessage(_ message: Message, strings: PresentationStrings) -> (text: String, entities: [MessageTextEntity], isMedia: Bool) {
+func textStringForForwardedMessage(_ message: EngineRawMessage, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, hideCaptions: Bool) -> (text: NSAttributedString, entities: [MessageTextEntity], isMedia: Bool) {
+    for attribute in message.attributes {
+        if let attribute = attribute as? RichTextMessageAttribute {
+            return (attribute.instantPage.previewAttributedText(strings: strings, dateTimeFormat: dateTimeFormat, associatedMedia: { message.associatedMedia[$0].map(EngineMedia.init) }), [], false)
+        }
+    }
+    if !hideCaptions, !message.text.isEmpty, message.media.contains(where: { $0 is TelegramMediaImage || $0 is TelegramMediaFile }) {
+        return (NSAttributedString(string: message.text), message.textEntitiesAttribute?.entities ?? [], false)
+    }
     for media in message.media {
         switch media {
         case _ as TelegramMediaImage:
-            return (strings.Message_Photo, [], true)
+            return (NSAttributedString(string: strings.Message_Photo), [], true)
         case let file as TelegramMediaFile:
             if file.isVideoSticker || file.isAnimatedSticker {
-                return (strings.Message_Sticker, [], true)
+                return (NSAttributedString(string: strings.Message_Sticker), [], true)
             }
             var fileName: String = strings.Message_File
             for attribute in file.attributes {
                 switch attribute {
                 case .Sticker:
-                    return (strings.Message_Sticker, [], true)
+                    return (NSAttributedString(string: strings.Message_Sticker), [], true)
                 case let .FileName(name):
                     fileName = name
                 case let .Audio(isVoice, _, title, performer, _):
                     if isVoice {
-                        return (strings.Message_Audio, [], true)
+                        return (NSAttributedString(string: strings.Message_Audio), [], true)
                     } else {
                         if let title = title, let performer = performer, !title.isEmpty, !performer.isEmpty {
-                            return (title + " — " + performer, [], true)
+                            return (NSAttributedString(string: title + " — " + performer), [], true)
                         } else if let title = title, !title.isEmpty {
-                            return (title, [], true)
+                            return (NSAttributedString(string: title), [], true)
                         } else if let performer = performer, !performer.isEmpty {
-                            return (performer, [], true)
+                            return (NSAttributedString(string: performer), [], true)
                         } else {
-                            return (strings.Message_Audio, [], true)
+                            return (NSAttributedString(string: strings.Message_Audio), [], true)
                         }
                     }
                 case .Video:
                     if file.isAnimated {
-                        return (strings.Message_Animation, [], true)
+                        return (NSAttributedString(string: strings.Message_Animation), [], true)
                     } else {
-                        return (strings.Message_Video, [], true)
+                        return (NSAttributedString(string: strings.Message_Video), [], true)
                     }
                 default:
                     break
                 }
             }
-            return (fileName, [], true)
+            return (NSAttributedString(string: fileName), [], true)
         case _ as TelegramMediaContact:
-            return (strings.Message_Contact, [], true)
+            return (NSAttributedString(string: strings.Message_Contact), [], true)
         case let game as TelegramMediaGame:
-            return (game.title, [], true)
+            return (NSAttributedString(string: game.title), [], true)
         case _ as TelegramMediaMap:
-            return (strings.Message_Location, [], true)
+            return (NSAttributedString(string: strings.Message_Location), [], true)
         case _ as TelegramMediaAction:
-            return ("", [], true)
+            return (NSAttributedString(), [], true)
         case _ as TelegramMediaPoll:
-            return (strings.ForwardedPolls(1), [], true)
+            return (NSAttributedString(string: strings.ForwardedPolls(1)), [], true)
         case let todo as TelegramMediaTodo:
-            return (todo.text, [], true)
+            return (NSAttributedString(string: todo.text), [], true)
+        case _ as TelegramMediaWidget where message.text.isEmpty:
+            return (NSAttributedString(string: strings.Message_Widget), [], true)
         case let dice as TelegramMediaDice:
-            return (dice.emoji, [], true)
+            return (NSAttributedString(string: dice.emoji), [], true)
         case let invoice as TelegramMediaInvoice:
-            return (invoice.title, [], true)
+            return (NSAttributedString(string: invoice.title), [], true)
         default:
             break
         }
     }
-    return (message.text, message.textEntitiesAttribute?.entities ?? [], false)
+    return (NSAttributedString(string: message.text), message.textEntitiesAttribute?.entities ?? [], false)
 }
 
 public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
     private let messageDisposable = MetaDisposable()
-    public let messageIds: [MessageId]
-    private var messages: [Message] = []
+    public let messageIds: [EngineMessage.Id]
+    private var messages: [EngineRawMessage] = []
     
     let closeButton: HighlightableButtonNode
     let lineNode: ASImageNode
@@ -108,7 +120,7 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
     
     private var validLayout: (size: CGSize, inset: CGFloat, interfaceState: ChatPresentationInterfaceState)?
     
-    public init(context: AccountContext, messageIds: [MessageId], theme: PresentationTheme, strings: PresentationStrings, fontSize: PresentationFontSize, nameDisplayOrder: PresentationPersonNameOrder, forwardOptionsState: ChatInterfaceForwardOptionsState?, animationCache: AnimationCache?, animationRenderer: MultiAnimationRenderer?) {
+    public init(context: AccountContext, messageIds: [EngineMessage.Id], theme: PresentationTheme, strings: PresentationStrings, fontSize: PresentationFontSize, nameDisplayOrder: PresentationPersonNameOrder, forwardOptionsState: ChatInterfaceForwardOptionsState?, animationCache: AnimationCache?, animationRenderer: MultiAnimationRenderer?) {
         self.context = context
         self.messageIds = messageIds
         self.theme = theme
@@ -119,6 +131,7 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
         
         self.closeButton = HighlightableButtonNode()
         self.closeButton.accessibilityLabel = strings.VoiceOver_DiscardPreparedContent
+        self.closeButton.accessibilityTraits = [.button]
         self.closeButton.setImage(PresentationResourcesChat.chatInputPanelCloseIconImage(theme), for: [])
         self.closeButton.hitTestSlop = UIEdgeInsets(top: -8.0, left: -8.0, bottom: -8.0, right: -8.0)
         self.closeButton.displaysAsynchronously = false
@@ -163,7 +176,10 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
             )
         }
         
-        self.messageDisposable.set((context.account.postbox.messagesAtIds(messageIds)
+        self.messageDisposable.set((context.engine.data.get(EngineDataMap(messageIds.map(TelegramEngine.EngineData.Item.Messages.Message.init)))
+        |> map { messageMap -> [EngineRawMessage] in
+            return messageIds.compactMap { messageMap[$0]??._asMessage() }
+        }
         |> deliverOnMainQueue).start(next: { [weak self] messages in
             if let strongSelf = self {
                 if messages.isEmpty {
@@ -293,7 +309,7 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
         }
         
         var authors = ""
-        var uniquePeerIds = Set<PeerId>()
+        var uniquePeerIds = Set<EnginePeer.Id>()
         var title = ""
         var text = NSMutableAttributedString(string: "")
         
@@ -311,47 +327,50 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
             }
         }
         
+        var richAccessibilityText: String?
         if self.messages.count == 1 {
             title = self.strings.Conversation_ForwardOptions_ForwardTitleSingle
-            let (string, entities, _) = textStringForForwardedMessage(messages[0], strings: strings)
+            let (string, entities, _) = textStringForForwardedMessage(messages[0], strings: strings, dateTimeFormat: interfaceState.dateTimeFormat, hideCaptions: interfaceState.interfaceState.forwardOptionsState?.hideCaptions == true)
+            if messages[0].attributes.contains(where: { $0 is RichTextMessageAttribute }) {
+                richAccessibilityText = "\(authors): \(instantPagePreviewPlainText(string))"
+            }
             
             text = NSMutableAttributedString(attributedString: NSAttributedString(string: "\(authors): ", font: Font.regular(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
             
-            let additionalText = NSMutableAttributedString(attributedString: NSAttributedString(string: string, font: Font.regular(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
+            let additionalText = NSMutableAttributedString(attributedString: styleInstantPagePreview(string, font: Font.regular(15.0), italicFont: Font.italic(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
             for entity in entities {
                 switch entity.type {
                 case let .CustomEmoji(_, fileId):
                     let range = NSRange(location: entity.range.lowerBound, length: entity.range.upperBound - entity.range.lowerBound)
                     if range.lowerBound >= 0 && range.upperBound <= additionalText.length {
-                        additionalText.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: fileId, file: messages[0].associatedMedia[MediaId(namespace: Namespaces.Media.CloudFile, id: fileId)] as? TelegramMediaFile), range: range)
+                        additionalText.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: fileId, file: messages[0].associatedMedia[EngineMedia.Id(namespace: Namespaces.Media.CloudFile, id: fileId)] as? TelegramMediaFile), range: range)
                     }
                 default:
                     break
                 }
             }
             
-            text.append(additionalText)
+            text.append(renderInstantPagePreviewIcons(additionalText, font: Font.regular(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
         } else {
             title = self.strings.Conversation_ForwardOptions_ForwardTitle(Int32(messages.count))
             text = NSMutableAttributedString(attributedString: NSAttributedString(string: self.strings.Conversation_ForwardFrom(authors).string, font: Font.regular(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
         }
         
         if interfaceState.interfaceState.forwardOptionsState?.hideNames == true {
+            richAccessibilityText = nil
             text = NSMutableAttributedString(attributedString: NSAttributedString(string: self.strings.Conversation_ForwardOptions_SenderNamesRemoved, font: Font.regular(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
         }
+
+        let accessibilityText = richAccessibilityText ?? text.string
+        text = NSMutableAttributedString(attributedString: renderInstantPagePreviewIcons(text, font: Font.regular(15.0), textColor: self.theme.chat.inputPanel.secondaryTextColor))
         
         self.titleNode.attributedText = NSAttributedString(string: title, font: Font.medium(15.0), textColor: self.theme.chat.inputPanel.panelControlAccentColor)
         self.textNode.attributedText = text
         self.originalText = text
         self.textNode.visibility = true
         
-        let headerString: String
-        if messages.count == 1 {
-            headerString = "Forward message"
-        } else {
-            headerString = "Forward messages"
-        }
-        self.actionArea.accessibilityLabel = "\(headerString). From: \(authors).\n\(text)"
+        // The text names the senders already ("<names>: <text>", "From: <names>"), or says that they are removed.
+        self.actionArea.accessibilityLabel = "\(title).\n\(accessibilityText)"
         
         let titleSize = self.titleNode.updateLayout(CGSize(width: bounds.size.width - leftInset - textLineInset - rightInset - textRightInset, height: bounds.size.height))
         self.titleNode.frame = CGRect(origin: CGPoint(x: leftInset + textLineInset, y: 7.0), size: titleSize)
@@ -378,26 +397,48 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
             string = self.strings.Conversation_ForwardOptions_Text(messages, peerDisplayTitle)
         }
 
-        let font = Font.regular(floor(self.fontSize.baseDisplaySize * 15.0 / 17.0))
-        let boldFont = Font.semibold(floor(self.fontSize.baseDisplaySize * 15.0 / 17.0))
-        let body = MarkdownAttributeSet(font: font, textColor: self.theme.actionSheet.secondaryTextColor)
-        let bold = MarkdownAttributeSet(font: boldFont, textColor: self.theme.actionSheet.secondaryTextColor)
+        let font = Font.regular(15.0)
+        let boldFont = Font.semibold(15.0)
+        let body = MarkdownAttributeSet(font: font, textColor: self.theme.actionSheet.primaryTextColor)
+        let bold = MarkdownAttributeSet(font: boldFont, textColor: self.theme.actionSheet.primaryTextColor)
+        let text = addAttributesToStringWithRanges(string._tuple, body: body, argumentAttributes: [0: bold, 1: bold], textAlignment: .natural)
         
-        let title = NSAttributedString(string: self.strings.Conversation_ForwardOptions_Title(messageCount), font: Font.semibold(floor(self.fontSize.baseDisplaySize)), textColor: self.theme.actionSheet.primaryTextColor, paragraphAlignment: .center)
-        let text = addAttributesToStringWithRanges(string._tuple, body: body, argumentAttributes: [0: bold, 1: bold], textAlignment: .center)
+        var content: [AnyComponentWithIdentity<AlertComponentEnvironment>] = []
+        content.append(AnyComponentWithIdentity(
+            id: "title",
+            component: AnyComponent(
+                AlertTitleComponent(
+                    title: strings.Conversation_ForwardOptions_Title(messageCount)
+                )
+            )
+        ))
+        content.append(AnyComponentWithIdentity(
+            id: "text",
+            component: AnyComponent(
+                AlertTextComponent(content: .attributed(text))
+            )
+        ))
         
-        let alertController = richTextAlertController(context: self.context, title: title, text: text, actions: [TextAlertAction(type: .genericAction, title: self.strings.Conversation_ForwardOptions_ShowOptions, action: { [weak self] in
-            if let strongSelf = self {
-                strongSelf.interfaceInteraction?.presentForwardOptions(strongSelf)
-                Queue.mainQueue().after(0.5) {
-                    strongSelf.updateThemeAndStrings(theme: strongSelf.theme, strings: strongSelf.strings, forwardOptionsState: strongSelf.forwardOptionsState, force: true)
-                }
-                
-                let _ = ApplicationSpecificNotice.incrementChatForwardOptionsTip(accountManager: strongSelf.context.sharedContext.accountManager, count: 3).start()
-            }
-        }), TextAlertAction(type: .destructiveAction, title: self.strings.Conversation_ForwardOptions_CancelForwarding, action: { [weak self] in
-            self?.dismiss?()
-        })], actionLayout: .vertical)
+        let alertController = AlertScreen(
+            context: context,
+            configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+            content: content,
+            actions: [
+                .init(title: strings.Conversation_ForwardOptions_ShowOptions, action: { [weak self] in
+                    guard let self else {
+                        return
+                    }
+                    self.interfaceInteraction?.presentForwardOptions(self.view)
+                    Queue.mainQueue().after(0.5) {
+                        self.updateThemeAndStrings(theme: self.theme, strings: self.strings, forwardOptionsState: self.forwardOptionsState, force: true)
+                    }
+                    let _ = ApplicationSpecificNotice.incrementChatForwardOptionsTip(accountManager: self.context.sharedContext.accountManager, count: 3).start()
+                }),
+                .init(title: strings.Conversation_ForwardOptions_CancelForwarding, type: .destructive, action: { [weak self] in
+                    self?.dismiss?()
+                })
+            ]
+        )
         self.interfaceInteraction?.presentController(alertController, nil)
     }
     
@@ -409,7 +450,7 @@ public final class ForwardAccessoryPanelNode: AccessoryPanelNode {
                 return
             }
             self.previousTapTimestamp = CFAbsoluteTimeGetCurrent()
-            self.interfaceInteraction?.presentForwardOptions(self)
+            self.interfaceInteraction?.presentForwardOptions(self.view)
             Queue.mainQueue().after(1.5) {
                 self.updateThemeAndStrings(theme: self.theme, strings: self.strings, forwardOptionsState: self.forwardOptionsState, force: true)
             }

@@ -56,12 +56,23 @@ private let expandableBlockMaskImage: UIImage = {
 }()
 
 private final class InteractiveTextNodeStrikethrough {
+    enum Style {
+        case single
+        case wavy
+    }
+
     let range: NSRange
     let frame: CGRect
-    
-    init(range: NSRange, frame: CGRect) {
+    let color: UIColor?
+    let style: Style
+    let isSpoiler: Bool
+
+    init(range: NSRange, frame: CGRect, color: UIColor? = nil, style: Style = .single, isSpoiler: Bool = false) {
         self.range = range
         self.frame = frame
+        self.color = color
+        self.style = style
+        self.isSpoiler = isSpoiler
     }
 }
 
@@ -118,8 +129,9 @@ private final class InteractiveTextNodeLine {
     var embeddedItems: [InteractiveTextNodeEmbeddedItem]
     var attachments: [InteractiveTextNodeAttachment]
     let additionalTrailingLine: (CTLine, Double)?
-    
-    init(line: CTLine, constrainedWidth: CGFloat, frame: CGRect, intrinsicWidth: CGFloat, ascent: CGFloat, descent: CGFloat, range: NSRange?, isTruncated: Bool, isRTL: Bool, strikethroughs: [InteractiveTextNodeStrikethrough], underlines: [InteractiveTextNodeStrikethrough], spoilers: [InteractiveTextNodeSpoiler], spoilerWords: [InteractiveTextNodeSpoiler], embeddedItems: [InteractiveTextNodeEmbeddedItem], attachments: [InteractiveTextNodeAttachment], additionalTrailingLine: (CTLine, Double)?) {
+    let characterRects: [CGRect]?
+
+    init(line: CTLine, constrainedWidth: CGFloat, frame: CGRect, intrinsicWidth: CGFloat, ascent: CGFloat, descent: CGFloat, range: NSRange?, isTruncated: Bool, isRTL: Bool, strikethroughs: [InteractiveTextNodeStrikethrough], underlines: [InteractiveTextNodeStrikethrough], spoilers: [InteractiveTextNodeSpoiler], spoilerWords: [InteractiveTextNodeSpoiler], embeddedItems: [InteractiveTextNodeEmbeddedItem], attachments: [InteractiveTextNodeAttachment], additionalTrailingLine: (CTLine, Double)?, characterRects: [CGRect]?) {
         self.line = line
         self.constrainedWidth = constrainedWidth
         self.frame = frame
@@ -136,6 +148,7 @@ private final class InteractiveTextNodeLine {
         self.embeddedItems = embeddedItems
         self.attachments = attachments
         self.additionalTrailingLine = additionalTrailingLine
+        self.characterRects = characterRects
     }
 }
 
@@ -202,6 +215,11 @@ public final class InteractiveTextNodeSegment {
     
     public var hasBlockQuote: Bool {
         return self.blockQuote != nil
+    }
+    
+    /// The frame of this segment's quote or code background, in the layout's coordinates (inside its insets).
+    public var blockQuoteFrame: CGRect? {
+        return self.blockQuote?.frame
     }
     
     fileprivate init(
@@ -286,7 +304,9 @@ public final class InteractiveTextNodeLayoutArguments {
     public let displayContentsUnderSpoilers: Bool
     public let customTruncationToken: ((UIFont, Bool) -> NSAttributedString?)?
     public let expandedBlocks: Set<Int>
-    
+    public let computeCharacterRects: Bool
+    public let minWidth: CGFloat?
+
     public init(
         attributedString: NSAttributedString?,
         backgroundColor: UIColor? = nil,
@@ -305,7 +325,9 @@ public final class InteractiveTextNodeLayoutArguments {
         textStroke: (UIColor, CGFloat)? = nil,
         displayContentsUnderSpoilers: Bool = false,
         customTruncationToken: ((UIFont, Bool) -> NSAttributedString?)? = nil,
-        expandedBlocks: Set<Int> = Set()
+        expandedBlocks: Set<Int> = Set(),
+        computeCharacterRects: Bool = false,
+        minWidth: CGFloat? = nil
     ) {
         self.attributedString = attributedString
         self.backgroundColor = backgroundColor
@@ -325,8 +347,10 @@ public final class InteractiveTextNodeLayoutArguments {
         self.displayContentsUnderSpoilers = displayContentsUnderSpoilers
         self.customTruncationToken = customTruncationToken
         self.expandedBlocks = expandedBlocks
+        self.computeCharacterRects = computeCharacterRects
+        self.minWidth = minWidth
     }
-    
+
     public func withAttributedString(_ attributedString: NSAttributedString?) -> InteractiveTextNodeLayoutArguments {
         return InteractiveTextNodeLayoutArguments(
             attributedString: attributedString,
@@ -346,7 +370,9 @@ public final class InteractiveTextNodeLayoutArguments {
             textStroke: self.textStroke,
             displayContentsUnderSpoilers: self.displayContentsUnderSpoilers,
             customTruncationToken: self.customTruncationToken,
-            expandedBlocks: self.expandedBlocks
+            expandedBlocks: self.expandedBlocks,
+            computeCharacterRects: self.computeCharacterRects,
+            minWidth: self.minWidth
         )
     }
 }
@@ -409,6 +435,7 @@ public final class InteractiveTextNodeLayout: NSObject {
     fileprivate let textStroke: (UIColor, CGFloat)?
     public let displayContentsUnderSpoilers: Bool
     fileprivate let expandedBlocks: Set<Int>
+    public let minWidth: CGFloat?
     
     fileprivate init(
         attributedString: NSAttributedString?,
@@ -432,7 +459,8 @@ public final class InteractiveTextNodeLayout: NSObject {
         textShadowBlur: CGFloat?,
         textStroke: (UIColor, CGFloat)?,
         displayContentsUnderSpoilers: Bool,
-        expandedBlocks: Set<Int>
+        expandedBlocks: Set<Int>,
+        minWidth: CGFloat?
     ) {
         self.attributedString = attributedString
         self.maximumNumberOfLines = maximumNumberOfLines
@@ -456,6 +484,7 @@ public final class InteractiveTextNodeLayout: NSObject {
         self.textStroke = textStroke
         self.displayContentsUnderSpoilers = displayContentsUnderSpoilers
         self.expandedBlocks = expandedBlocks
+        self.minWidth = minWidth
     }
     
     func withUpdatedDisplayContentsUnderSpoilers(_ displayContentsUnderSpoilers: Bool) -> InteractiveTextNodeLayout {
@@ -481,7 +510,8 @@ public final class InteractiveTextNodeLayout: NSObject {
             textShadowBlur: self.textShadowBlur,
             textStroke: self.textStroke,
             displayContentsUnderSpoilers: displayContentsUnderSpoilers,
-            expandedBlocks: self.expandedBlocks
+            expandedBlocks: self.expandedBlocks,
+            minWidth: self.minWidth
         )
     }
     
@@ -514,6 +544,18 @@ public final class InteractiveTextNodeLayout: NSObject {
     public var trailingLineIsRTL: Bool {
         if let lastSegment = self.segments.last, let lastLine = lastSegment.lines.last {
             return lastLine.isRTL
+        } else {
+            return false
+        }
+    }
+    
+    public var trailingLineIsBlock: Bool {
+        if let lastSegment = self.segments.last {
+            if let _ = lastSegment.blockQuote {
+                return true
+            } else {
+                return false
+            }
         } else {
             return false
         }
@@ -799,12 +841,12 @@ public final class InteractiveTextNodeLayout: NSObject {
                     if lineRange.length != 0 {
                         var leftOffset: CGFloat = 0.0
                         if lineRange.location != rangeValue.location {
-                            leftOffset = floor(CTLineGetOffsetForStringIndex(line.line, lineRange.location, nil))
+                            leftOffset = floor(lineOffsetForStringIndex(line, lineRange.location, nil))
                         }
                         var rightOffset: CGFloat = line.frame.width
                         if lineRange.location + lineRange.length != rangeValue.length {
                             var secondaryOffset: CGFloat = 0.0
-                            let rawOffset = CTLineGetOffsetForStringIndex(line.line, lineRange.location + lineRange.length, &secondaryOffset)
+                            let rawOffset = lineOffsetForStringIndex(line, lineRange.location + lineRange.length, &secondaryOffset)
                             rightOffset = ceil(rawOffset)
                             if !rawOffset.isEqual(to: secondaryOffset) {
                                 rightOffset = ceil(secondaryOffset)
@@ -864,12 +906,12 @@ public final class InteractiveTextNodeLayout: NSObject {
                         if lineRange.length != 0 {
                             var leftOffset: CGFloat = 0.0
                             if lineRange.location != rangeValue.location {
-                                leftOffset = floor(CTLineGetOffsetForStringIndex(line.line, lineRange.location, nil))
+                                leftOffset = floor(lineOffsetForStringIndex(line, lineRange.location, nil))
                             }
                             var rightOffset: CGFloat = line.frame.width
                             if lineRange.location + lineRange.length != rangeValue.length {
                                 var secondaryOffset: CGFloat = 0.0
-                                let rawOffset = CTLineGetOffsetForStringIndex(line.line, lineRange.location + lineRange.length, &secondaryOffset)
+                                let rawOffset = lineOffsetForStringIndex(line, lineRange.location + lineRange.length, &secondaryOffset)
                                 rightOffset = ceil(rawOffset)
                                 if !rawOffset.isEqual(to: secondaryOffset) {
                                     rightOffset = ceil(secondaryOffset)
@@ -920,12 +962,12 @@ public final class InteractiveTextNodeLayout: NSObject {
                         if lineRange.length != 0 {
                             var leftOffset: CGFloat = 0.0
                             if lineRange.location != rangeValue.location || line.isRTL {
-                                leftOffset = floor(CTLineGetOffsetForStringIndex(line.line, lineRange.location, nil))
+                                leftOffset = floor(lineOffsetForStringIndex(line, lineRange.location, nil))
                             }
                             var rightOffset: CGFloat = line.frame.width
                             if lineRange.location + lineRange.length != rangeValue.length || line.isRTL {
                                 var secondaryOffset: CGFloat = 0.0
-                                let rawOffset = CTLineGetOffsetForStringIndex(line.line, lineRange.location + lineRange.length, &secondaryOffset)
+                                let rawOffset = lineOffsetForStringIndex(line, lineRange.location + lineRange.length, &secondaryOffset)
                                 rightOffset = ceil(rawOffset)
                                 if !rawOffset.isEqual(to: secondaryOffset) {
                                     rightOffset = ceil(secondaryOffset)
@@ -966,12 +1008,12 @@ public final class InteractiveTextNodeLayout: NSObject {
                 if lineRange.length != 0 {
                     var leftOffset: CGFloat = 0.0
                     if lineRange.location != rangeValue.location || line.isRTL {
-                        leftOffset = floor(CTLineGetOffsetForStringIndex(line.line, lineRange.location, nil))
+                        leftOffset = floor(lineOffsetForStringIndex(line, lineRange.location, nil))
                     }
                     var rightOffset: CGFloat = line.frame.width
                     if lineRange.location + lineRange.length != rangeValue.upperBound || line.isRTL {
                         var secondaryOffset: CGFloat = 0.0
-                        let rawOffset = CTLineGetOffsetForStringIndex(line.line, lineRange.location + lineRange.length, &secondaryOffset)
+                        let rawOffset = lineOffsetForStringIndex(line, lineRange.location + lineRange.length, &secondaryOffset)
                         rightOffset = ceil(rawOffset)
                         if !rawOffset.isEqual(to: secondaryOffset) {
                             rightOffset = ceil(secondaryOffset)
@@ -983,7 +1025,7 @@ public final class InteractiveTextNodeLayout: NSObject {
                     let width = max(0.0, abs(rightOffset - leftOffset))
                     
                     if rangeValue.contains(range.lowerBound) {
-                        let offsetX = floor(CTLineGetOffsetForStringIndex(line.line, range.lowerBound, nil))
+                        let offsetX = floor(lineOffsetForStringIndex(line, range.lowerBound, nil))
                         startEdge = TextRangeRectEdge(x: lineFrame.minX + offsetX, y: lineFrame.minY, height: lineFrame.height)
                     }
                     if rangeValue.contains(range.upperBound - 1) {
@@ -992,9 +1034,9 @@ public final class InteractiveTextNodeLayout: NSObject {
                             offsetX = lineFrame.maxX
                         } else {
                             var secondaryOffset: CGFloat = 0.0
-                            let primaryOffset = floor(CTLineGetOffsetForStringIndex(line.line, range.upperBound - 1, &secondaryOffset))
+                            let primaryOffset = floor(lineOffsetForStringIndex(line, range.upperBound - 1, &secondaryOffset))
                             secondaryOffset = floor(secondaryOffset)
-                            let nextOffet = floor(CTLineGetOffsetForStringIndex(line.line, range.upperBound, &secondaryOffset))
+                            let nextOffet = floor(lineOffsetForStringIndex(line, range.upperBound, &secondaryOffset))
                             
                             if primaryOffset != secondaryOffset {
                                 offsetX = secondaryOffset
@@ -1018,18 +1060,198 @@ public final class InteractiveTextNodeLayout: NSObject {
         }
         return nil
     }
+    
+    public func layoutForCharacterCount(characterCount: Int) -> TextNodeLayout.LayoutInfo {
+        var height: CGFloat = 0.0
+        if !self.segments.isEmpty, let line = self.segments[0].lines.first {
+            height = line.frame.maxY
+        }
+
+        var width: CGFloat = 0.0
+        var trailingLineWidth: CGFloat = 0.0
+        var lineCount = 0
+        var remainingCharacters = characterCount
+
+        for segment in self.segments {
+            for line in segment.lines {
+                if remainingCharacters <= 0 {
+                    break
+                }
+
+                let lineCharCount: Int
+                if let characterRects = line.characterRects {
+                    lineCharCount = characterRects.count
+                } else if let range = line.range {
+                    lineCharCount = range.length
+                } else {
+                    let ctRange = CTLineGetStringRange(line.line)
+                    lineCharCount = ctRange.length
+                }
+
+                let lineWidth: CGFloat
+                if remainingCharacters >= lineCharCount {
+                    lineWidth = line.frame.width
+                } else {
+                    let lineRange: NSRange
+                    if let range = line.range {
+                        lineRange = range
+                    } else {
+                        let ctRange = CTLineGetStringRange(line.line)
+                        lineRange = NSRange(location: ctRange.location, length: ctRange.length)
+                    }
+                    let cutStringIndex = lineRange.location + remainingCharacters
+                    lineWidth = CGFloat(CTLineGetOffsetForStringIndex(line.line, cutStringIndex, nil))
+                }
+
+                height = max(height, line.frame.maxY)
+                width = max(width, lineWidth)
+                trailingLineWidth = lineWidth + self.insets.left + self.insets.right + 4.0
+                lineCount += 1
+                remainingCharacters -= lineCharCount
+            }
+        }
+
+        width = ceil(width) + self.insets.left + self.insets.right
+        if lineCount > 1 {
+            width = self.size.width
+        }
+
+        height += self.insets.top + self.insets.bottom + 2.0
+        
+        if let minWidth = self.minWidth {
+            width = max(width, minWidth)
+            trailingLineWidth = max(trailingLineWidth, minWidth)
+        }
+        
+        return TextNodeLayout.LayoutInfo(
+            size: CGSize(width: width, height: ceil(height)),
+            trailingLineWidth: trailingLineWidth
+        )
+    }
+
+    public func sizeForCharacterCount(characterCount: Int) -> CGSize {
+        return self.layoutForCharacterCount(characterCount: characterCount).size
+    }
+    
+    /*public func getCharacterToGlyphMapping() -> [Int] {
+        guard let attributedString = self.attributedString else {
+            return []
+        }
+        if let value = self.characterToGlyphMapping {
+            return value
+        }
+
+        let nsString = attributedString.string as NSString
+        let fullLength = nsString.length
+
+        // Build a map from each composed character start index to its cumulative glyph count.
+        // Walk glyphs in reveal order and record the glyph count after processing each composed character.
+        var glyphCountByComposedStart: [Int: Int] = [:]
+        var cumulativeGlyphCount = 0
+
+        for segment in self.segments {
+            for line in segment.lines {
+                let glyphRuns = CTLineGetGlyphRuns(line.line) as NSArray
+                for run in glyphRuns {
+                    let run = run as! CTRun
+                    let glyphCount = CTRunGetGlyphCount(run)
+
+                    var stringIndices = [CFIndex](repeating: 0, count: glyphCount)
+                    CTRunGetStringIndices(run, CFRangeMake(0, glyphCount), &stringIndices)
+
+                    for i in 0..<glyphCount {
+                        cumulativeGlyphCount += 1
+                        let stringIndex = stringIndices[i]
+                        let composedRange = nsString.rangeOfComposedCharacterSequence(at: stringIndex)
+                        glyphCountByComposedStart[composedRange.location] = cumulativeGlyphCount
+                    }
+                }
+            }
+        }
+
+        // Walk the source string by composed character sequences and emit an entry for each.
+        // Characters consumed by a ligature (no dedicated glyphs) get the same cumulative count
+        // as the preceding character, so the animation still steps through them.
+        var result: [Int] = []
+        var lastKnownGlyphCount = 0
+        var index = 0
+        while index < fullLength {
+            let composedRange = nsString.rangeOfComposedCharacterSequence(at: index)
+            if let count = glyphCountByComposedStart[composedRange.location] {
+                lastKnownGlyphCount = count
+            }
+            result.append(lastKnownGlyphCount)
+            index = composedRange.location + composedRange.length
+        }
+        
+        self.characterToGlyphMapping = result
+        
+        return result
+    }*/
+}
+
+/// A line made by `CTLineCreateTruncatedLine` (without a token: the token is drawn as `additionalTrailingLine`) keeps
+/// its whole original string range, and so do its runs; only their glyphs stop at the cut. CoreText has no offset (0)
+/// for the text past the cut, nor for the end of the visible text, so a custom emoji, spoiler or strikethrough laid out
+/// from there lands at the line's start, over its first letter. This is the cut: the string index of the last visible
+/// glyph and the trailing edge of its character.
+private func truncatedLineEnd(_ line: CTLine) -> (lastIndex: Int, trailingEdge: CGFloat)? {
+    var result: (lastIndex: Int, trailingEdge: CGFloat)?
+    for run in CTLineGetGlyphRuns(line) as NSArray {
+        let run = run as! CTRun
+        let glyphCount = CTRunGetGlyphCount(run)
+        if glyphCount == 0 {
+            continue
+        }
+        let isRTL = CTRunGetStatus(run).contains(.rightToLeft)
+        var stringIndices = [CFIndex](repeating: 0, count: glyphCount)
+        CTRunGetStringIndices(run, CFRangeMake(0, glyphCount), &stringIndices)
+        var positions = [CGPoint](repeating: CGPoint(), count: glyphCount)
+        CTRunGetPositions(run, CFRangeMake(0, glyphCount), &positions)
+        var advances = [CGSize](repeating: CGSize(), count: glyphCount)
+        CTRunGetAdvances(run, CFRangeMake(0, glyphCount), &advances)
+        for i in 0 ..< glyphCount {
+            let trailingEdge = isRTL ? positions[i].x : (positions[i].x + advances[i].width)
+            if let current = result, stringIndices[i] <= current.lastIndex {
+                if stringIndices[i] == current.lastIndex {
+                    result = (current.lastIndex, isRTL ? min(current.trailingEdge, trailingEdge) : max(current.trailingEdge, trailingEdge))
+                }
+            } else {
+                result = (stringIndices[i], trailingEdge)
+            }
+        }
+    }
+    return result
+}
+
+/// The part of a truncated line's `lineRange` that it still shows (`truncatedLineEnd`).
+private func truncatedLineVisibleRange(line: CTLine, lineRange: NSRange, string: NSString) -> NSRange {
+    guard let lastIndex = truncatedLineEnd(line)?.lastIndex, lastIndex >= lineRange.location, lastIndex < string.length else {
+        return NSRange(location: lineRange.location, length: 0)
+    }
+    let upperBound = NSMaxRange(string.rangeOfComposedCharacterSequence(at: lastIndex))
+    return NSRange(location: lineRange.location, length: min(upperBound, lineRange.upperBound) - lineRange.location)
+}
+
+/// `CTLineGetOffsetForStringIndex`, also for the end of a truncated line's visible text (`truncatedLineEnd`).
+private func lineOffsetForStringIndex(_ line: InteractiveTextNodeLine, _ index: Int, _ secondaryOffset: UnsafeMutablePointer<CGFloat>?) -> CGFloat {
+    if line.isTruncated, let end = truncatedLineEnd(line.line), index > end.lastIndex {
+        secondaryOffset?.pointee = end.trailingEdge
+        return end.trailingEdge
+    }
+    return CTLineGetOffsetForStringIndex(line.line, index, secondaryOffset)
 }
 
 private func addSpoiler(line: InteractiveTextNodeLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int) {
     var secondaryLeftOffset: CGFloat = 0.0
-    let rawLeftOffset = CTLineGetOffsetForStringIndex(line.line, startIndex, &secondaryLeftOffset)
+    let rawLeftOffset = lineOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
     var leftOffset = floor(rawLeftOffset)
     if !rawLeftOffset.isEqual(to: secondaryLeftOffset) {
         leftOffset = floor(secondaryLeftOffset)
     }
     
     var secondaryRightOffset: CGFloat = 0.0
-    let rawRightOffset = CTLineGetOffsetForStringIndex(line.line, endIndex, &secondaryRightOffset)
+    let rawRightOffset = lineOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
     var rightOffset = ceil(rawRightOffset)
     if !rawRightOffset.isEqual(to: secondaryRightOffset) {
         rightOffset = ceil(secondaryRightOffset)
@@ -1040,14 +1262,14 @@ private func addSpoiler(line: InteractiveTextNodeLine, ascent: CGFloat, descent:
 
 private func addSpoilerWord(line: InteractiveTextNodeLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, rightInset: CGFloat = 0.0) {
     var secondaryLeftOffset: CGFloat = 0.0
-    let rawLeftOffset = CTLineGetOffsetForStringIndex(line.line, startIndex, &secondaryLeftOffset)
+    let rawLeftOffset = lineOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
     var leftOffset = floor(rawLeftOffset)
     if !rawLeftOffset.isEqual(to: secondaryLeftOffset) {
         leftOffset = floor(secondaryLeftOffset)
     }
     
     var secondaryRightOffset: CGFloat = 0.0
-    let rawRightOffset = CTLineGetOffsetForStringIndex(line.line, endIndex, &secondaryRightOffset)
+    let rawRightOffset = lineOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
     var rightOffset = ceil(rawRightOffset)
     if !rawRightOffset.isEqual(to: secondaryRightOffset) {
         rightOffset = ceil(secondaryRightOffset)
@@ -1058,14 +1280,14 @@ private func addSpoilerWord(line: InteractiveTextNodeLine, ascent: CGFloat, desc
 
 private func addEmbeddedItem(item: AnyHashable, isHiddenBySpoiler: Bool, line: InteractiveTextNodeLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, rightInset: CGFloat = 0.0) {
     var secondaryLeftOffset: CGFloat = 0.0
-    let rawLeftOffset = CTLineGetOffsetForStringIndex(line.line, startIndex, &secondaryLeftOffset)
+    let rawLeftOffset = lineOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
     var leftOffset = floor(rawLeftOffset)
     if !rawLeftOffset.isEqual(to: secondaryLeftOffset) {
         leftOffset = floor(secondaryLeftOffset)
     }
     
     var secondaryRightOffset: CGFloat = 0.0
-    let rawRightOffset = CTLineGetOffsetForStringIndex(line.line, endIndex, &secondaryRightOffset)
+    let rawRightOffset = lineOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
     var rightOffset = ceil(rawRightOffset)
     if !rawRightOffset.isEqual(to: secondaryRightOffset) {
         rightOffset = ceil(secondaryRightOffset)
@@ -1076,20 +1298,66 @@ private func addEmbeddedItem(item: AnyHashable, isHiddenBySpoiler: Bool, line: I
 
 private func addAttachment(attachment: UIImage, line: InteractiveTextNodeLine, ascent: CGFloat, descent: CGFloat, startIndex: Int, endIndex: Int, rightInset: CGFloat = 0.0) {
     var secondaryLeftOffset: CGFloat = 0.0
-    let rawLeftOffset = CTLineGetOffsetForStringIndex(line.line, startIndex, &secondaryLeftOffset)
+    let rawLeftOffset = lineOffsetForStringIndex(line, startIndex, &secondaryLeftOffset)
     var leftOffset = floor(rawLeftOffset)
     if !rawLeftOffset.isEqual(to: secondaryLeftOffset) {
         leftOffset = floor(secondaryLeftOffset)
     }
     
     var secondaryRightOffset: CGFloat = 0.0
-    let rawRightOffset = CTLineGetOffsetForStringIndex(line.line, endIndex, &secondaryRightOffset)
+    let rawRightOffset = lineOffsetForStringIndex(line, endIndex, &secondaryRightOffset)
     var rightOffset = ceil(rawRightOffset)
     if !rawRightOffset.isEqual(to: secondaryRightOffset) {
         rightOffset = ceil(secondaryRightOffset)
     }
     
     line.attachments.append(InteractiveTextNodeAttachment(range: NSMakeRange(startIndex, endIndex - startIndex), frame: CGRect(x: min(leftOffset, rightOffset), y: descent - (ascent + descent), width: abs(rightOffset - leftOffset) + rightInset, height: ascent + descent), attachment: attachment))
+}
+
+private func computeCharacterRectsForLine(line: CTLine, lineRange: NSRange) -> [CGRect] {
+    var result = [CGRect](repeating: CGRect.zero, count: lineRange.length)
+
+    let glyphRuns = CTLineGetGlyphRuns(line) as NSArray
+    for run in glyphRuns {
+        let run = run as! CTRun
+        let glyphCount = CTRunGetGlyphCount(run)
+        if glyphCount == 0 {
+            continue
+        }
+
+        var glyphs = [CGGlyph](repeating: 0, count: glyphCount)
+        CTRunGetGlyphs(run, CFRangeMake(0, glyphCount), &glyphs)
+
+        var positions = [CGPoint](repeating: CGPoint.zero, count: glyphCount)
+        CTRunGetPositions(run, CFRangeMake(0, glyphCount), &positions)
+
+        var stringIndices = [CFIndex](repeating: 0, count: glyphCount)
+        CTRunGetStringIndices(run, CFRangeMake(0, glyphCount), &stringIndices)
+
+        let attributes = CTRunGetAttributes(run) as NSDictionary
+        guard let font = attributes[kCTFontAttributeName] as! CTFont? else {
+            continue
+        }
+
+        var boundingRects = [CGRect](repeating: CGRect.zero, count: glyphCount)
+        CTFontGetBoundingRectsForGlyphs(font, .default, &glyphs, &boundingRects, glyphCount)
+
+        for i in 0 ..< glyphCount {
+            let charIndex = stringIndices[i] - lineRange.location
+            if charIndex >= 0 && charIndex < lineRange.length {
+                let pos = positions[i]
+                let bbox = boundingRects[i]
+                result[charIndex] = CGRect(
+                    x: pos.x + bbox.origin.x,
+                    y: pos.y + bbox.origin.y,
+                    width: bbox.width,
+                    height: bbox.height
+                )
+            }
+        }
+    }
+
+    return result
 }
 
 open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecognizerDelegate {
@@ -1100,6 +1368,8 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
         public let areContentAnimationsEnabled: Bool
         public let spoilerExpandRect: CGRect?
         public var crossfadeContents: ((UIView) -> Void)?
+        /// Rounds quote and code blocks more than they are drawn (`MessageInlineBlockBackgroundView.clipCornerRadius`).
+        public let blockCornerRadius: CGFloat?
         
         public init(
             animation: ListViewItemUpdateAnimation,
@@ -1107,7 +1377,8 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
             spoilerEffectColor: UIColor,
             areContentAnimationsEnabled: Bool,
             spoilerExpandRect: CGRect?,
-            crossfadeContents: ((UIView) -> Void)? = nil
+            crossfadeContents: ((UIView) -> Void)? = nil,
+            blockCornerRadius: CGFloat? = nil
         ) {
             self.animation = animation
             self.spoilerTextColor = spoilerTextColor
@@ -1115,6 +1386,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
             self.areContentAnimationsEnabled = areContentAnimationsEnabled
             self.spoilerExpandRect = spoilerExpandRect
             self.crossfadeContents = crossfadeContents
+            self.blockCornerRadius = blockCornerRadius
         }
     }
     
@@ -1144,6 +1416,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
     }
     
     public internal(set) var cachedLayout: InteractiveTextNodeLayout?
+    public internal(set) var revealCharacterCount: Int?
     public var renderContentTypes: RenderContentTypes = .all
     private var contentItemLayers: [Int: TextContentItemLayer] = [:]
     
@@ -1217,7 +1490,6 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
         if !canHandleTapAtPoint(point) {
             return nil
         }
-        
         guard let result = super.hitTest(point, with: event) else {
             return nil
         }
@@ -1278,7 +1550,9 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
         textStroke: (UIColor, CGFloat)?,
         displayContentsUnderSpoilers: Bool,
         customTruncationToken: ((UIFont, Bool) -> NSAttributedString?)?,
-        expandedBlocks: Set<Int>
+        expandedBlocks: Set<Int>,
+        computeCharacterRects: Bool = false,
+        minWidth: CGFloat?
     ) -> InteractiveTextNodeLayout {
         let blockQuoteLeftInset: CGFloat = 9.0
         let blockQuoteRightInset: CGFloat = 0.0
@@ -1462,7 +1736,8 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                         spoilerWords: [],
                         embeddedItems: [],
                         attachments: [],
-                        additionalTrailingLine: nil
+                        additionalTrailingLine: nil,
+                        characterRects: nil
                     )
                     additionalSegmentRightInset = 0.0
                 }
@@ -1504,9 +1779,10 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                         spoilerWords: [],
                         embeddedItems: [],
                         attachments: [],
-                        additionalTrailingLine: nil
+                        additionalTrailingLine: nil,
+                        characterRects: computeCharacterRects ? computeCharacterRectsForLine(line: line, lineRange: NSRange(location: currentLineStartIndex, length: lineCharacterCount)) : nil
                     ))
-                    
+
                     remainingLines -= 1
                     if remainingLines <= 0 {
                         break
@@ -1563,7 +1839,8 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                             spoilerWords: [],
                             embeddedItems: [],
                             attachments: [],
-                            additionalTrailingLine: (truncationToken, 0.0)
+                            additionalTrailingLine: (truncationToken, 0.0),
+                            characterRects: computeCharacterRects ? computeCharacterRectsForLine(line: updatedLine, lineRange: lastLine.range ?? NSRange()) : nil
                         )
                     }
                 }
@@ -1618,7 +1895,8 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                         spoilerWords: [],
                         embeddedItems: [],
                         attachments: [],
-                        additionalTrailingLine: (truncationToken, truncationTokenWidth)
+                        additionalTrailingLine: (truncationToken, truncationTokenWidth),
+                        characterRects: computeCharacterRects ? computeCharacterRectsForLine(line: updatedLine, lineRange: lastLine.range ?? NSRange()) : nil
                     )
                 }
             }
@@ -1709,9 +1987,11 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                 }
                 blockWidth = max(blockWidth, line.frame.origin.x + line.frame.width + additionalTrailingWidth)
                 
-                if let range = line.range {
+                if let lineRange = line.range {
+                    let range = line.isTruncated ? truncatedLineVisibleRange(line: line.line, lineRange: lineRange, string: attributedString.string as NSString) : lineRange
                     attributedString.enumerateAttributes(in: range, options: []) { attributes, range, _ in
-                        if attributes[NSAttributedString.Key(rawValue: "TelegramSpoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil {
+                        let isSpoiler = attributes[NSAttributedString.Key(rawValue: "TelegramSpoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil
+                        if isSpoiler {
                             var ascent: CGFloat = 0.0
                             var descent: CGFloat = 0.0
                             CTLineGetTypographicBounds(line.line, &ascent, &descent, nil)
@@ -1740,16 +2020,18 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                             }
                             
                             addSpoiler(line: line, ascent: ascent, descent: descent, startIndex: range.location, endIndex: range.location + range.length)
-                        } else if let _ = attributes[NSAttributedString.Key.strikethroughStyle] {
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(line.line, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(line.line, range.location + range.length, nil))
+                        }
+
+                        if let _ = attributes[NSAttributedString.Key.strikethroughStyle] {
+                            let lowerX = floor(lineOffsetForStringIndex(line, range.location, nil))
+                            let upperX = ceil(lineOffsetForStringIndex(line, range.location + range.length, nil))
                             let x = lowerX < upperX ? lowerX : upperX
-                            line.strikethroughs.append(InteractiveTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: line.frame.height)))
-                        } else if let _ = attributes[NSAttributedString.Key.underlineStyle] {
-                            let lowerX = floor(CTLineGetOffsetForStringIndex(line.line, range.location, nil))
-                            let upperX = ceil(CTLineGetOffsetForStringIndex(line.line, range.location + range.length, nil))
+                            line.strikethroughs.append(InteractiveTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: line.frame.height), isSpoiler: isSpoiler))
+                        } else if let underlineStyle = attributes[NSAttributedString.Key.underlineStyle] as? Int {
+                            let lowerX = floor(lineOffsetForStringIndex(line, range.location, nil))
+                            let upperX = ceil(lineOffsetForStringIndex(line, range.location + range.length, nil))
                             let x = lowerX < upperX ? lowerX : upperX
-                            line.underlines.append(InteractiveTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: line.frame.height)))
+                            line.underlines.append(InteractiveTextNodeStrikethrough(range: range, frame: CGRect(x: x, y: 0.0, width: abs(upperX - lowerX), height: line.frame.height), color: attributes[NSAttributedString.Key.underlineColor] as? UIColor, style: underlineStyle == NSUnderlineStyle.patternDot.rawValue ? .wavy : .single, isSpoiler: isSpoiler))
                         }
                         
                         if let embeddedItem = (attributes[NSAttributedString.Key(rawValue: "TelegramEmbeddedItem")] as? AnyHashable ?? attributes[NSAttributedString.Key(rawValue: "Attribute__EmbeddedItem")] as? AnyHashable) {
@@ -1846,6 +2128,10 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
         size.width += insets.left + insets.right
         size.height += insets.top + insets.bottom
         
+        if let minWidth {
+            size.width = max(size.width, minWidth)
+        }
+        
         return InteractiveTextNodeLayout(
             attributedString: attributedString,
             maximumNumberOfLines: maximumNumberOfLines,
@@ -1868,16 +2154,17 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
             textShadowBlur: textShadowBlur,
             textStroke: textStroke,
             displayContentsUnderSpoilers: displayContentsUnderSpoilers,
-            expandedBlocks: expandedBlocks
+            expandedBlocks: expandedBlocks,
+            minWidth: minWidth
         )
     }
     
-    static func calculateLayout(attributedString: NSAttributedString?, minimumNumberOfLines: Int, maximumNumberOfLines: Int, truncationType: CTLineTruncationType, backgroundColor: UIColor?, constrainedSize: CGSize, alignment: NSTextAlignment, verticalAlignment: TextVerticalAlignment, lineSpacingFactor: CGFloat, cutout: TextNodeCutout?, insets: UIEdgeInsets, lineColor: UIColor?, textShadowColor: UIColor?, textShadowBlur: CGFloat?, textStroke: (UIColor, CGFloat)?, displayContentsUnderSpoilers: Bool, customTruncationToken: ((UIFont, Bool) -> NSAttributedString?)?, expandedBlocks: Set<Int>) -> InteractiveTextNodeLayout {
+    static func calculateLayout(attributedString: NSAttributedString?, minimumNumberOfLines: Int, maximumNumberOfLines: Int, truncationType: CTLineTruncationType, backgroundColor: UIColor?, constrainedSize: CGSize, alignment: NSTextAlignment, verticalAlignment: TextVerticalAlignment, lineSpacingFactor: CGFloat, cutout: TextNodeCutout?, insets: UIEdgeInsets, lineColor: UIColor?, textShadowColor: UIColor?, textShadowBlur: CGFloat?, textStroke: (UIColor, CGFloat)?, displayContentsUnderSpoilers: Bool, customTruncationToken: ((UIFont, Bool) -> NSAttributedString?)?, expandedBlocks: Set<Int>, computeCharacterRects: Bool = false, minWidth: CGFloat? = nil) -> InteractiveTextNodeLayout {
         guard let attributedString else {
-            return InteractiveTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: alignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, cutout: cutout, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, segments: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displayContentsUnderSpoilers: displayContentsUnderSpoilers, expandedBlocks: expandedBlocks)
+            return InteractiveTextNodeLayout(attributedString: attributedString, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, constrainedSize: constrainedSize, explicitAlignment: alignment, resolvedAlignment: alignment, verticalAlignment: verticalAlignment, lineSpacing: lineSpacingFactor, cutout: cutout, insets: insets, size: CGSize(), rawTextSize: CGSize(), truncated: false, firstLineOffset: 0.0, segments: [], backgroundColor: backgroundColor, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displayContentsUnderSpoilers: displayContentsUnderSpoilers, expandedBlocks: expandedBlocks, minWidth: minWidth)
         }
         
-        return calculateLayoutV2(attributedString: attributedString, minimumNumberOfLines: minimumNumberOfLines, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, backgroundColor: backgroundColor, constrainedSize: constrainedSize, alignment: alignment, verticalAlignment: verticalAlignment, lineSpacingFactor: lineSpacingFactor, cutout: cutout, insets: insets, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displayContentsUnderSpoilers: displayContentsUnderSpoilers, customTruncationToken: customTruncationToken, expandedBlocks: expandedBlocks)
+        return calculateLayoutV2(attributedString: attributedString, minimumNumberOfLines: minimumNumberOfLines, maximumNumberOfLines: maximumNumberOfLines, truncationType: truncationType, backgroundColor: backgroundColor, constrainedSize: constrainedSize, alignment: alignment, verticalAlignment: verticalAlignment, lineSpacingFactor: lineSpacingFactor, cutout: cutout, insets: insets, lineColor: lineColor, textShadowColor: textShadowColor, textShadowBlur: textShadowBlur, textStroke: textStroke, displayContentsUnderSpoilers: displayContentsUnderSpoilers, customTruncationToken: customTruncationToken, expandedBlocks: expandedBlocks, computeCharacterRects: computeCharacterRects, minWidth: minWidth)
     }
     
     private func updateContentItems(arguments: ApplyArguments) {
@@ -1959,7 +2246,8 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                     item: contentItem,
                     spoilerTextColor: arguments.spoilerTextColor,
                     spoilerEffectColor: arguments.spoilerEffectColor,
-                    areContentAnimationsEnabled: arguments.areContentAnimationsEnabled
+                    areContentAnimationsEnabled: arguments.areContentAnimationsEnabled,
+                    blockCornerRadius: arguments.blockCornerRadius
                 ),
                 animation: contentItemAnimation,
                 synchronously: synchronous,
@@ -2001,14 +2289,21 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
         return true
     }
     
+    /// Whether `point` (in this node) is on a spoiler the text still conceals: its tap reveals it (`tapGesture`). A host
+    /// that takes taps on the text itself (the News feed's row) leaves such a tap to the text.
+    public func concealedSpoilerContains(_ point: CGPoint) -> Bool {
+        guard let cachedLayout = self.cachedLayout, !cachedLayout.displayContentsUnderSpoilers, let (_, attributes) = self.attributesAtPoint(point) else {
+            return false
+        }
+        return attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "TelegramSpoiler")] != nil
+    }
+
     @objc private func tapGesture(_ recognizer: UITapGestureRecognizer) {
         if case .ended = recognizer.state {
             let point = recognizer.location(in: self.view)
-            if let cachedLayout = self.cachedLayout, !cachedLayout.displayContentsUnderSpoilers, let (_, attributes) = self.attributesAtPoint(point) {
-                if attributes[NSAttributedString.Key(rawValue: "Attribute__Spoiler")] != nil || attributes[NSAttributedString.Key(rawValue: "TelegramSpoiler")] != nil {
-                    self.requestDisplayContentsUnderSpoilers?(point)
-                    return
-                }
+            if self.concealedSpoilerContains(point) {
+                self.requestDisplayContentsUnderSpoilers?(point)
+                return
             }
             if let blockId = self.collapsibleBlockAtPoint(point) {
                 self.requestToggleBlockCollapsed?(blockId)
@@ -2022,7 +2317,7 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
         return { arguments in
             var layout: InteractiveTextNodeLayout
             
-            if let existingLayout = existingLayout, existingLayout.constrainedSize == arguments.constrainedSize && existingLayout.maximumNumberOfLines == arguments.maximumNumberOfLines && existingLayout.truncationType == arguments.truncationType && existingLayout.cutout == arguments.cutout && existingLayout.explicitAlignment == arguments.alignment && existingLayout.lineSpacing.isEqual(to: arguments.lineSpacing) && existingLayout.expandedBlocks == arguments.expandedBlocks {
+            if let existingLayout = existingLayout, existingLayout.constrainedSize == arguments.constrainedSize && existingLayout.maximumNumberOfLines == arguments.maximumNumberOfLines && existingLayout.truncationType == arguments.truncationType && existingLayout.cutout == arguments.cutout && existingLayout.explicitAlignment == arguments.alignment && existingLayout.lineSpacing.isEqual(to: arguments.lineSpacing) && existingLayout.expandedBlocks == arguments.expandedBlocks && existingLayout.minWidth == arguments.minWidth {
                 let stringMatch: Bool
                 
                 var colorMatch: Bool = true
@@ -2050,10 +2345,10 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                         layout = layout.withUpdatedDisplayContentsUnderSpoilers(arguments.displayContentsUnderSpoilers)
                     }
                 } else {
-                    layout = InteractiveTextNode.calculateLayout(attributedString: arguments.attributedString, minimumNumberOfLines: arguments.minimumNumberOfLines, maximumNumberOfLines: arguments.maximumNumberOfLines, truncationType: arguments.truncationType, backgroundColor: arguments.backgroundColor, constrainedSize: arguments.constrainedSize, alignment: arguments.alignment, verticalAlignment: arguments.verticalAlignment, lineSpacingFactor: arguments.lineSpacing, cutout: arguments.cutout, insets: arguments.insets, lineColor: arguments.lineColor, textShadowColor: arguments.textShadowColor, textShadowBlur: arguments.textShadowBlur, textStroke: arguments.textStroke, displayContentsUnderSpoilers: arguments.displayContentsUnderSpoilers, customTruncationToken: arguments.customTruncationToken, expandedBlocks: arguments.expandedBlocks)
+                    layout = InteractiveTextNode.calculateLayout(attributedString: arguments.attributedString, minimumNumberOfLines: arguments.minimumNumberOfLines, maximumNumberOfLines: arguments.maximumNumberOfLines, truncationType: arguments.truncationType, backgroundColor: arguments.backgroundColor, constrainedSize: arguments.constrainedSize, alignment: arguments.alignment, verticalAlignment: arguments.verticalAlignment, lineSpacingFactor: arguments.lineSpacing, cutout: arguments.cutout, insets: arguments.insets, lineColor: arguments.lineColor, textShadowColor: arguments.textShadowColor, textShadowBlur: arguments.textShadowBlur, textStroke: arguments.textStroke, displayContentsUnderSpoilers: arguments.displayContentsUnderSpoilers, customTruncationToken: arguments.customTruncationToken, expandedBlocks: arguments.expandedBlocks, computeCharacterRects: arguments.computeCharacterRects, minWidth: arguments.minWidth)
                 }
             } else {
-                layout = InteractiveTextNode.calculateLayout(attributedString: arguments.attributedString, minimumNumberOfLines: arguments.minimumNumberOfLines, maximumNumberOfLines: arguments.maximumNumberOfLines, truncationType: arguments.truncationType, backgroundColor: arguments.backgroundColor, constrainedSize: arguments.constrainedSize, alignment: arguments.alignment, verticalAlignment: arguments.verticalAlignment, lineSpacingFactor: arguments.lineSpacing, cutout: arguments.cutout, insets: arguments.insets, lineColor: arguments.lineColor, textShadowColor: arguments.textShadowColor, textShadowBlur: arguments.textShadowBlur, textStroke: arguments.textStroke, displayContentsUnderSpoilers: arguments.displayContentsUnderSpoilers, customTruncationToken: arguments.customTruncationToken, expandedBlocks: arguments.expandedBlocks)
+                layout = InteractiveTextNode.calculateLayout(attributedString: arguments.attributedString, minimumNumberOfLines: arguments.minimumNumberOfLines, maximumNumberOfLines: arguments.maximumNumberOfLines, truncationType: arguments.truncationType, backgroundColor: arguments.backgroundColor, constrainedSize: arguments.constrainedSize, alignment: arguments.alignment, verticalAlignment: arguments.verticalAlignment, lineSpacingFactor: arguments.lineSpacing, cutout: arguments.cutout, insets: arguments.insets, lineColor: arguments.lineColor, textShadowColor: arguments.textShadowColor, textShadowBlur: arguments.textShadowBlur, textStroke: arguments.textStroke, displayContentsUnderSpoilers: arguments.displayContentsUnderSpoilers, customTruncationToken: arguments.customTruncationToken, expandedBlocks: arguments.expandedBlocks, computeCharacterRects: arguments.computeCharacterRects, minWidth: arguments.minWidth)
             }
             
             let node = maybeNode ?? InteractiveTextNode()
@@ -2066,6 +2361,75 @@ open class InteractiveTextNode: ASDisplayNode, TextNodeProtocol, UIGestureRecogn
                 
                 return node
             })
+        }
+    }
+    
+    /// Draws the text now, on the main thread, instead of off it some time after the next commit, so that a node shown
+    /// for the first time this frame has its text in it (a sent message's bubble taking over from the input field).
+    public func displayContentsImmediately() {
+        for (_, contentItemLayer) in self.contentItemLayers {
+            contentItemLayer.displayContentsImmediately()
+        }
+    }
+
+    public func getGlyphCount() -> Int {
+        guard let cachedLayout = self.cachedLayout else {
+            return 0
+        }
+        
+        var count: Int = 0
+        
+        for segment in cachedLayout.segments {
+            for line in segment.lines {
+                let glyphRuns = CTLineGetGlyphRuns(line.line) as NSArray
+                for run in glyphRuns {
+                    let run = run as! CTRun
+                    let glyphCount = CTRunGetGlyphCount(run)
+                    count += Int(glyphCount)
+                }
+            }
+        }
+        
+        return count
+    }
+
+    public func updateRevealCharacterCount(count: Int?, animated: Bool) {
+        self.revealCharacterCount = count
+        
+        guard let cachedLayout = self.cachedLayout else {
+            return
+        }
+
+        if let count {
+            var nextItemId = 0
+            var currentCount = 0
+            for segment in cachedLayout.segments {
+                let itemId = nextItemId
+                nextItemId += 1
+
+                var segmentCharCount = 0
+                for line in segment.lines {
+                    if let characterRects = line.characterRects {
+                        segmentCharCount += characterRects.count
+                    } else if let range = line.range {
+                        segmentCharCount += range.length
+                    } else {
+                        let ctRange = CTLineGetStringRange(line.line)
+                        segmentCharCount += ctRange.length
+                    }
+                }
+
+                let segmentInnerCount = min(max(0, count - currentCount), segmentCharCount)
+                if let item = self.contentItemLayers[itemId] {
+                    item.updateMaxCharacterDrawCount(value: segmentInnerCount, animated: animated)
+                }
+
+                currentCount += segmentCharCount
+            }
+        } else {
+            for (_, item) in self.contentItemLayers {
+                item.updateMaxCharacterDrawCount(value: nil, animated: animated)
+            }
         }
     }
 }
@@ -2118,17 +2482,20 @@ final class TextContentItemLayer: SimpleLayer {
         let spoilerTextColor: UIColor
         let spoilerEffectColor: UIColor
         let areContentAnimationsEnabled: Bool
+        let blockCornerRadius: CGFloat?
         
         init(
             item: TextContentItem,
             spoilerTextColor: UIColor,
             spoilerEffectColor: UIColor,
-            areContentAnimationsEnabled: Bool
+            areContentAnimationsEnabled: Bool,
+            blockCornerRadius: CGFloat?
         ) {
             self.item = item
             self.spoilerTextColor = spoilerTextColor
             self.spoilerEffectColor = spoilerEffectColor
             self.areContentAnimationsEnabled = areContentAnimationsEnabled
+            self.blockCornerRadius = blockCornerRadius
         }
     }
     
@@ -2148,12 +2515,12 @@ final class TextContentItemLayer: SimpleLayer {
         let size: CGSize
         let item: TextContentItem
         let mask: RenderMask?
-        
+
         init(size: CGSize, item: TextContentItem, mask: RenderMask?) {
             self.size = size
             self.item = item
             self.mask = mask
-            
+
             super.init()
         }
     }
@@ -2261,6 +2628,7 @@ final class TextContentItemLayer: SimpleLayer {
                         for run in glyphRuns {
                             let run = run as! CTRun
                             let glyphCount = CTRunGetGlyphCount(run)
+                            
                             let attributes = CTRunGetAttributes(run) as NSDictionary
                             if attributes["Attribute__EmbeddedItem"] != nil {
                                 continue
@@ -2315,7 +2683,7 @@ final class TextContentItemLayer: SimpleLayer {
                             } else {
                                 CTRunDraw(run, context, CFRangeMake(0, glyphCount))
                             }
-                            
+
                             if fixDoubleEmoji {
                                 context.setBlendMode(.normal)
                             }
@@ -2345,9 +2713,14 @@ final class TextContentItemLayer: SimpleLayer {
                     }
                     
                     if drawUnderlinesManually {
+                        let hasHiddenSpoilers = !params.item.displayContentsUnderSpoilers && !line.spoilers.isEmpty
+
                         if !line.strikethroughs.isEmpty {
                             for strikethrough in line.strikethroughs {
                                 guard let lineRange = line.range else {
+                                    continue
+                                }
+                                if hasHiddenSpoilers && strikethrough.isSpoiler {
                                     continue
                                 }
                                 var textColor: UIColor?
@@ -2369,17 +2742,55 @@ final class TextContentItemLayer: SimpleLayer {
                                 guard let lineRange = line.range else {
                                     continue
                                 }
+                                if hasHiddenSpoilers && strikethrough.isSpoiler {
+                                    continue
+                                }
                                 var textColor: UIColor?
                                 params.item.attributedString?.enumerateAttributes(in: NSMakeRange(lineRange.location, lineRange.length), options: []) { attributes, range, _ in
                                     if range == strikethrough.range, let color = attributes[NSAttributedString.Key.foregroundColor] as? UIColor {
                                         textColor = color
                                     }
                                 }
-                                if let textColor = textColor {
-                                    context.setFillColor(textColor.cgColor)
+                                switch strikethrough.style {
+                                case .single:
+                                    if let color = strikethrough.color {
+                                        context.setFillColor(color.cgColor)
+                                    } else if let textColor {
+                                        context.setFillColor(textColor.cgColor)
+                                    }
+                                    let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
+                                    context.fill(CGRect(x: frame.minX, y: frame.maxY - 2.0, width: frame.width, height: 1.0))
+                                case .wavy:
+                                    if let color = strikethrough.color {
+                                        context.setStrokeColor(color.cgColor)
+                                    } else if let textColor {
+                                        context.setStrokeColor(textColor.cgColor)
+                                    }
+                                    context.setLineWidth(1.33)
+                                    context.setLineCap(.round)
+                                    context.setLineJoin(.round)
+                                    let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.maxY + 12.0)
+
+                                    let amplitude: CGFloat = 1.2
+                                    let period: CGFloat = 8.0
+                                    let phase: CGFloat = -0.5
+                                    let midY = frame.midY
+                                    let step: CGFloat = 1.0
+
+                                    context.saveGState()
+                                    context.clip(to: frame)
+
+                                    var x = frame.minX
+                                    context.move(to: CGPoint(x: x, y: midY + amplitude * sin(phase)))
+                                    x += step
+                                    while x <= frame.maxX + step {
+                                        let y = midY + amplitude * sin((x - frame.minX) * 2.0 * .pi / period + phase)
+                                        context.addLine(to: CGPoint(x: x, y: y))
+                                        x += step
+                                    }
+                                    context.strokePath()
+                                    context.restoreGState()
                                 }
-                                let frame = strikethrough.frame.offsetBy(dx: lineFrame.minX, dy: lineFrame.minY)
-                                context.fill(CGRect(x: frame.minX, y: frame.maxY - 2.0, width: frame.width, height: 1.0))
                             }
                         }
                     }
@@ -2447,9 +2858,23 @@ final class TextContentItemLayer: SimpleLayer {
         }
     }
     
-    private(set) var params: Params?
+    private final class SnippetLayer: SimpleLayer {
+        let characterIndex: Int
+
+        init(characterIndex: Int) {
+            self.characterIndex = characterIndex
+            super.init()
+        }
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+    }
     
+    private(set) var params: Params?
+
     let renderNode: RenderNode
+    private let renderNodeContainer: SimpleLayer
     private var contentMaskNode: ASImageNode?
     
     private var overlayContentLayer: SimpleLayer?
@@ -2463,19 +2888,28 @@ final class TextContentItemLayer: SimpleLayer {
     private var currentAnimationId: Int = 0
     private var isAnimating: Bool = false
     private var currentContentMask: RenderMask?
-    
+    private var revealMaskLayer: SimpleLayer?
+    private var revealLineMaskLayers: [SimpleLayer] = []
+
+    private var maxCharacterDrawCount: Int?
+    private var previousMaxCharacterDrawCount: Int = 0
+    private var animatingSnippetLayers: [SnippetLayer] = []
+
     init(displaysAsynchronously: Bool) {
         self.renderNode = RenderNode()
         self.renderNode.displaysAsynchronously = displaysAsynchronously
-        
+        self.renderNodeContainer = SimpleLayer()
+
         super.init()
-        
-        self.addSublayer(self.renderNode.layer)
+
+        self.renderNodeContainer.addSublayer(self.renderNode.layer)
+        self.addSublayer(self.renderNodeContainer)
     }
-    
+
     override init(layer: Any) {
         self.renderNode = RenderNode()
-        
+        self.renderNodeContainer = SimpleLayer()
+
         super.init(layer: layer)
     }
     
@@ -2483,6 +2917,300 @@ final class TextContentItemLayer: SimpleLayer {
         fatalError("init(coder:) has not been implemented")
     }
     
+    func displayContentsImmediately() {
+        if self.renderNode.displaysAsynchronously, self.renderNode.params != nil {
+            self.renderNode.displayImmediately()
+        }
+    }
+
+    func updateMaxCharacterDrawCount(value: Int?, animated: Bool) {
+        if self.maxCharacterDrawCount == value {
+            return
+        }
+        self.maxCharacterDrawCount = value
+        self.updateRevealMask(animateNewSegments: animated)
+    }
+
+    private struct RevealLineInfo {
+        let lineFrame: CGRect
+        let lineHeight: CGFloat
+        let revealedWidth: CGFloat
+        let isFull: Bool
+        let isRTL: Bool
+    }
+
+    private func computeRevealedLines(lines: [InteractiveTextNodeLine], layerSize: CGSize, offset: CGPoint, characterLimit: Int) -> [RevealLineInfo] {
+        var result: [RevealLineInfo] = []
+        var remainingCharacters = characterLimit
+
+        for i in 0 ..< lines.count {
+            let line = lines[i]
+
+            var lineFrame = line.frame
+            lineFrame.origin.y += offset.y
+
+            if line.isRTL {
+                lineFrame.origin.x = offset.x + floor(layerSize.width - lineFrame.width)
+                lineFrame = displayLineFrame(frame: lineFrame, isRTL: true, boundingRect: CGRect(origin: CGPoint(), size: layerSize), cutout: nil)
+            } else {
+                lineFrame.origin.x += offset.x
+            }
+
+            let lineHeight = line.ascent + line.descent
+
+            guard let characterRects = line.characterRects else {
+                result.append(RevealLineInfo(lineFrame: lineFrame, lineHeight: lineHeight, revealedWidth: remainingCharacters > 0 ? lineFrame.width : 0.0, isFull: remainingCharacters > 0, isRTL: line.isRTL))
+                continue
+            }
+
+            if remainingCharacters <= 0 {
+                result.append(RevealLineInfo(lineFrame: lineFrame, lineHeight: lineHeight, revealedWidth: 0.0, isFull: false, isRTL: line.isRTL))
+                continue
+            }
+
+            let revealCount = min(characterRects.count, remainingCharacters)
+            var revealedWidth: CGFloat = 0.0
+            if line.isRTL {
+                // Logical index 0 is the visually rightmost glyph in an RTL line,
+                // so the revealed extent grows leftward from the right edge.
+                var minX: CGFloat = .greatestFiniteMagnitude
+                for j in 0 ..< revealCount {
+                    let rect = characterRects[j]
+                    if !rect.isEmpty {
+                        minX = min(minX, rect.minX)
+                    }
+                }
+                if minX != .greatestFiniteMagnitude {
+                    revealedWidth = ceil(lineFrame.width - minX)
+                }
+            } else {
+                for j in 0 ..< revealCount {
+                    let rect = characterRects[j]
+                    if !rect.isEmpty {
+                        revealedWidth = max(revealedWidth, rect.maxX)
+                    }
+                }
+                revealedWidth = ceil(revealedWidth)
+            }
+
+            remainingCharacters -= characterRects.count
+            let isFull = remainingCharacters >= 0
+
+            result.append(RevealLineInfo(lineFrame: lineFrame, lineHeight: lineHeight, revealedWidth: revealedWidth, isFull: isFull, isRTL: line.isRTL))
+        }
+
+        return result
+    }
+
+    private func updateRevealMask(animateNewSegments: Bool) {
+        guard let params = self.params else {
+            return
+        }
+        
+        let item = params.item
+        let lines = item.segment.lines
+        let layerSize = item.size
+        let offset = item.contentOffset
+
+        let effectiveCharacterDrawCount: Int
+        if let maxCharacterDrawCount = self.maxCharacterDrawCount {
+            effectiveCharacterDrawCount = maxCharacterDrawCount
+        } else {
+            if self.previousMaxCharacterDrawCount > 0 || !self.animatingSnippetLayers.isEmpty {
+                // Reveal finished — compute total character count so mask and snippets
+                // can continue updating until all snippet animations complete
+                var totalCharCount = 0
+                for line in lines {
+                    if let characterRects = line.characterRects {
+                        totalCharCount += characterRects.count
+                    } else if let range = line.range {
+                        totalCharCount += range.length
+                    } else {
+                        let ctRange = CTLineGetStringRange(line.line)
+                        totalCharCount += ctRange.length
+                    }
+                }
+                effectiveCharacterDrawCount = totalCharCount
+            } else {
+                // Nothing left to animate — remove the mask
+                if let _ = self.revealMaskLayer {
+                    self.renderNodeContainer.mask = nil
+                    self.revealMaskLayer = nil
+                    self.revealLineMaskLayers.removeAll()
+                }
+                self.previousMaxCharacterDrawCount = 0
+                return
+            }
+        }
+
+        // Create or reuse the container mask layer
+        let revealMaskLayer: SimpleLayer
+        if let existing = self.revealMaskLayer {
+            revealMaskLayer = existing
+        } else {
+            revealMaskLayer = SimpleLayer()
+            revealMaskLayer.backgroundColor = UIColor.clear.cgColor
+            self.revealMaskLayer = revealMaskLayer
+            self.renderNodeContainer.mask = revealMaskLayer
+        }
+        revealMaskLayer.frame = CGRect(origin: CGPoint(), size: layerSize)
+
+        // Compute current and previous reveal states
+        let currentLineInfos = self.computeRevealedLines(lines: lines, layerSize: layerSize, offset: offset, characterLimit: effectiveCharacterDrawCount)
+
+        // Create snippet layers for newly revealed character rects
+        if self.previousMaxCharacterDrawCount < effectiveCharacterDrawCount, let contents = self.renderNode.layer.contents {
+            let containerOrigin = self.renderNodeContainer.frame.origin
+
+            var previousRemaining = self.previousMaxCharacterDrawCount
+            var currentRemaining = effectiveCharacterDrawCount
+            var globalCharIndex = 0
+
+            for i in 0 ..< lines.count {
+                let line = lines[i]
+                let lineInfo = currentLineInfos[i]
+
+                guard let characterRects = line.characterRects else {
+                    continue
+                }
+
+                let lineCharCount = characterRects.count
+                let prevCount = min(max(0, previousRemaining), lineCharCount)
+                let curCount = min(max(0, currentRemaining), lineCharCount)
+
+                previousRemaining -= lineCharCount
+                currentRemaining -= lineCharCount
+
+                if curCount <= prevCount {
+                    globalCharIndex += lineCharCount
+                    continue
+                }
+
+                for j in prevCount ..< curCount {
+                    let charRect = characterRects[j]
+                    if charRect.isEmpty {
+                        continue
+                    }
+
+                    let snippetRect = CGRect(
+                        x: lineInfo.lineFrame.minX + charRect.origin.x,
+                        y: lineInfo.lineFrame.minY,
+                        width: charRect.width,
+                        height: lineInfo.lineHeight
+                    )
+
+                    if snippetRect.width < 0.5 {
+                        continue
+                    }
+
+                    let contentsRect = CGRect(
+                        x: snippetRect.minX / layerSize.width,
+                        y: snippetRect.minY / layerSize.height,
+                        width: snippetRect.width / layerSize.width,
+                        height: snippetRect.height / layerSize.height
+                    )
+
+                    let snippetLayer = SnippetLayer(characterIndex: globalCharIndex + j)
+                    snippetLayer.contents = contents
+                    snippetLayer.contentsRect = contentsRect
+                    snippetLayer.contentsScale = self.renderNode.layer.contentsScale
+                    snippetLayer.contentsGravity = self.renderNode.layer.contentsGravity
+                    snippetLayer.frame = snippetRect.offsetBy(dx: containerOrigin.x, dy: containerOrigin.y)
+
+                    self.addSublayer(snippetLayer)
+                    self.animatingSnippetLayers.append(snippetLayer)
+
+                    ComponentTransition(animation: .curve(duration: 0.22, curve: .easeInOut)).animateBlur(layer: snippetLayer, fromRadius: 2.0, toRadius: 0.0)
+                    snippetLayer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
+                    snippetLayer.animatePosition(from: CGPoint(x: 0.0, y: 6.0), to: CGPoint(), duration: 0.2, additive: true)
+                    snippetLayer.animateScale(from: 0.5, to: 1.0, duration: 0.2, completion: { [weak self, weak snippetLayer] _ in
+                        guard let self, let snippetLayer else {
+                            return
+                        }
+                        snippetLayer.removeFromSuperlayer()
+                        self.animatingSnippetLayers.removeAll(where: { $0 === snippetLayer })
+                        self.updateRevealMask(animateNewSegments: false)
+                    })
+                }
+                globalCharIndex += lineCharCount
+            }
+        }
+
+        // Build mask rects — use the lowest animating snippet index as the mask limit
+        // so the mask never extends past any character still being animated
+        let maskCharacterLimit: Int
+        if let lowestAnimating = self.animatingSnippetLayers.min(by: { $0.characterIndex < $1.characterIndex })?.characterIndex {
+            maskCharacterLimit = lowestAnimating
+        } else {
+            maskCharacterLimit = self.previousMaxCharacterDrawCount
+        }
+        let maskLineInfos = self.computeRevealedLines(lines: lines, layerSize: layerSize, offset: offset, characterLimit: maskCharacterLimit)
+
+        var maskRects: [CGRect] = []
+        var mergeStartY: CGFloat?
+        var mergeEndY: CGFloat?
+
+        for info in maskLineInfos {
+            if info.revealedWidth <= 0.0 {
+                continue
+            }
+
+            let maskFrame: CGRect
+            if info.isFull {
+                maskFrame = CGRect(x: 0.0, y: info.lineFrame.minY, width: layerSize.width, height: info.lineHeight)
+            } else if info.isRTL {
+                maskFrame = CGRect(x: info.lineFrame.maxX - info.revealedWidth, y: info.lineFrame.minY, width: info.revealedWidth, height: info.lineHeight)
+            } else {
+                maskFrame = CGRect(x: info.lineFrame.minX, y: info.lineFrame.minY, width: info.revealedWidth, height: info.lineHeight)
+            }
+
+            if info.isFull {
+                if mergeStartY != nil {
+                    mergeEndY = maskFrame.maxY
+                } else {
+                    mergeStartY = maskFrame.minY
+                    mergeEndY = maskFrame.maxY
+                }
+            } else {
+                if let startY = mergeStartY, let endY = mergeEndY {
+                    maskRects.append(CGRect(x: 0.0, y: startY, width: layerSize.width, height: endY - startY))
+                    mergeStartY = nil
+                    mergeEndY = nil
+                }
+                maskRects.append(maskFrame)
+            }
+        }
+        if let startY = mergeStartY, let endY = mergeEndY {
+            maskRects.append(CGRect(x: 0.0, y: startY, width: layerSize.width, height: endY - startY))
+        }
+
+        // Update mask child layers
+        while self.revealLineMaskLayers.count < maskRects.count {
+            let childLayer = SimpleLayer()
+            childLayer.backgroundColor = UIColor.white.cgColor
+            revealMaskLayer.addSublayer(childLayer)
+            self.revealLineMaskLayers.append(childLayer)
+        }
+        while self.revealLineMaskLayers.count > maskRects.count {
+            let removed = self.revealLineMaskLayers.removeLast()
+            removed.removeFromSuperlayer()
+        }
+
+        for i in 0 ..< maskRects.count {
+            self.revealLineMaskLayers[i].frame = maskRects[i]
+        }
+
+        self.previousMaxCharacterDrawCount = effectiveCharacterDrawCount
+
+        // If maxCharacterDrawCount is nil and all snippet animations have finished, clean up
+        if self.maxCharacterDrawCount == nil && self.animatingSnippetLayers.isEmpty {
+            self.renderNodeContainer.mask = nil
+            self.revealMaskLayer = nil
+            self.revealLineMaskLayers.removeAll()
+            self.previousMaxCharacterDrawCount = 0
+        }
+    }
+
     func update(
         params: Params,
         animation: ListViewItemUpdateAnimation,
@@ -2542,13 +3270,14 @@ final class TextContentItemLayer: SimpleLayer {
             } else {
                 blockBackgroundView.layer.frame = blockBackgroundFrame
             }
+            blockBackgroundView.clipCornerRadius = params.blockCornerRadius
             blockBackgroundView.update(
                 size: blockBackgroundFrame.size,
                 isTransparent: false,
                 primaryColor: blockQuote.tintColor,
                 secondaryColor: blockQuote.secondaryTintColor,
                 thirdColor: blockQuote.tertiaryTintColor,
-                backgroundColor: nil,
+                backgroundColor: blockQuote.data.fillColor,
                 pattern: nil,
                 patternTopRightPosition: nil,
                 patternAlpha: 1.0,
@@ -2618,7 +3347,11 @@ final class TextContentItemLayer: SimpleLayer {
             }
         }
         
-        animation.animator.updateFrame(layer: self.renderNode.layer, frame: effectiveContentFrame, completion: nil)
+        animation.animator.updatePosition(layer: self.renderNodeContainer, position: effectiveContentFrame.center, completion: nil)
+        animation.animator.updateBounds(layer: self.renderNodeContainer, bounds: CGRect(origin: CGPoint(), size: effectiveContentFrame.size), completion: nil)
+        
+        animation.animator.updatePosition(layer: self.renderNode.layer, position: effectiveContentFrame.center, completion: nil)
+        animation.animator.updateBounds(layer: self.renderNode.layer, bounds: CGRect(origin: CGPoint(), size: effectiveContentFrame.size), completion: nil)
         
         var staticContentMask = contentMask
         if let contentMask, self.isAnimating {
@@ -2736,9 +3469,10 @@ final class TextContentItemLayer: SimpleLayer {
         self.currentContentMask = contentMask
         
         self.renderNode.params = RenderParams(size: contentFrame.size, item: params.item, mask: staticContentMask)
+        self.updateRevealMask(animateNewSegments: false)
         if synchronously {
             if let spoilerExpandRect, animation.isAnimated {
-                let localSpoilerExpandRect = spoilerExpandRect.offsetBy(dx: -self.renderNode.frame.minX, dy: -self.renderNode.frame.minY)
+                let localSpoilerExpandRect = spoilerExpandRect.offsetBy(dx: -self.renderNodeContainer.frame.minX, dy: -self.renderNodeContainer.frame.minY)
                 
                 let revealAnimationDuration: CGFloat = 0.55
                 
@@ -2746,7 +3480,7 @@ final class TextContentItemLayer: SimpleLayer {
                 
                 let previousContents = self.renderNode.layer.contents
                 let copyContentsLayer = SimpleLayer()
-                copyContentsLayer.frame = self.renderNode.frame
+                copyContentsLayer.frame = self.renderNodeContainer.frame
                 copyContentsLayer.contents = previousContents
                 copyContentsLayer.masksToBounds = self.renderNode.layer.masksToBounds
                 copyContentsLayer.contentsGravity = self.renderNode.layer.contentsGravity
@@ -2768,7 +3502,7 @@ final class TextContentItemLayer: SimpleLayer {
                     
                     copyContentsLayer.addSublayer(copySublayer)
                 }
-                self.renderNode.layer.superlayer?.insertSublayer(copyContentsLayer, below: self.renderNode.layer)
+                self.renderNodeContainer.superlayer?.insertSublayer(copyContentsLayer, below: self.renderNodeContainer)
                 
                 self.renderNode.displayImmediately()
                 

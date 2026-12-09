@@ -6,7 +6,6 @@ import Display
 import ComponentFlow
 import LegacyComponents
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramPresentationData
 import AccountContext
@@ -24,8 +23,16 @@ import EntityKeyboard
 import TelegramUIPreferences
 import FastBlur
 import MediaEditor
+import StoryCaptionsModel
+import MediaEditorBottomControls
 import StickerPickerScreen
 import ImageObjectSeparation
+import ImageInpainting
+import SaveProgressScreen
+import GlassBarButtonComponent
+import GlassControls
+import BundleIconComponent
+import UniformTypeIdentifiers
 
 public struct DrawingResultData {
     public let data: Data?
@@ -364,15 +371,17 @@ private final class ReferenceContentSource: ContextReferenceContentSource {
     private let sourceView: UIView
     private let contentArea: CGRect
     private let customPosition: CGPoint
+    private let actionsPosition: ContextControllerReferenceViewInfo.ActionsPosition
     
-    init(sourceView: UIView, contentArea: CGRect, customPosition: CGPoint) {
+    init(sourceView: UIView, contentArea: CGRect, customPosition: CGPoint, actionsPosition: ContextControllerReferenceViewInfo.ActionsPosition = .top) {
         self.sourceView = sourceView
         self.contentArea = contentArea
         self.customPosition = customPosition
+        self.actionsPosition = actionsPosition
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: self.contentArea, customPosition: self.customPosition, actionsPosition: .top)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: self.contentArea, customPosition: self.customPosition, actionsPosition: self.actionsPosition)
     }
 }
 
@@ -468,13 +477,11 @@ private let bottomGradientTag = GenericComponentViewTag()
 private let undoButtonTag = GenericComponentViewTag()
 private let redoButtonTag = GenericComponentViewTag()
 private let clearAllButtonTag = GenericComponentViewTag()
+private let topButtonsTag = GenericComponentViewTag()
 private let colorButtonTag = GenericComponentViewTag()
 private let addButtonTag = GenericComponentViewTag()
 private let toolsTag = GenericComponentViewTag()
 private let modeTag = GenericComponentViewTag()
-private let flipButtonTag = GenericComponentViewTag()
-private let fillButtonTag = GenericComponentViewTag()
-private let zoomOutButtonTag = GenericComponentViewTag()
 private let textSettingsTag = GenericComponentViewTag()
 private let sizeSliderTag = GenericComponentViewTag()
 private let fontTag = GenericComponentViewTag()
@@ -490,11 +497,43 @@ private let colorTags = [color1Tag, color2Tag, color3Tag, color4Tag, color5Tag, 
 private let cancelButtonTag = GenericComponentViewTag()
 private let doneButtonTag = GenericComponentViewTag()
 
+enum DrawingMode: Int {
+    case drawing
+    case sticker
+    case text
+}
+
+public func drawingScreenUsesIconTextEditingButtons(sourceHint: DrawingScreen.SourceHint?) -> Bool {
+    switch sourceHint {
+    case .chatMediaEditor, .storyEditor:
+        return true
+    case .none:
+        return false
+    }
+}
+
+public func drawingScreenSkipsBottomControls(sourceHint: DrawingScreen.SourceHint?, externalControls: Bool) -> Bool {
+    return externalControls
+}
+
+public func drawingScreenExternalControlsAreVisible(isDrawing: Bool, isInteractingWithEntities: Bool, isEditingText: Bool) -> Bool {
+    return !isDrawing && !isInteractingWithEntities && !isEditingText
+}
+
+private let drawingScreenTopButtonsBlurRadius: CGFloat = 8.0
+
+enum DrawingScreenExternalAction {
+    case apply
+    case dismiss
+    case mode(DrawingMode)
+}
+
 private final class DrawingScreenComponent: CombinedComponent {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
     
     let context: AccountContext
     let sourceHint: DrawingScreen.SourceHint?
+    let externalControls: Bool
     let existingStickerPickerInputData: Promise<StickerPickerInput>?
     let isVideo: Bool
     let isAvatar: Bool
@@ -519,8 +558,11 @@ private final class DrawingScreenComponent: CombinedComponent {
     let endEditingTextEntityView: ActionSlot<(UUID, Bool)>
     let entityViewForEntity: (DrawingEntity) -> DrawingEntityView?
     let presentGallery: (() -> Void)?
+    let captionsActions: (canAdd: () -> Bool, add: () -> Void)?
     let apply: ActionSlot<Void>
     let dismiss: ActionSlot<Void>
+    let externalAction: ActionSlot<DrawingScreenExternalAction>
+    let externalStateUpdated: (DrawingMode, Bool) -> Void
     
     let presentColorPicker: (DrawingColor) -> Void
     let presentFastColorPicker: (UIView) -> Void
@@ -531,6 +573,7 @@ private final class DrawingScreenComponent: CombinedComponent {
     init(
         context: AccountContext,
         sourceHint: DrawingScreen.SourceHint?,
+        externalControls: Bool,
         existingStickerPickerInputData: Promise<StickerPickerInput>?,
         isVideo: Bool,
         isAvatar: Bool,
@@ -555,8 +598,11 @@ private final class DrawingScreenComponent: CombinedComponent {
         endEditingTextEntityView: ActionSlot<(UUID, Bool)>,
         entityViewForEntity: @escaping (DrawingEntity) -> DrawingEntityView?,
         presentGallery: (() -> Void)?,
+        captionsActions: (canAdd: () -> Bool, add: () -> Void)?,
         apply: ActionSlot<Void>,
         dismiss: ActionSlot<Void>,
+        externalAction: ActionSlot<DrawingScreenExternalAction>,
+        externalStateUpdated: @escaping (DrawingMode, Bool) -> Void,
         presentColorPicker: @escaping (DrawingColor) -> Void,
         presentFastColorPicker: @escaping (UIView) -> Void,
         updateFastColorPickerPan: @escaping (CGPoint) -> Void,
@@ -565,6 +611,7 @@ private final class DrawingScreenComponent: CombinedComponent {
     ) {
         self.context = context
         self.sourceHint = sourceHint
+        self.externalControls = externalControls
         self.existingStickerPickerInputData = existingStickerPickerInputData
         self.isVideo = isVideo
         self.isAvatar = isAvatar
@@ -589,8 +636,11 @@ private final class DrawingScreenComponent: CombinedComponent {
         self.endEditingTextEntityView = endEditingTextEntityView
         self.entityViewForEntity = entityViewForEntity
         self.presentGallery = presentGallery
+        self.captionsActions = captionsActions
         self.apply = apply
         self.dismiss = dismiss
+        self.externalAction = externalAction
+        self.externalStateUpdated = externalStateUpdated
         self.presentColorPicker = presentColorPicker
         self.presentFastColorPicker = presentFastColorPicker
         self.updateFastColorPickerPan = updateFastColorPickerPan
@@ -617,7 +667,6 @@ private final class DrawingScreenComponent: CombinedComponent {
     final class State: ComponentState {
         enum ImageKey: Hashable {
             case undo
-            case redo
             case done
             case add
             case fill
@@ -634,8 +683,6 @@ private final class DrawingScreenComponent: CombinedComponent {
                 switch key {
                 case .undo:
                     image = generateTintedImage(image: UIImage(bundleImageName: "Media Editor/Undo"), color: .white)!
-                case .redo:
-                    image = generateTintedImage(image: UIImage(bundleImageName: "Media Editor/Redo"), color: .white)!
                 case .done:
                     image = generateTintedImage(image: UIImage(bundleImageName: "Media Editor/Done"), color: .white)!
                 case .add:
@@ -653,13 +700,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                 return image
             }
         }
-        
-        enum Mode {
-            case drawing
-            case sticker
-            case text
-        }
-        
+
         private let context: AccountContext
         private let updateToolState: ActionSlot<DrawingToolState>
         private let insertEntity: ActionSlot<DrawingEntity>
@@ -671,12 +712,19 @@ private final class DrawingScreenComponent: CombinedComponent {
         private let insertSticker: ActionSlot<Void>
         private let insertText: ActionSlot<Void>
         fileprivate var presentGallery: (() -> Void)?
+        /// "Captions" in the sticker picker, where the editor offers it (the chat media editor).
+        fileprivate var captionsActions: (canAdd: () -> Bool, add: () -> Void)?
         private let updateEntityView: ActionSlot<(UUID, Bool)>
         private let endEditingTextEntityView: ActionSlot<(UUID, Bool)>
         private let entityViewForEntity: (DrawingEntity) -> DrawingEntityView?
         private let present: (ViewController) -> Void
+        private let isVideo: Bool
         
-        var currentMode: Mode
+        private let cleanupPreparationDisposable = MetaDisposable()
+        private var isPreparingCleanup = false
+        private weak var cleanupProgressScreen: SaveProgressScreen?
+        
+        var currentMode: DrawingMode
         var drawingState: DrawingState
         var drawingViewState: DrawingView.NavigationState
         var currentColor: DrawingColor
@@ -702,9 +750,11 @@ private final class DrawingScreenComponent: CombinedComponent {
             updateEntityView: ActionSlot<(UUID, Bool)>,
             endEditingTextEntityView: ActionSlot<(UUID, Bool)>,
             entityViewForEntity: @escaping (DrawingEntity) -> DrawingEntityView?,
-            present: @escaping (ViewController) -> Void)
+            present: @escaping (ViewController) -> Void,
+            isVideo: Bool)
         {
             self.context = context
+            self.isVideo = isVideo
             self.updateToolState = updateToolState
             self.insertEntity = insertEntity
             self.deselectEntity = deselectEntity
@@ -805,6 +855,10 @@ private final class DrawingScreenComponent: CombinedComponent {
             }
         }
         
+        deinit {
+            self.cleanupPreparationDisposable.dispose()
+        }
+        
         func loadToolState() {
             let _ = (self.context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.drawingSettings])
             |> take(1)
@@ -825,7 +879,7 @@ private final class DrawingScreenComponent: CombinedComponent {
             let tools = self.drawingState.tools
             let _ = (self.context.sharedContext.accountManager.transaction { transaction -> Void in
                 transaction.updateSharedData(ApplicationSpecificSharedDataKeys.drawingSettings, { _ in
-                    return PreferencesEntry(DrawingSettings(tools: tools, colors: []))
+                    return EnginePreferencesEntry(DrawingSettings(tools: tools, colors: []))
                 })
             }).start()
         }
@@ -876,12 +930,75 @@ private final class DrawingScreenComponent: CombinedComponent {
             if update {
                 self.updated(transition: .easeInOut(duration: 0.2))
             }
+            
+            self.prepareCleanupIfNeeded()
+        }
+        
+        private func prepareCleanupIfNeeded() {
+            #if DEBUG
+            guard #available(iOS 17.0, *), !self.isVideo, self.drawingState.selectedTool == .eraser, ImageInpainter.shared == nil, !self.isPreparingCleanup else {
+                return
+            }
+            self.isPreparingCleanup = true
+            let signal = imageInpaintingAvailability(context: self.context)
+            |> mapToSignal { availability -> Signal<(ImageInpaintingAvailability, Bool), NoError> in
+                if case .available = availability {
+                    return ImageInpainter.loadShared()
+                    |> map { inpainter in
+                        return (availability, inpainter != nil)
+                    }
+                } else {
+                    return .single((availability, false))
+                }
+            }
+            |> deliverOnMainQueue
+            self.cleanupPreparationDisposable.set(signal.start(next: { [weak self] availability, isLoaded in
+                guard let self else {
+                    return
+                }
+                let text = "Downloading Model"
+                switch availability {
+                case let .progress(progress):
+                    if let screen = self.cleanupProgressScreen {
+                        screen.content = .progress(text, progress)
+                    } else {
+                        let screen = SaveProgressScreen(context: self.context, content: .progress(text, progress))
+                        screen.cancelled = { [weak self] in
+                            guard let self else {
+                                return
+                            }
+                            self.cleanupProgressScreen = nil
+                            self.isPreparingCleanup = false
+                            self.cleanupPreparationDisposable.set(nil)
+                            if self.drawingState.selectedTool == .eraser {
+                                self.updateSelectedTool(.pen)
+                            }
+                        }
+                        self.present(screen)
+                        self.cleanupProgressScreen = screen
+                    }
+                case .available, .unavailable:
+                    self.isPreparingCleanup = false
+                    if isLoaded {
+                        self.cleanupProgressScreen?.content = .completion("Cleanup Model Ready", icon: .succeeded)
+                    } else {
+                        self.cleanupProgressScreen?.dismiss()
+                        if self.drawingState.selectedTool == .eraser {
+                            self.updateSelectedTool(.pen)
+                        }
+                    }
+                    self.cleanupProgressScreen = nil
+                }
+            }))
+            #endif
         }
         
         func updateBrushSize(_ size: CGFloat) {
             if let selectedEntity = self.selectedEntity {
                 if let textEntity = selectedEntity as? DrawingTextEntity {
                     textEntity.fontSize = size
+                } else if let captionsEntity = selectedEntity as? DrawingCaptionsEntity {
+                    captionsEntity.payload.fontSize = size
                 } else {
                     selectedEntity.lineWidth = size
                 }
@@ -989,11 +1106,11 @@ private final class DrawingScreenComponent: CombinedComponent {
                 )
             ]
             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }.withUpdated(theme: defaultDarkPresentationTheme)
-            let contextController = ContextController(presentationData: presentationData, source: .reference(ReferenceContentSource(sourceView: sourceView, contentArea: UIScreen.main.bounds, customPosition: CGPoint(x: 7.0, y: 3.0))), items: .single(ContextController.Items(content: .list(items))))
+            let contextController = makeContextController(presentationData: presentationData, source: .reference(ReferenceContentSource(sourceView: sourceView, contentArea: mainWindowScreenBounds, customPosition: CGPoint(x: 7.0, y: 3.0))), items: .single(ContextController.Items(content: .list(items))))
             self.present(contextController)
         }
         
-        func updateCurrentMode(_ mode: Mode, update: Bool = true) {
+        func updateCurrentMode(_ mode: DrawingMode, update: Bool = true) {
             self.currentMode = mode
             if let selectedEntity = self.selectedEntity {
                 if selectedEntity is DrawingStickerEntity || selectedEntity is DrawingTextEntity {
@@ -1017,6 +1134,14 @@ private final class DrawingScreenComponent: CombinedComponent {
             let controller = StickerPickerScreen(context: self.context, inputData: self.stickerPickerInputData.get(), forceDark: true, hasInteractiveStickers: false)
             if let presentGallery = self.presentGallery {
                 controller.presentGallery = presentGallery
+            }
+            if let captionsActions = self.captionsActions {
+                controller.hasCaptions = captionsActions.canAdd()
+                controller.addCaptions = { [weak self, weak controller] in
+                    controller?.dismiss(animated: true)
+                    self?.updateEntitiesPlayback.invoke(true)
+                    captionsActions.add()
+                }
             }
             controller.completion = { [weak self] content in
                 self?.updateEntitiesPlayback.invoke(true)
@@ -1051,7 +1176,8 @@ private final class DrawingScreenComponent: CombinedComponent {
             updateEntityView: self.updateEntityView,
             endEditingTextEntityView: self.endEditingTextEntityView,
             entityViewForEntity: self.entityViewForEntity,
-            present: self.present
+            present: self.present,
+            isVideo: self.isVideo
         )
     }
     
@@ -1059,15 +1185,13 @@ private final class DrawingScreenComponent: CombinedComponent {
         let topGradient = Child(BlurredGradientComponent.self)
         let bottomGradient = Child(BlurredGradientComponent.self)
 
-        let undoButton = Child(Button.self)
+        let undoButton = Child(GlassBarButtonComponent.self)
+        let redoButton = Child(GlassBarButtonComponent.self)
+        let clearAllButton = Child(GlassBarButtonComponent.self)
+        let topButtons = Child(GlassControlPanelComponent.self)
         
-        let redoButton = Child(Button.self)
-        let clearAllButton = Child(Button.self)
-        
-        let zoomOutButton = Child(Button.self)
-
         let tools = Child(ToolsComponent.self)
-        let modeAndSize = Child(ModeAndSizeComponent.self)
+        let mode = Child(ModeComponent.self)
         
         let colorButton = Child(ColorSwatchComponent.self)
         
@@ -1083,16 +1207,11 @@ private final class DrawingScreenComponent: CombinedComponent {
         let swatch8Button = Child(ColorSwatchComponent.self)
         
         let addButton = Child(Button.self)
-        
-        let flipButton = Child(Button.self)
-        let fillButton = Child(Button.self)
-        
-        let backButton = Child(Button.self)
-        let doneButton = Child(Button.self)
+
+        let backButton = Child(GlassBarButtonComponent.self)
+        let doneButton = Child(GlassBarButtonComponent.self)
         
         let textSize = Child(TextSizeSliderComponent.self)
-        let textCancelButton = Child(Button.self)
-        let textDoneButton = Child(Button.self)
         
         let presetColors: [DrawingColor] = [
             DrawingColor(rgb: 0xff453a),
@@ -1130,6 +1249,7 @@ private final class DrawingScreenComponent: CombinedComponent {
             let endEditingTextEntityView = component.endEditingTextEntityView
             
             state.presentGallery = component.presentGallery
+            state.captionsActions = component.captionsActions
             
             component.updateState.connect { [weak state] updatedState in
                 state?.updateDrawingState(updatedState)
@@ -1148,6 +1268,31 @@ private final class DrawingScreenComponent: CombinedComponent {
             component.updateSelectedEntity.connect { [weak state] entity in
                 state?.updateSelectedEntity(entity)
             }
+            component.externalAction.connect { [weak state] action in
+                guard let state else {
+                    return
+                }
+                switch action {
+                case .apply:
+                    dismissEyedropper.invoke(Void())
+                    state.saveToolState()
+                    apply.invoke(Void())
+                case .dismiss:
+                    dismissEyedropper.invoke(Void())
+                    state.saveToolState()
+                    dismiss.invoke(Void())
+                case let .mode(mode):
+                    dismissEyedropper.invoke(Void())
+                    switch mode {
+                    case .drawing:
+                        state.updateCurrentMode(.drawing)
+                    case .sticker:
+                        state.presentStickerPicker()
+                    case .text:
+                        state.addTextEntity()
+                    }
+                }
+            }
             component.requestPresentColorPicker.connect { [weak state] _ in
                 if let state = state {
                     presentColorPicker(state.currentColor)
@@ -1158,6 +1303,9 @@ private final class DrawingScreenComponent: CombinedComponent {
             if state.drawingViewState.isDrawing || component.isInteractingWithEntities {
                 controlsAreVisible = false
             }
+            // Selected captions put their own style panel on the colour row (`DrawingScreen.Node`'s
+            // `captionsSettingsContainer`): the colours and the pens give way to it.
+            let colorControlsAreVisible = controlsAreVisible && !(component.sourceHint == .chatMediaEditor && state.selectedEntity is DrawingCaptionsEntity)
                              
             var controlsBottomInset: CGFloat = 0.0
             let previewSize: CGSize
@@ -1172,23 +1320,65 @@ private final class DrawingScreenComponent: CombinedComponent {
                     controlsBottomInset = -50.0
                 }
             }
-            let previewBottomInset = context.availableSize.height - previewSize.height - previewTopInset
+            // Clamped like the story editor's: a 9:16 preview much taller than the screen (iPhone Duo's unfolded
+            // screen in portrait, 238pt over) would otherwise put the bottom bar below the screen. There the bar also
+            // takes the editor's offset, so it does not move when drawing opens over the editor.
+            let unclampedPreviewBottomInset = context.availableSize.height - previewSize.height - previewTopInset
+            var bottomPanelLift: CGFloat = 0.0
+            if unclampedPreviewBottomInset < 0.0 {
+                controlsBottomInset = -62.0
+                if environment.navigationBarTrailingButtonsInset > 0.0 {
+                    // Beside a status island the bottom bar mirrors the top row: its 44pt buttons centred as far above
+                    // the bottom edge as the top row's are below the top one (compact status height + 31). The rows
+                    // above it move up with it.
+                    let mirroredControlsBottomInset = -(environment.statusBarHeight + 31.0 + 30.0)
+                    bottomPanelLift = max(0.0, controlsBottomInset - mirroredControlsBottomInset)
+                    controlsBottomInset -= bottomPanelLift
+                } else {
+                    // Elsewhere (folded) the editor's bar is 62pt above the home indicator; so is this one, and the rows
+                    // above it move up with it.
+                    bottomPanelLift = environment.safeInsets.bottom
+                    controlsBottomInset -= bottomPanelLift
+                }
+            }
+            var cameraRowBarMinY: CGFloat?
+            if component.sourceHint == .storyEditor, mediaEditorStoryBottomControlsAlignWithCameraRow(deviceMetrics: environment.deviceMetrics, isTablet: environment.metrics.isTablet, hasReservedCorners: environment.reservedCorners != .none) {
+                cameraRowBarMinY = mediaEditorStoryCameraRowBottomControlsGeometry(size: context.availableSize, homeIndicatorInset: environment.safeInsets.bottom).panelFrame.minY
+            }
+            let previewBottomInset = max(0.0, unclampedPreviewBottomInset)
             
             var topInset = environment.safeInsets.top + 31.0
             if component.sourceHint == .storyEditor {
                 topInset = previewTopInset + 31.0
+            } else if component.sourceHint == .chatMediaEditor {
+                topInset = max(environment.safeInsets.top, environment.fullStatusBarHeight) + 31.0
+            }
+            if environment.navigationBarTrailingButtonsInset > 0.0 {
+                // iPhone Duo unfolded portrait: the top row sits on the status island's clock line, as a navigation
+                // bar beside the island does (its right group stops left of the island, see topTrailingInset).
+                topInset = environment.statusBarHeight + 31.0
             }
 
             let bottomInset: CGFloat = environment.inputHeight > 0.0 ? environment.inputHeight : 145.0
             
-            var leftEdge: CGFloat = environment.safeInsets.left
-            var rightEdge: CGFloat = context.availableSize.width - environment.safeInsets.right
+            // The bottom controls span iPhone Duo's side strip; they keep clear only of a corner block at the bottom.
+            let bottomEdgeInsets = environment.bottomEdgeSideInsets()
+            var leftEdge: CGFloat = bottomEdgeInsets.left
+            var rightEdge: CGFloat = context.availableSize.width - bottomEdgeInsets.right
             var availableWidth = context.availableSize.width
             if case .regular = environment.metrics.widthClass {
                 availableWidth = 430.0
                 leftEdge = floorToScreenPixels((context.availableSize.width - availableWidth) / 2.0)
                 rightEdge = floorToScreenPixels((context.availableSize.width - availableWidth) / 2.0) + availableWidth
             }
+            // The bottom control bars center between the edges: the screen's center unless a corner block of iPhone
+            // Duo's strip reaches the bottom (folded landscape-left), where they keep to the band and narrow by the strip.
+            let controlsCenterX = (leftEdge + rightEdge) / 2.0
+            // iPhone Duo unfolded portrait: the top row's right buttons stop left of the status island, which stays on
+            // screen while the editor hides the status bar; 0 elsewhere.
+            let topTrailingInset = environment.navigationBarTrailingButtonsInset
+            let controlsStripInset: CGFloat = environment.safeInsets.left != environment.safeInsets.right ? environment.safeInsets.left + environment.safeInsets.right : 0.0
+            let bottomControlsStripInset: CGFloat = environment.safeInsets.left != environment.safeInsets.right ? bottomEdgeInsets.left + bottomEdgeInsets.right : 0.0
             
             if component.sourceHint != .storyEditor {
                 let topGradient = topGradient.update(
@@ -1220,7 +1410,14 @@ private final class DrawingScreenComponent: CombinedComponent {
             
             var additionalBottomInset: CGFloat = 0.0
             if component.sourceHint == .storyEditor {
-                additionalBottomInset = max(0.0, previewBottomInset - environment.safeInsets.bottom - 49.0)
+                additionalBottomInset = max(0.0, previewBottomInset - environment.safeInsets.bottom - 49.0) + bottomPanelLift
+                if let cameraRowBarMinY {
+                    let swatchRowBottomOffset: CGFloat = 57.0
+                    let swatchRowToBottomControlsSpacing: CGFloat = 16.0
+                    additionalBottomInset = context.availableSize.height - environment.safeInsets.bottom - swatchRowBottomOffset - (cameraRowBarMinY - swatchRowToBottomControlsSpacing)
+                }
+            } else {
+                additionalBottomInset = 8.0
             }
             
             if let textEntity = state.selectedEntity as? DrawingTextEntity {
@@ -1298,11 +1495,11 @@ private final class DrawingScreenComponent: CombinedComponent {
                         },
                         toggleKeyboard: nil
                     ),
-                    availableSize: CGSize(width: availableWidth - 84.0, height: 44.0),
+                    availableSize: CGSize(width: availableWidth - 84.0 - bottomControlsStripInset, height: 44.0),
                     transition: context.transition
                 )
                 context.add(textSettings
-                    .position(CGPoint(x: context.availableSize.width / 2.0, y: context.availableSize.height - environment.safeInsets.bottom - textSettings.size.height / 2.0 - 89.0 - additionalBottomInset))
+                    .position(CGPoint(x: controlsCenterX, y: context.availableSize.height - environment.safeInsets.bottom - textSettings.size.height / 2.0 - 89.0 - additionalBottomInset))
                     .appear(ComponentTransition.Appear({ _, view, transition in
                         if let view = view as? TextSettingsComponent.View, !transition.animation.isImmediate {
                             view.animateIn()
@@ -1319,8 +1516,8 @@ private final class DrawingScreenComponent: CombinedComponent {
                 )
             }
             
-            let rightButtonPosition = rightEdge - 24.0
-            var offsetX: CGFloat = leftEdge + 24.0
+            let rightButtonPosition = rightEdge - 28.0
+            var offsetX: CGFloat = leftEdge + 28.0
             let delta: CGFloat = (rightButtonPosition - offsetX) / 7.0
             
             let applySwatchColor: (DrawingColor) -> Void = { [weak state] color in
@@ -1363,7 +1560,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
         
@@ -1391,7 +1588,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
             
@@ -1419,7 +1616,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
             
@@ -1447,7 +1644,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
             
@@ -1475,7 +1672,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
             delay += 0.025
@@ -1504,7 +1701,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
             
@@ -1532,7 +1729,7 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
             offsetX += delta
             
@@ -1560,10 +1757,10 @@ private final class DrawingScreenComponent: CombinedComponent {
                         completion()
                     })
                 })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
          
-            if state.selectedEntity is DrawingStickerEntity || state.selectedEntity is DrawingTextEntity {
+            if state.selectedEntity is DrawingStickerEntity || state.selectedEntity is DrawingTextEntity || state.selectedEntity is DrawingCaptionsEntity {
             } else {
                 let tools = tools.update(
                     component: ToolsComponent(
@@ -1587,11 +1784,11 @@ private final class DrawingScreenComponent: CombinedComponent {
                             previewBrushSize.invoke(nil)
                         }
                     ),
-                    availableSize: CGSize(width: availableWidth - environment.safeInsets.left - environment.safeInsets.right, height: 120.0),
+                    availableSize: CGSize(width: availableWidth - bottomEdgeInsets.left - bottomEdgeInsets.right, height: 120.0),
                     transition: context.transition
                 )
                 context.add(tools
-                    .position(CGPoint(x: context.availableSize.width / 2.0, y: context.availableSize.height - environment.safeInsets.bottom - tools.size.height / 2.0 - 78.0 - additionalBottomInset))
+                    .position(CGPoint(x: controlsCenterX, y: context.availableSize.height - environment.safeInsets.bottom - tools.size.height / 2.0 - 78.0 - additionalBottomInset))
                     .appear(ComponentTransition.Appear({ _, view, transition in
                         if let view = view as? ToolsComponent.View, !transition.animation.isImmediate {
                             view.animateIn(completion: {})
@@ -1609,6 +1806,7 @@ private final class DrawingScreenComponent: CombinedComponent {
             }
             
             var hasTopButtons = false
+            var centerItems: [GlassControlGroupComponent.Item] = []
             if let entity = state.selectedEntity {
                 var isFilled: Bool?
                 if let entity = entity as? DrawingSimpleShapeEntity {
@@ -1626,12 +1824,13 @@ private final class DrawingScreenComponent: CombinedComponent {
                 
                 hasTopButtons = isFilled != nil || hasFlip
                 
-                if let isFilled = isFilled {
-                    let fillButton = fillButton.update(
-                        component: Button(
-                            content: AnyComponent(
-                                Image(image: state.image(isFilled ? .fill : .stroke))
-                            ),
+                if controlsAreVisible {
+                    if let isFilled = isFilled {
+                        centerItems.append(GlassControlGroupComponent.Item(
+                            id: AnyHashable("fill"),
+                            content: .customIcon(id: AnyHashable("fill"), component: AnyComponent(
+                                Image(image: state.image(isFilled ? .fill : .stroke), size: CGSize(width: 30.0, height: 30.0))
+                            ), insets: .zero),
                             action: { [weak state] in
                                 guard let state = state else {
                                     return
@@ -1662,25 +1861,15 @@ private final class DrawingScreenComponent: CombinedComponent {
                                 }
                                 state.updated(transition: .easeInOut(duration: 0.2))
                             }
-                        ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(fillButtonTag),
-                        availableSize: CGSize(width: 30.0, height: 30.0),
-                        transition: .immediate
-                    )
-                    context.add(fillButton
-                        .position(CGPoint(x: context.availableSize.width / 2.0 - (hasFlip ? 46.0 : 0.0), y: topInset))
-                        .appear(.default(scale: true))
-                        .disappear(.default(scale: true))
-                        .opacity(!controlsAreVisible ? 0.0 : 1.0)
-                        .shadow(component.sourceHint == .storyEditor ? Shadow(color: UIColor(rgb: 0x000000, alpha: 0.35), radius: 2.0, offset: .zero) : nil)
-                    )
-                }
-                
-                if hasFlip {
-                    let flipButton = flipButton.update(
-                        component: Button(
-                            content: AnyComponent(
-                                Image(image: state.image(.flip))
-                            ),
+                        ))
+                    }
+
+                    if hasFlip {
+                        centerItems.append(GlassControlGroupComponent.Item(
+                            id: AnyHashable("flip"),
+                            content: .customIcon(id: AnyHashable("flip"), component: AnyComponent(
+                                Image(image: state.image(.flip), size: CGSize(width: 30.0, height: 30.0))
+                            ), insets: .zero),
                             action: { [weak state] in
                                 guard let state = state else {
                                     return
@@ -1696,17 +1885,8 @@ private final class DrawingScreenComponent: CombinedComponent {
                                 }
                                 state.updated(transition: .easeInOut(duration: 0.2))
                             }
-                        ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(flipButtonTag),
-                        availableSize: CGSize(width: 30.0, height: 30.0),
-                        transition: .immediate
-                    )
-                    context.add(flipButton
-                        .position(CGPoint(x: context.availableSize.width / 2.0 + (isFilled != nil ? 46.0 : 0.0), y: topInset))
-                        .appear(.default(scale: true))
-                        .disappear(.default(scale: true))
-                        .opacity(!controlsAreVisible ? 0.0 : 1.0)
-                        .shadow(component.sourceHint == .storyEditor ? Shadow(color: UIColor(rgb: 0x000000, alpha: 0.35), radius: 2.0, offset: .zero) : nil)
-                    )
+                        ))
+                    }
                 }
             }
             
@@ -1717,6 +1897,9 @@ private final class DrawingScreenComponent: CombinedComponent {
                 sizeSliderVisible = true
                 isEditingText = entityView.isEditing
                 sizeValue = textEntity.fontSize
+            } else if let captionsEntity = state.selectedEntity as? DrawingCaptionsEntity {
+                sizeSliderVisible = true
+                sizeValue = captionsEntity.payload.fontSize
             } else {
                 if state.selectedEntity == nil || !(state.selectedEntity is DrawingStickerEntity) {
                     sizeSliderVisible = true
@@ -1731,28 +1914,24 @@ private final class DrawingScreenComponent: CombinedComponent {
                         sizeValue = entity.lineWidth
                     }
                 }
-                if state.drawingViewState.canZoomOut && !hasTopButtons {
-                    let zoomOutButton = zoomOutButton.update(
-                        component: Button(
-                            content: AnyComponent(
-                                ZoomOutButtonContent(
-                                    title: strings.Paint_ZoomOut,
-                                    image: state.image(.zoomOut)
-                                )
-                            ),
-                            action: {
-                                dismissEyedropper.invoke(Void())
-                                performAction.invoke(.zoomOut)
-                            }
-                        ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(zoomOutButtonTag),
-                        availableSize: CGSize(width: 120.0, height: 33.0),
-                        transition: .immediate
-                    )
-                    context.add(zoomOutButton
-                        .position(CGPoint(x: context.availableSize.width / 2.0, y: environment.safeInsets.top + 32.0 - UIScreenPixel))
-                        .appear(.default(scale: true, alpha: true))
-                        .disappear(.default(scale: true, alpha: true))
-                    )
+                if state.drawingViewState.canZoomOut && !hasTopButtons && controlsAreVisible {
+                    centerItems.append(GlassControlGroupComponent.Item(
+                        id: AnyHashable("zoomOut"),
+                        content: .customIcon(id: AnyHashable("zoomOut"), component: AnyComponent(
+                            HStack([
+                                AnyComponentWithIdentity(id: "icon", component: AnyComponent(
+                                    Image(image: state.image(.zoomOut), size: CGSize(width: 24.0, height: 24.0))
+                                )),
+                                AnyComponentWithIdentity(id: "label", component: AnyComponent(
+                                    Text(text: environment.strings.Paint_ZoomOut, font: Font.regular(17.0), color: .white)
+                                )),
+                            ], spacing: 2.0)
+                        ), insets: UIEdgeInsets(top: 0.0, left: 10.0, bottom: 0.0, right: 12.0)),
+                        action: {
+                            dismissEyedropper.invoke(Void())
+                            performAction.invoke(.zoomOut)
+                        }
+                    ))
                 }
             }
             if let sizeValue {
@@ -1785,111 +1964,179 @@ private final class DrawingScreenComponent: CombinedComponent {
                 .position(CGPoint(x: textSize.size.width / 2.0, y: topInset + (context.availableSize.height - topInset - bottomInset) / 2.0))
                 .opacity(sizeSliderVisible && controlsAreVisible ? 1.0 : 0.0)
             )
-            
-            let undoButton = undoButton.update(
-                component: Button(
-                    content: AnyComponent(
-                        Image(image: state.image(.undo))
-                    ),
-                    isEnabled: state.drawingViewState.canUndo,
-                    action: {
+
+            if component.externalControls {
+                component.externalStateUpdated(state.currentMode, drawingScreenExternalControlsAreVisible(isDrawing: state.drawingViewState.isDrawing, isInteractingWithEntities: component.isInteractingWithEntities, isEditingText: isEditingText))
+            }
+
+            var leftItems: [GlassControlGroupComponent.Item] = []
+            var rightItems: [GlassControlGroupComponent.Item] = []
+
+            if !isEditingText && controlsAreVisible {
+                leftItems.append(GlassControlGroupComponent.Item(
+                    id: "undo",
+                    content: .customIcon(id: "undo", component: AnyComponent(Image(image: state.image(.undo), tintColor: state.drawingViewState.canUndo ? .white : .white.withAlphaComponent(0.4), size: CGSize(width: 30.0, height: 30.0))), insets: .zero),
+                    action: state.drawingViewState.canUndo ? {
                         dismissEyedropper.invoke(Void())
                         performAction.invoke(.undo)
-                    }
-                ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(undoButtonTag),
-                availableSize: CGSize(width: 24.0, height: 24.0),
+                    } : nil
+                ))
+
+                if state.drawingViewState.canRedo {
+                    leftItems.append(GlassControlGroupComponent.Item(
+                        id: "redo",
+                        content: .customIcon(id: "redo", component: AnyComponent(Image(image: state.image(.undo), tintColor: state.drawingViewState.canRedo ? .white : .white.withAlphaComponent(0.4), size: CGSize(width: 30.0, height: 30.0), flipHorizontally: true)), insets: .zero),
+                        action: state.drawingViewState.canRedo ? {
+                            dismissEyedropper.invoke(Void())
+                            performAction.invoke(.redo)
+                        } : nil
+                    ))
+                }
+            }
+
+            let undoButton = undoButton.update(
+                component: GlassBarButtonComponent(
+                    size: CGSize(width: 44.0, height: 44.0),
+                    backgroundColor: nil,
+                    isDark: true,
+                    state: .glass,
+                    component: AnyComponentWithIdentity(
+                        id: "icon",
+                        component: AnyComponent(Image(image: state.image(.undo)))
+                    ),
+                    action: { _ in
+                        dismissEyedropper.invoke(Void())
+                        performAction.invoke(.undo)
+                    },
+                    tag: undoButtonTag
+                ),
+                availableSize: CGSize(width: 44.0, height: 44.0),
                 transition: context.transition
             )
             context.add(undoButton
-                .position(CGPoint(x: environment.safeInsets.left + undoButton.size.width / 2.0 + 2.0, y: topInset))
+                .position(CGPoint(x: environment.safeInsets.left + undoButton.size.width / 2.0 + 16.0, y: topInset))
                 .scale(isEditingText ? 0.01 : 1.0)
-                .opacity(isEditingText || !controlsAreVisible ? 0.0 : 1.0)
-                .shadow(component.sourceHint == .storyEditor ? Shadow(color: UIColor(rgb: 0x000000, alpha: 0.35), radius: 2.0, offset: .zero) : nil)
+                .opacity(0.0)
+                //.opacity(isEditingText || !controlsAreVisible ? 0.0 : 1.0)
             )
             
-            
             let redoButton = redoButton.update(
-                component: Button(
-                    content: AnyComponent(
-                        Image(image: state.image(.redo))
+                component: GlassBarButtonComponent(
+                    size: CGSize(width: 44.0, height: 44.0),
+                    backgroundColor: nil,
+                    isDark: true,
+                    state: .glass,
+                    component: AnyComponentWithIdentity(
+                        id: "icon",
+                        component: AnyComponent(Image(image: state.image(.undo), flipHorizontally: true))
                     ),
-                    action: {
+                    action: { _ in
                         dismissEyedropper.invoke(Void())
                         performAction.invoke(.redo)
-                    }
-                ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(redoButtonTag),
-                availableSize: CGSize(width: 24.0, height: 24.0),
+                    },
+                    tag: redoButtonTag
+                ),
+                availableSize: CGSize(width: 44.0, height: 44.0),
                 transition: context.transition
             )
             context.add(redoButton
                 .position(CGPoint(x: environment.safeInsets.left + undoButton.size.width + 2.0 + redoButton.size.width / 2.0, y: topInset))
                 .scale(state.drawingViewState.canRedo && !isEditingText ? 1.0 : 0.01)
-                .opacity(state.drawingViewState.canRedo && !isEditingText && controlsAreVisible ? 1.0 : 0.0)
-                .shadow(component.sourceHint == .storyEditor ? Shadow(color: UIColor(rgb: 0x000000, alpha: 0.35), radius: 2.0, offset: .zero) : nil)
+                .opacity(0.0)
+                //.opacity(state.drawingViewState.canRedo && !isEditingText && controlsAreVisible ? 1.0 : 0.0)
             )
             
             let clearAllButton = clearAllButton.update(
-                component: Button(
-                    content: AnyComponent(
-                        MultilineTextComponent(
-                            text: .plain(NSAttributedString(string: strings.Paint_Clear, font: Font.regular(17.0), textColor: .white)),
-                            textShadowColor: component.sourceHint == .storyEditor ? UIColor(rgb: 0x000000, alpha: 0.35) : nil,
-                            textShadowBlur: 2.0
-                        )
+                component: GlassBarButtonComponent(
+                    size: nil,
+                    backgroundColor: nil,
+                    isDark: true,
+                    state: .glass,
+                    component: AnyComponentWithIdentity(
+                        id: "label",
+                        component: AnyComponent(MultilineTextComponent(
+                            text: .plain(NSAttributedString(string: strings.Paint_Clear, font: Font.regular(17.0), textColor: .white))
+                        ))
                     ),
-                    isEnabled: state.drawingViewState.canClear,
-                    action: {
+                    action: { _ in
                         dismissEyedropper.invoke(Void())
                         performAction.invoke(.clear)
-                    }
-                ).tagged(clearAllButtonTag),
+                    },
+                    tag: clearAllButtonTag
+                ),
                 availableSize: CGSize(width: 180.0, height: 30.0),
                 transition: context.transition
             )
             context.add(clearAllButton
                 .position(CGPoint(x: context.availableSize.width - environment.safeInsets.right - clearAllButton.size.width / 2.0 - 13.0, y: topInset))
                 .scale(isEditingText ? 0.01 : 1.0)
-                .opacity(isEditingText || !controlsAreVisible ? 0.0 : 1.0)
+                .opacity(0.0)
+                //.opacity(isEditingText || !controlsAreVisible ? 0.0 : 1.0)
             )
             
-            let textCancelButton = textCancelButton.update(
-                component: Button(
-                    content: AnyComponent(
-                        Text(text: environment.strings.Common_Cancel, font: Font.regular(17.0), color: .white)
-                    ),
+            if !isEditingText && controlsAreVisible {
+                rightItems.append(GlassControlGroupComponent.Item(
+                    id: "clearAll",
+                    content: .text(strings.Paint_Clear),
+                    action: state.drawingViewState.canClear ? {
+                        dismissEyedropper.invoke(Void())
+                        performAction.invoke(.clear)
+                    } : nil
+                ))
+            }
+
+            let usesIconTextEditingButtons = drawingScreenUsesIconTextEditingButtons(sourceHint: component.sourceHint)
+            if isEditingText {
+                leftItems.append(GlassControlGroupComponent.Item(
+                    id: "cancel",
+                    content: usesIconTextEditingButtons ? .icon("Navigation/Close") : .text(strings.Common_Cancel),
                     action: { [weak state] in
                         if let entity = state?.selectedEntity as? DrawingTextEntity {
                             endEditingTextEntityView.invoke((entity.uuid, true))
                         }
                     }
-                ),
-                availableSize: CGSize(width: 100.0, height: 30.0),
-                transition: context.transition
-            )
-            context.add(textCancelButton
-                .position(CGPoint(x: environment.safeInsets.left + textCancelButton.size.width / 2.0 + 13.0, y: topInset))
-                .scale(isEditingText ? 1.0 : 0.01)
-                .opacity(isEditingText ? 1.0 : 0.0)
-            )
-            
-            let textDoneButton = textDoneButton.update(
-                component: Button(
-                    content: AnyComponent(
-                        Text(text: environment.strings.Common_Done, font: Font.semibold(17.0), color: .white)
-                    ),
+                ))
+
+                rightItems.append(GlassControlGroupComponent.Item(
+                    id: "done",
+                    content: usesIconTextEditingButtons ? .icon("Navigation/Done") : .text(strings.Common_Done),
                     action: { [weak state] in
                         if let entity = state?.selectedEntity as? DrawingTextEntity {
                             endEditingTextEntityView.invoke((entity.uuid, false))
                         }
                     }
+                ))
+            }
+
+            let topButtons = topButtons.update(
+                component: GlassControlPanelComponent(
+                    theme: defaultDarkPresentationTheme,
+                    leftItem: leftItems.isEmpty ? nil : GlassControlPanelComponent.Item(
+                        items: leftItems,
+                        background: .panel
+                    ),
+                    centralItem: centerItems.isEmpty ? nil : GlassControlPanelComponent.Item(
+                        items: centerItems,
+                        background: .panel
+                    ),
+                    rightItem: rightItems.isEmpty ? nil : GlassControlPanelComponent.Item(
+                        items: rightItems,
+                        background: usesIconTextEditingButtons && isEditingText ? .color(UIColor(rgb: 0x0088ff)) : .panel
+                    ),
+                    centerAlignmentIfPossible: true,
+                    isDark: true,
+                    tag: topButtonsTag
                 ),
-                availableSize: CGSize(width: 100.0, height: 30.0),
+                availableSize: CGSize(width: context.availableSize.width - 32.0 - controlsStripInset - topTrailingInset, height: 44.0),
                 transition: context.transition
             )
-            context.add(textDoneButton
-                .position(CGPoint(x: context.availableSize.width - environment.safeInsets.right - textDoneButton.size.width / 2.0 - 13.0, y: topInset))
-                .scale(isEditingText ? 1.0 : 0.01)
-                .opacity(isEditingText ? 1.0 : 0.0)
+            // The panel spans the band beside the strip, so it centres on the band: in a regular-width layout
+            // (iPhone Duo's unfolded screen in landscape) `controlsCenterX` is the 430pt column's centre, which put the
+            // panel's right end under the strip. Without a strip it stays `controlsCenterX`.
+            let topButtonsCenterX: CGFloat = controlsStripInset > 0.0 ? (environment.safeInsets.left + context.availableSize.width - environment.safeInsets.right) / 2.0 : controlsCenterX
+            context.add(topButtons
+                .position(CGPoint(x: topButtonsCenterX - topTrailingInset * 0.5, y: topInset))
+                //.opacity(isEditingText ? 1.0 : 0.0)
             )
                                     
             var color: DrawingColor?
@@ -1931,10 +2178,10 @@ private final class DrawingScreenComponent: CombinedComponent {
                 transition: context.transition
             )
             context.add(colorButton
-                .position(CGPoint(x: leftEdge + colorButton.size.width / 2.0 + 2.0, y: context.availableSize.height - environment.safeInsets.bottom - colorButton.size.height / 2.0 - 89.0 - additionalBottomInset))
+                .position(CGPoint(x: leftEdge + colorButton.size.width / 2.0 + 6.0, y: context.availableSize.height - environment.safeInsets.bottom - colorButton.size.height / 2.0 - 89.0 - additionalBottomInset))
                 .appear(.default(scale: true))
                 .disappear(.default(scale: true))
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
+                .opacity(colorControlsAreVisible ? 1.0 : 0.0)
             )
       
             let modeRightInset: CGFloat = 57.0
@@ -1980,165 +2227,155 @@ private final class DrawingScreenComponent: CombinedComponent {
                 transition: .immediate
             )
             context.add(addButton
-                .position(CGPoint(x: rightEdge - addButton.size.width / 2.0 - 2.0, y: context.availableSize.height - environment.safeInsets.bottom - addButton.size.height / 2.0 - 89.0 - additionalBottomInset))
+                .position(CGPoint(x: rightEdge - addButton.size.width / 2.0 - 6.0, y: context.availableSize.height - environment.safeInsets.bottom - addButton.size.height / 2.0 - 89.0 - additionalBottomInset))
                 .appear(.default(scale: true))
                 .disappear(.default(scale: true))
                 .cornerRadius(12.0)
                 .opacity(controlsAreVisible ? 1.0 : 0.0)
             )
             
-            let doneButton = doneButton.update(
-                component: Button(
-                    content: AnyComponent(
-                        Image(image: state.image(.done))
-                    ),
-                    action: { [weak state] in
-                        dismissEyedropper.invoke(Void())
-                        state?.saveToolState()
-                        apply.invoke(Void())
-                    }
-                ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(doneButtonTag),
-                availableSize: CGSize(width: 33.0, height: 33.0),
-                transition: .immediate
-            )
-            
-            var doneButtonPosition = CGPoint(x: context.availableSize.width - environment.safeInsets.right - doneButton.size.width / 2.0 - 3.0, y: context.availableSize.height - environment.safeInsets.bottom - doneButton.size.height / 2.0 - 2.0 - UIScreenPixel)
-            if component.sourceHint == .storyEditor {
-                doneButtonPosition.x = doneButtonPosition.x - 2.0
-                if case .regular = environment.metrics.widthClass {
-                    doneButtonPosition.x -= 20.0
-                }
-                doneButtonPosition.y = floorToScreenPixels(context.availableSize.height - previewBottomInset + 3.0 + doneButton.size.height / 2.0) + controlsBottomInset
-            }
-            context.add(doneButton
-                .position(doneButtonPosition)
-                .appear(ComponentTransition.Appear { _, view, transition in
-                    transition.animateScale(view: view, from: 0.1, to: 1.0)
-                    transition.animateAlpha(view: view, from: 0.0, to: 1.0)
-                    
-                    transition.animatePosition(view: view, from: CGPoint(x: 12.0, y: 0.0), to: CGPoint(), additive: true)
-                })
-                .disappear(ComponentTransition.Disappear { view, transition, completion in
-                    transition.setScale(view: view, scale: 0.1)
-                    transition.setAlpha(view: view, alpha: 0.0, completion: { _ in
-                        completion()
-                    })
-                    transition.animatePosition(view: view, from: CGPoint(), to: CGPoint(x: 12.0, y: 0.0), additive: true)
-                })
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
-            )
-            
-            let selectedIndex: Int
-            switch state.currentMode {
-            case .drawing:
-                selectedIndex = 0
-            case .sticker:
-                selectedIndex = 1
-            case .text:
-                selectedIndex = 2
-            }
-                        
-            var selectedSize: CGFloat = 0.0
-            if let entity = state.selectedEntity {
-                selectedSize = entity.lineWidth
-            } else {
-                selectedSize = state.drawingState.toolState(for: state.drawingState.selectedTool).size ?? 0.0
-            }
-                  
-            let modeAndSize = modeAndSize.update(
-                component: ModeAndSizeComponent(
-                    values: [ strings.Paint_Draw, strings.Paint_Sticker, strings.Paint_Text],
-                    sizeValue: selectedSize,
-                    isEditing: false,
-                    isEnabled: true,
-                    rightInset: modeRightInset - 57.0,
-                    tag: modeTag,
-                    selectedIndex: selectedIndex,
-                    selectionChanged: { [weak state] index in
-                        dismissEyedropper.invoke(Void())
-                        guard let state = state else {
-                            return
-                        }
-                        switch index {
-                        case 1:
-                            state.presentStickerPicker()
-                        case 2:
-                            state.addTextEntity()
-                        default:
-                            state.updateCurrentMode(.drawing)
-                        }
-                    },
-                    sizeUpdated: { [weak state] size in
-                        if let state = state {
-                            dismissEyedropper.invoke(Void())
-                            state.updateBrushSize(size)
-                            if state.selectedEntity == nil {
-                                previewBrushSize.invoke(size)
-                            }
-                        }
-                    },
-                    sizeReleased: {
-                        previewBrushSize.invoke(nil)
-                    }
-                ),
-                availableSize: CGSize(width: availableWidth - 57.0 - modeRightInset, height: context.availableSize.height),
-                transition: context.transition
-            )
-            var modeAndSizePosition = CGPoint(x: context.availableSize.width / 2.0 - (modeRightInset - 57.0) / 2.0, y: context.availableSize.height - environment.safeInsets.bottom - modeAndSize.size.height / 2.0 - 9.0)
-            if component.sourceHint == .storyEditor {
-                modeAndSizePosition.y = floorToScreenPixels(context.availableSize.height - previewBottomInset + 8.0 + modeAndSize.size.height / 2.0) + controlsBottomInset
-            }
-            context.add(modeAndSize
-                .position(modeAndSizePosition)
-                .opacity(controlsAreVisible ? 1.0 : 0.0)
-            )
-            
-            var animatingOut = false
-            if let appearanceTransition = context.transition.userData(DrawingScreenTransition.self), case .animateOut = appearanceTransition {
-                animatingOut = true
-            }
-            
-            if animatingOut && component.sourceHint == .storyEditor {
-                
-            } else {
-                let backButton = backButton.update(
-                    component: Button(
-                        content: AnyComponent(
-                            LottieAnimationComponent(
-                                animation: LottieAnimationComponent.AnimationItem(
-                                    name: "media_backToCancel",
-                                    mode: .animating(loop: false),
-                                    range: animatingOut || component.isAvatar ? (0.5, 1.0) : (0.0, 0.5)
-                                ),
-                                colors: ["__allcolors__": .white],
-                                size: CGSize(width: 33.0, height: 33.0)
+            if !drawingScreenSkipsBottomControls(sourceHint: component.sourceHint, externalControls: component.externalControls) {
+                let doneButton = doneButton.update(
+                    component: GlassBarButtonComponent(
+                        size: CGSize(width: 44.0, height: 44.0),
+                        backgroundColor: UIColor(rgb: 0x0088ff),
+                        isDark: true,
+                        state: .tintedGlass,
+                        component: AnyComponentWithIdentity(
+                            id: "icon",
+                            component: AnyComponent(
+                                BundleIconComponent(name: "Navigation/Done", tintColor: .white)
                             )
                         ),
-                        action: { [weak state] in
-                            if let state = state {
+                        action: { [weak state] _ in
+                            dismissEyedropper.invoke(Void())
+                            state?.saveToolState()
+                            apply.invoke(Void())
+                        },
+                        tag: doneButtonTag
+                    ),
+                    availableSize: CGSize(width: 44.0, height: 44.0),
+                    transition: .immediate
+                )
+            
+                var doneButtonPosition = CGPoint(x: context.availableSize.width - bottomEdgeInsets.right - doneButton.size.width / 2.0 - 14.0, y: context.availableSize.height - environment.safeInsets.bottom - doneButton.size.height / 2.0 - 2.0 - UIScreenPixel)
+                if component.sourceHint == .storyEditor {
+                    doneButtonPosition.x = doneButtonPosition.x - 2.0
+                    if case .regular = environment.metrics.widthClass {
+                        doneButtonPosition.x -= 20.0
+                    }
+                    doneButtonPosition.y = floorToScreenPixels(context.availableSize.height - previewBottomInset + 3.0 + doneButton.size.height / 2.0) + controlsBottomInset + 5.0
+                } else {
+                    doneButtonPosition.x = doneButtonPosition.x - 12.0
+                    doneButtonPosition.y -= 3.0 - UIScreenPixel
+                }
+                context.add(doneButton
+                    .position(doneButtonPosition)
+                    .appear(ComponentTransition.Appear { _, view, transition in
+                        transition.animateScale(view: view, from: 0.1, to: 1.0)
+                        transition.animateAlpha(view: view, from: 0.0, to: 1.0)
+                    
+                        transition.animatePosition(view: view, from: CGPoint(x: 12.0, y: 0.0), to: CGPoint(), additive: true)
+                    })
+                    .disappear(ComponentTransition.Disappear { view, transition, completion in
+                        transition.setScale(view: view, scale: 0.1)
+                        transition.setAlpha(view: view, alpha: 0.0, completion: { _ in
+                            completion()
+                        })
+                        transition.animatePosition(view: view, from: CGPoint(), to: CGPoint(x: 12.0, y: 0.0), additive: true)
+                    })
+                    .opacity(controlsAreVisible ? 1.0 : 0.0)
+                )
+            
+                // Between the back and Done buttons, which span iPhone Duo's side strip unless its corner block is at the
+                // bottom: then the strip's width comes off too (`bottomControlsStripInset` is 0 otherwise).
+                let modeConstrainedWidth: CGFloat
+                if component.sourceHint == .storyEditor {
+                    modeConstrainedWidth = context.availableSize.width - 66.0 * 2.0 - bottomControlsStripInset
+                } else {
+                    modeConstrainedWidth = context.availableSize.width - 76.0 * 2.0 - bottomControlsStripInset
+                }
+                let mode = mode.update(
+                    component: ModeComponent(
+                        isTablet: false,
+                        strings: environment.strings,
+                        tintColor: .white,
+                        availableModes: [.drawing, .sticker, .text],
+                        currentMode: state.currentMode,
+                        updatedMode: { [weak state] mode in
+                            if let state {
+                                dismissEyedropper.invoke(Void())
+                                switch mode {
+                                case .drawing:
+                                    state.updateCurrentMode(.drawing)
+                                case .sticker:
+                                    state.presentStickerPicker()
+                                case .text:
+                                    state.addTextEntity()
+                                }
+                            }
+                        },
+                        tag: modeTag
+                    ),
+                    availableSize: CGSize(width: modeConstrainedWidth, height: 44.0),
+                    transition: context.transition
+                )
+                // Centred between the back and Done buttons: on the band beside iPhone Duo's strip where its corner block
+                // reaches the bottom (folded landscape-left; on the screen's centre the pill would run under Done, which
+                // keeps clear of the block); on the tools column in a regular-width layout. Otherwise the screen's centre.
+                let modeCenterX: CGFloat = controlsCenterX
+                var modePosition = CGPoint(x: modeCenterX - (modeRightInset - 57.0) / 2.0, y: context.availableSize.height - environment.safeInsets.bottom - mode.size.height / 2.0 - 9.0)
+                if component.sourceHint == .storyEditor {
+                    modePosition.y = floorToScreenPixels(context.availableSize.height - previewBottomInset + 8.0 + mode.size.height / 2.0) + controlsBottomInset
+                } else {
+                    modePosition.y += 4.0
+                }
+                context.add(mode
+                    .position(modePosition)
+                    .opacity(controlsAreVisible ? 1.0 : 0.0)
+                )
+            
+                let backButton = backButton.update(
+                    component: GlassBarButtonComponent(
+                        size: CGSize(width: 44.0, height: 44.0),
+                        backgroundColor: nil,
+                        isDark: true,
+                        state: .glass,
+                        component: AnyComponentWithIdentity(
+                            id: "icon",
+                            component: AnyComponent(
+                                BundleIconComponent(name: "Navigation/Close", tintColor: .white)
+                            )
+                        ),
+                        action: { [weak state] _ in
+                            if let state {
                                 dismissEyedropper.invoke(Void())
                                 state.saveToolState()
                                 dismiss.invoke(Void())
                             }
-                        }
-                    ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(cancelButtonTag),
-                    availableSize: CGSize(width: 33.0, height: 33.0),
+                        },
+                        tag: cancelButtonTag
+                    ),
+                    availableSize: CGSize(width: 44.0, height: 44.0),
                     transition: .immediate
                 )
-                var backButtonPosition = CGPoint(x: environment.safeInsets.left + backButton.size.width / 2.0 + 3.0, y: context.availableSize.height - environment.safeInsets.bottom - backButton.size.height / 2.0 - 2.0 - UIScreenPixel)
+                var backButtonPosition = CGPoint(x: bottomEdgeInsets.left + backButton.size.width / 2.0 + 14.0, y: context.availableSize.height - environment.safeInsets.bottom - backButton.size.height / 2.0 - 2.0 - UIScreenPixel)
                 if component.sourceHint == .storyEditor {
                     backButtonPosition.x = backButtonPosition.x + 2.0
                     if case .regular = environment.metrics.widthClass {
                         backButtonPosition.x += 20.0
                     }
-                    backButtonPosition.y = floorToScreenPixels(context.availableSize.height - previewBottomInset + 3.0 + backButton.size.height / 2.0) + controlsBottomInset
+                    backButtonPosition.y = floorToScreenPixels(context.availableSize.height - previewBottomInset + 3.0 + backButton.size.height / 2.0) + controlsBottomInset + 5.0
+                } else {
+                    backButtonPosition.x = backButtonPosition.x + 12.0
+                    backButtonPosition.y -= 3.0 - UIScreenPixel
                 }
                 context.add(backButton
                     .position(backButtonPosition)
                     .opacity(controlsAreVisible ? 1.0 : 0.0)
                 )
             }
-            
+
             return context.availableSize
         }
     }
@@ -2148,7 +2385,7 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
     fileprivate final class Node: ViewControllerTracingNode {
         private weak var controller: DrawingScreen?
         private let context: AccountContext
-        private var interaction: DrawingToolsInteraction?
+        fileprivate var interaction: DrawingToolsInteraction?
         private let updateState: ActionSlot<DrawingView.NavigationState>
         private let updateColor: ActionSlot<DrawingColor>
         private let performAction: ActionSlot<DrawingView.Action>
@@ -2169,8 +2406,27 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
         private let endEditingTextEntityView: ActionSlot<(UUID, Bool)>
         private var isInteractingWithEntities = false
         
+        /// Holds the captions' style panel (laid out by the drawing tools interaction) while captions are selected,
+        /// on the colour row.
+        private let captionsSettingsContainer: UIView = {
+            // Transparent contents: a layer that renders nothing gets no real touches (root CLAUDE.md, "iOS 26/27
+            // windows and touch delivery"), so a tap between or beside the panel's glyphs would fall through to the
+            // canvas and deselect the captions.
+            let view = UIView()
+            view.layer.contents = generateImage(CGSize(width: 1.0, height: 1.0), opaque: false, rotatedContext: { size, context in
+                context.clear(CGRect(origin: .zero, size: size))
+            })?.cgImage
+            view.isUserInteractionEnabled = false
+            view.alpha = 0.0
+            return view
+        }()
+        private var isCaptionsSelected = false
+        
         private let apply: ActionSlot<Void>
         private let dismiss: ActionSlot<Void>
+        fileprivate let externalAction: ActionSlot<DrawingScreenExternalAction>
+        fileprivate weak var externalCancelSourceView: UIView?
+        private var lastExternalState: DrawingScreen.ExternalControlsState?
         
         fileprivate let componentHost: ComponentView<ViewControllerComponentContainer.Environment>
                 
@@ -2203,6 +2459,24 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                         strongSelf.updateState.invoke(state)
                     }
                 }
+                self._drawingView?.cleanupEnabled = !controller.isVideo
+                self._drawingView?.getCleanupSourceImage = { [weak self] in
+                    guard let self, let controller = self.controller, let currentImage = controller.getCurrentImage()?.cgImage, let drawingView = self._drawingView else {
+                        return nil
+                    }
+                    let size = drawingView.imageSize
+                    guard let imageContext = DrawingContext(size: size, scale: 1.0, opaque: true, clear: false) else {
+                        return nil
+                    }
+                    imageContext.withFlippedContext { c in
+                        let bounds = CGRect(origin: .zero, size: size)
+                        c.draw(currentImage, in: bounds)
+                        if let drawingImage = drawingView.drawingImage?.cgImage {
+                            c.draw(drawingImage, in: bounds)
+                        }
+                    }
+                    return imageContext.generateImage()
+                }
                 self._drawingView?.requestedColorPicker = { [weak self] in
                     if let self, let interaction = self.interaction {
                         if let _ = interaction.colorPickerScreen {
@@ -2225,22 +2499,24 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                 self.performAction.connect { [weak self] action in
                     if let self {
                         if case .clear = action {
-                            let actionSheet = ActionSheetController(presentationData: self.presentationData.withUpdated(theme: defaultDarkColorPresentationTheme))
-                            actionSheet.setItemGroups([
-                                ActionSheetItemGroup(items: [
-                                    ActionSheetButtonItem(title: self.presentationData.strings.Paint_ClearConfirm, color: .destructive, action: { [weak actionSheet, weak self] in
-                                        actionSheet?.dismissAnimated()
-                                        
-                                        self?._drawingView?.performAction(action)
-                                    })
-                                ]),
-                                ActionSheetItemGroup(items: [
-                                    ActionSheetButtonItem(title: self.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                        actionSheet?.dismissAnimated()
-                                    })
-                                ])
-                            ])
-                            self.controller?.present(actionSheet, in: .window(.root))
+                            let sourceView: UIView
+                            if let topButtonsView = self.componentHost.findTaggedView(tag: topButtonsTag) as? GlassControlPanelComponent.View, let rightItemView = topButtonsView.rightItemView, rightItemView.itemView(id: AnyHashable("clearAll")) != nil {
+                                sourceView = rightItemView.menuSourceView
+                            } else {
+                                sourceView = self.view
+                            }
+
+                            let items: [ContextMenuItem] = [
+                                .action(ContextMenuActionItem(text: self.presentationData.strings.Paint_ClearConfirm, textColor: .destructive, icon: { _ in
+                                    return nil
+                                }, action: { [weak self] f in
+                                    f.dismissWithResult(.default)
+                                    self?._drawingView?.performAction(.clear)
+                                }))
+                            ]
+                            let presentationData = self.presentationData.withUpdated(theme: defaultDarkPresentationTheme)
+                            let contextController = makeContextController(presentationData: presentationData, source: .reference(ReferenceContentSource(sourceView: sourceView, contentArea: mainWindowScreenBounds, customPosition: CGPoint(), actionsPosition: .bottom)), items: .single(ContextController.Items(content: .list(items))))
+                            self.controller?.present(contextController, in: .window(.root))
                         } else {
                             self._drawingView?.performAction(action)
                         }
@@ -2389,6 +2665,7 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             self.endEditingTextEntityView = ActionSlot<(UUID, Bool)>()
             self.apply = ActionSlot<Void>()
             self.dismiss = ActionSlot<Void>()
+            self.externalAction = ActionSlot<DrawingScreenExternalAction>()
             
             self.presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
             
@@ -2404,22 +2681,18 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             self.dismiss.connect { [weak self] _ in
                 if let strongSelf = self {
                     if strongSelf.drawingView.canUndo || strongSelf.entitiesView.hasChanges {
-                        let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData.withUpdated(theme: defaultDarkColorPresentationTheme))
-                        actionSheet.setItemGroups([
-                            ActionSheetItemGroup(items: [
-                                ActionSheetButtonItem(title: strongSelf.presentationData.strings.PhotoEditor_DiscardChanges, color: .accent, action: { [weak actionSheet, weak self] in
-                                    actionSheet?.dismissAnimated()
-                                    
-                                    self?.controller?.requestDismiss()
-                                })
-                            ]),
-                            ActionSheetItemGroup(items: [
-                                ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                    actionSheet?.dismissAnimated()
-                                })
-                            ])
-                        ])
-                        strongSelf.controller?.present(actionSheet, in: .window(.root))
+                        let sourceView = strongSelf.externalCancelSourceView ?? (strongSelf.componentHost.findTaggedView(tag: cancelButtonTag) as? GlassBarButtonComponent.View)?.menuSourceView ?? strongSelf.view
+                        let items: [ContextMenuItem] = [
+                            .action(ContextMenuActionItem(text: strongSelf.presentationData.strings.PhotoEditor_DiscardChanges, textColor: .destructive, icon: { _ in
+                                return nil
+                            }, action: { [weak self] f in
+                                f.dismissWithResult(.default)
+                                self?.controller?.requestDismiss()
+                            }))
+                        ]
+                        let presentationData = strongSelf.presentationData.withUpdated(theme: defaultDarkPresentationTheme)
+                        let contextController = makeContextController(presentationData: presentationData, source: .reference(ReferenceContentSource(sourceView: sourceView, contentArea: mainWindowScreenBounds, customPosition: CGPoint())), items: .single(ContextController.Items(content: .list(items))))
+                        strongSelf.controller?.present(contextController, in: .window(.root))
                     } else {
                         strongSelf.controller?.requestDismiss()
                     }
@@ -2432,6 +2705,13 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             
             self.view.disablesInteractiveKeyboardGestureRecognizer = true
             self.view.disablesInteractiveTransitionGestureRecognizer = true
+            defer {
+                if self.controller?.externalControls == true {
+                    self.interaction?.onTextEditingStarted = { [weak self] in
+                        self?.requestTextEditingUpdate()
+                    }
+                }
+            }
             
             guard let controller = self.controller else {
                 return
@@ -2447,6 +2727,11 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                 updateSelectedEntity: { [weak self] entity in
                     if let self {
                         self.updateSelectedEntity.invoke(entity)
+                        let isCaptionsSelected = entity is DrawingCaptionsEntity
+                        if self.isCaptionsSelected != isCaptionsSelected {
+                            self.isCaptionsSelected = isCaptionsSelected
+                            self.requestUpdate(transition: .easeInOut(duration: 0.2))
+                        }
                     }
                 },
                 updateVideoPlayback: { [weak controller] isPlaying in
@@ -2465,7 +2750,12 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                         self.requestUpdate(transition: .easeInOut(duration: 0.2))
                     }
                 },
-                onTextEditingEnded: { _ in },
+                onTextEditingEnded: { [weak self] _ in
+                    guard let self, self.controller?.externalControls == true else {
+                        return
+                    }
+                    self.requestTextEditingUpdate()
+                },
                 editEntity: { _ in },
                 shouldDeleteEntity: { _ in
                     return true
@@ -2487,8 +2777,29 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                     }
                 }
             )
+            if controller.sourceHint == .chatMediaEditor {
+                self.view.addSubview(self.captionsSettingsContainer)
+                self.interaction?.captionsSettingsContainer = self.captionsSettingsContainer
+                self.interaction?.editCaptions = { [weak controller] entity in
+                    controller?.editCaptions?(entity)
+                }
+            }
         }
         
+        func externalStateUpdated(mode: DrawingMode, controlsAreVisible: Bool) {
+            let externalState = DrawingScreen.ExternalControlsState(mode: DrawingScreen.Mode(mode), controlsAreVisible: controlsAreVisible)
+            if self.lastExternalState == externalState {
+                return
+            }
+            self.lastExternalState = externalState
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let controller = self.controller, self.lastExternalState == externalState else {
+                    return
+                }
+                controller.externalControlsStateUpdated?(externalState)
+            }
+        }
+
         func animateIn() {
             self.entitiesView.selectEntity(nil)
             
@@ -2498,17 +2809,27 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             if let view = self.componentHost.findTaggedView(tag: bottomGradientTag) {
                 view.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
             }
-            if let buttonView = self.componentHost.findTaggedView(tag: undoButtonTag) {
-                buttonView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
+            if self.controller?.externalControls == true, let topButtonsView = self.componentHost.findTaggedView(tag: topButtonsTag) as? GlassControlPanelComponent.View {
+                topButtonsView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                ComponentTransition.easeInOut(duration: 0.3).animateBlur(layer: topButtonsView.layer, fromRadius: drawingScreenTopButtonsBlurRadius, toRadius: 0.0)
+            } else if let topButtonsView = self.componentHost.findTaggedView(tag: topButtonsTag) as? GlassControlPanelComponent.View {
+                topButtonsView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                
+                if let leftItemView = topButtonsView.leftItemView {
+                    leftItemView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                    leftItemView.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
+                }
+                if let rightItemView = topButtonsView.rightItemView {
+                    rightItemView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                    rightItemView.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
+                }
             }
-            if let buttonView = self.componentHost.findTaggedView(tag: clearAllButtonTag) {
-                buttonView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
+            if let view = self.componentHost.findTaggedView(tag: modeTag) {
+                view.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
             }
-            if let buttonView = self.componentHost.findTaggedView(tag: addButtonTag) {
-                buttonView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
+            if let view = self.componentHost.findTaggedView(tag: addButtonTag) {
+                view.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                view.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
             }
             var delay: Double = 0.0
             for tag in colorTags {
@@ -2520,6 +2841,15 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             }
             if let view = self.componentHost.findTaggedView(tag: sizeSliderTag) {
                 view.layer.animatePosition(from: CGPoint(x: -33.0, y: 0.0), to: CGPoint(), duration: 0.3, additive: true)
+            }
+            
+            if let view = self.componentHost.findTaggedView(tag: cancelButtonTag) {
+                view.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                view.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
+            }
+            if let view = self.componentHost.findTaggedView(tag: doneButtonTag) {
+                view.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
+                view.layer.animateScale(from: 0.01, to: 1.0, duration: 0.3)
             }
         }
         
@@ -2537,53 +2867,38 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                 }
                 view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
             }
-            if let buttonView = self.componentHost.findTaggedView(tag: undoButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
-            }
-            if let buttonView = self.componentHost.findTaggedView(tag: redoButtonTag), buttonView.alpha > 0.0 {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
-            }
-            if let buttonView = self.componentHost.findTaggedView(tag: clearAllButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
+            if self.controller?.externalControls == true, let topButtonsView = self.componentHost.findTaggedView(tag: topButtonsTag) as? GlassControlPanelComponent.View {
+                topButtonsView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                ComponentTransition.easeInOut(duration: 0.3).animateBlur(layer: topButtonsView.layer, fromRadius: 0.0, toRadius: drawingScreenTopButtonsBlurRadius, removeOnCompletion: false)
+            } else if let topButtonsView = self.componentHost.findTaggedView(tag: topButtonsTag) as? GlassControlPanelComponent.View {
+                topButtonsView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                
+                if let view = topButtonsView.leftItemView {
+                    view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                    view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3, removeOnCompletion: false)
+                }
+                if let view = topButtonsView.rightItemView {
+                    view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                    view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3, removeOnCompletion: false)
+                }
             }
             if let view = self.componentHost.findTaggedView(tag: colorButtonTag) as? ColorSwatchComponent.View {
                 view.animateOut()
             }
-            if let buttonView = self.componentHost.findTaggedView(tag: addButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
-            }
-            if let buttonView = self.componentHost.findTaggedView(tag: flipButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
-            }
-            if let buttonView = self.componentHost.findTaggedView(tag: fillButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
-            }
-            if let buttonView = self.componentHost.findTaggedView(tag: zoomOutButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                buttonView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
+            if let view = self.componentHost.findTaggedView(tag: addButtonTag) {
+                view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3, removeOnCompletion: false)
             }
             if let view = self.componentHost.findTaggedView(tag: sizeSliderTag) {
                 view.layer.animatePosition(from: CGPoint(), to: CGPoint(x: -33.0, y: 0.0), duration: 0.3, removeOnCompletion: false, additive: true)
             }
             
+            let keepsColorsOut = self.controller?.externalControls == true
             for tag in colorTags {
                 if let view = self.componentHost.findTaggedView(tag: tag) {
                     view.alpha = 0.0
-                    view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
-                    view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
+                    view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: !keepsColorsOut)
+                    view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3, removeOnCompletion: !keepsColorsOut)
                 }
             }
             
@@ -2597,12 +2912,18 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                 })
             }
             
-            if let view = self.componentHost.findTaggedView(tag: modeTag) as? ModeAndSizeComponent.View {
-                view.animateOut()
+            if let view = self.componentHost.findTaggedView(tag: modeTag) {
+                view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
             }
-            if let buttonView = self.componentHost.findTaggedView(tag: doneButtonTag) {
-                buttonView.alpha = 0.0
-                buttonView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3)
+            
+            if let view = self.componentHost.findTaggedView(tag: cancelButtonTag) {
+                view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3, removeOnCompletion: false)
+            }
+            
+            if let view = self.componentHost.findTaggedView(tag: doneButtonTag) {
+                view.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.3, removeOnCompletion: false)
+                view.layer.animateScale(from: 1.0, to: 0.01, duration: 0.3)
             }
         }
         
@@ -2614,6 +2935,15 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             return result
         }
         
+        func requestTextEditingUpdate() {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let (layout, orientation) = self.validLayout else {
+                    return
+                }
+                self.containerLayoutUpdated(layout: layout, orientation: orientation, forceUpdate: true, transition: .easeInOut(duration: 0.2))
+            }
+        }
+
         func requestUpdate(transition: ComponentTransition = .immediate) {
             if let (layout, orientation) = self.validLayout {
                 self.containerLayoutUpdated(layout: layout, orientation: orientation, transition: transition)
@@ -2628,7 +2958,8 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             self.validLayout = (layout, orientation)
                         
             let environment = ViewControllerComponentContainer.Environment(
-                statusBarHeight: layout.statusBarHeight ?? 0.0,
+                statusBarHeight: layout.navigationBarStatusBarHeight ?? 0.0,
+                fullStatusBarHeight: layout.statusBarHeight ?? 0.0,
                 navigationHeight: 0.0,
                 safeInsets: UIEdgeInsets(
                     top: layout.intrinsicInsets.top + layout.safeInsets.top,
@@ -2636,6 +2967,8 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                     bottom: layout.intrinsicInsets.bottom + layout.safeInsets.bottom,
                     right: layout.safeInsets.right
                 ),
+                reservedCorners: layout.reservedCorners,
+                navigationBarTrailingButtonsInset: layout.navigationBarTrailingButtonsInset,
                 additionalInsets: layout.additionalInsets,
                 inputHeight: layout.inputHeight ?? 0.0,
                 metrics: layout.metrics,
@@ -2663,6 +2996,7 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                     DrawingScreenComponent(
                         context: self.context,
                         sourceHint: controller.sourceHint,
+                        externalControls: controller.externalControls,
                         existingStickerPickerInputData: controller.existingStickerPickerInputData,
                         isVideo: controller.isVideo,
                         isAvatar: controller.isAvatar,
@@ -2695,8 +3029,17 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                             }
                         },
                         presentGallery: self.controller?.presentGallery,
+                        captionsActions: controller.addCaptions.flatMap { addCaptions in
+                            return (canAdd: { [weak controller] in
+                                return controller?.canAddCaptions?() ?? false
+                            }, add: addCaptions)
+                        },
                         apply: self.apply,
                         dismiss: self.dismiss,
+                        externalAction: self.externalAction,
+                        externalStateUpdated: { [weak self] mode, controlsAreVisible in
+                            self?.externalStateUpdated(mode: mode, controlsAreVisible: controlsAreVisible)
+                        },
                         presentColorPicker: { [weak self] initialColor in
                             self?.interaction?.presentColorPicker(initialColor: initialColor)
                         },
@@ -2731,7 +3074,26 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
                 
                 if isFirstTime {
                     self.animateIn()
+                    self.updateState.invoke(self.drawingView.internalState)
                 }
+            }
+            
+            if self.captionsSettingsContainer.superview != nil {
+                // The text settings' row (see `textSettings` in the component): between the colour button's place
+                // and the add button.
+                let bottomEdgeInsets = environment.bottomEdgeSideInsets()
+                var leftEdge: CGFloat = bottomEdgeInsets.left
+                var rightEdge: CGFloat = layout.size.width - bottomEdgeInsets.right
+                if case .regular = layout.metrics.widthClass {
+                    let availableWidth: CGFloat = 430.0
+                    leftEdge = floorToScreenPixels((layout.size.width - availableWidth) / 2.0)
+                    rightEdge = leftEdge + availableWidth
+                }
+                let containerFrame = CGRect(x: leftEdge + 12.0, y: layout.size.height - environment.safeInsets.bottom - 44.0 - 89.0 - 8.0, width: max(1.0, rightEdge - 50.0 - leftEdge - 12.0), height: 44.0)
+                transition.setFrame(view: self.captionsSettingsContainer, frame: containerFrame)
+                let isVisible = self.isCaptionsSelected && !self.isInteractingWithEntities
+                self.captionsSettingsContainer.isUserInteractionEnabled = isVisible
+                transition.setAlpha(view: self.captionsSettingsContainer, alpha: isVisible ? 1.0 : 0.0)
             }
             
             self.interaction?.containerLayoutUpdated(layout: layout, transition: transition)
@@ -2744,10 +3106,60 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
     
     public enum SourceHint {
         case storyEditor
+        case chatMediaEditor
+    }
+
+    public enum Mode: Equatable {
+        case drawing
+        case sticker
+        case text
+
+        fileprivate init(_ mode: DrawingMode) {
+            switch mode {
+            case .drawing:
+                self = .drawing
+            case .sticker:
+                self = .sticker
+            case .text:
+                self = .text
+            }
+        }
+
+        fileprivate var drawingMode: DrawingMode {
+            switch self {
+            case .drawing:
+                return .drawing
+            case .sticker:
+                return .sticker
+            case .text:
+                return .text
+            }
+        }
+    }
+
+    public struct ExternalControlsState: Equatable {
+        public let mode: Mode
+        public let controlsAreVisible: Bool
+    }
+
+    public var externalControlsStateUpdated: ((ExternalControlsState) -> Void)?
+
+    public func setMode(_ mode: Mode) {
+        self.node.externalAction.invoke(.mode(mode.drawingMode))
+    }
+
+    public func requestExternalApply() {
+        self.node.externalAction.invoke(.apply)
+    }
+
+    public func requestExternalDismiss(sourceView: UIView?) {
+        self.node.externalCancelSourceView = sourceView
+        self.node.externalAction.invoke(.dismiss)
     }
     
     private let context: AccountContext
     private let sourceHint: SourceHint?
+    fileprivate let externalControls: Bool
     private let size: CGSize
     private let originalSize: CGSize
     private let isVideo: Bool
@@ -2764,9 +3176,25 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
     
     public var presentGallery: (() -> Void)?
     
-    public init(context: AccountContext, sourceHint: SourceHint? = nil, size: CGSize, originalSize: CGSize, isVideo: Bool, isAvatar: Bool, drawingView: DrawingView?, entitiesView: (UIView & TGPhotoDrawingEntitiesView)?, selectionContainerView: DrawingSelectionContainerView?, existingStickerPickerInputData: Promise<StickerPickerInput>? = nil) {
+    /// "Captions" in the sticker picker: offered when `addCaptions` is set and `canAddCaptions` says so. The editor
+    /// inserts the captions object itself (`insertEntity`).
+    public var canAddCaptions: (() -> Bool)?
+    public var addCaptions: (() -> Void)?
+    /// Opens the captions' phrase editor; a tap on selected captions calls it.
+    public var editCaptions: ((DrawingCaptionsEntity) -> Void)?
+    
+    public func insertEntity(_ entity: DrawingEntity, position: CGPoint?) {
+        self.node.interaction?.insertEntity(entity, scale: nil, position: position)
+    }
+    
+    public func removeEntityIfAllowed(_ entity: DrawingEntity) {
+        self.node.interaction?.removeEntityIfAllowed(entity)
+    }
+    
+    public init(context: AccountContext, sourceHint: SourceHint? = nil, externalControls: Bool = false, size: CGSize, originalSize: CGSize, isVideo: Bool, isAvatar: Bool, drawingView: DrawingView?, entitiesView: (UIView & TGPhotoDrawingEntitiesView)?, selectionContainerView: DrawingSelectionContainerView?, existingStickerPickerInputData: Promise<StickerPickerInput>? = nil) {
         self.context = context
         self.sourceHint = sourceHint
+        self.externalControls = externalControls
         self.size = size
         self.originalSize = originalSize
         self.isVideo = isVideo
@@ -2893,13 +3321,13 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
         var stickers: [Any] = []
         for entity in self.entitiesView.entities {
             if let sticker = entity as? DrawingStickerEntity, case let .file(file, _) = sticker.content {
-                let coder = PostboxEncoder()
+                let coder = EnginePostboxEncoder()
                 coder.encodeRootObject(file.media)
                 stickers.append(coder.makeData())
             } else if let text = entity as? DrawingTextEntity, let subEntities = text.renderSubEntities {
                 for sticker in subEntities {
                     if let sticker = sticker as? DrawingStickerEntity, case let .file(file, _) = sticker.content {
-                        let coder = PostboxEncoder()
+                        let coder = EnginePostboxEncoder()
                         coder.encodeRootObject(file.media)
                         stickers.append(coder.makeData())
                     }
@@ -2926,6 +3354,14 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
     }
     
     public func adapterContainerLayoutUpdatedSize(_ size: CGSize, intrinsicInsets: UIEdgeInsets, safeInsets: UIEdgeInsets, statusBarHeight: CGFloat, inputHeight: CGFloat, orientation: UIInterfaceOrientation, isRegular: Bool, animated: Bool) {
+        let reservedCorners = reservedCornersForHostedLayout(size: size, orientation: orientation)
+        var statusBarHeight = statusBarHeight
+        if let island = reservedCorners.topRight, safeInsets.left.isZero, safeInsets.right.isZero {
+            // iPhone Duo unfolded portrait: the host reports the system's 2pt status sliver beside the status island,
+            // while the window takes the island's height as the status height. Taking it here too puts the top row on
+            // the island's clock line, as when the screen is presented directly.
+            statusBarHeight = max(statusBarHeight, island.height)
+        }
         var intrinsicInsets = intrinsicInsets
         if intrinsicInsets.top.isZero {
             intrinsicInsets.top = statusBarHeight
@@ -2936,11 +3372,16 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             deviceMetrics: DeviceMetrics(screenSize: size, scale: UIScreen.main.scale, statusBarHeight: statusBarHeight, onScreenNavigationHeight: nil),
             intrinsicInsets: intrinsicInsets,
             safeInsets: safeInsets,
+            // The host's screen corners (iPhone Duo's status corner or island; `.none` elsewhere), so the screen keeps its
+            // top row beside the island as it does when presented directly.
+            reservedCorners: reservedCorners,
+            division: nil,
             additionalInsets: .zero,
             statusBarHeight: statusBarHeight,
             inputHeight: inputHeight,
             inputHeightIsInteractivellyChanging: false,
-            inVoiceOver: false
+            inVoiceOver: false,
+            presentedInFormSheet: false
         )
         self.orientation = orientation
         self.containerLayoutUpdated(layout, transition: animated ? .animated(duration: 0.3, curve: .easeInOut) : .immediate)
@@ -2948,7 +3389,7 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
     
     @available(iOSApplicationExtension 11.0, iOS 11.0, *)
     public func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-        return session.hasItemsConforming(toTypeIdentifiers: [kUTTypeImage as String])
+        return session.hasItemsConforming(toTypeIdentifiers: [UTType.image.identifier])
     }
     
     @available(iOSApplicationExtension 11.0, iOS 11.0, *)
@@ -2966,7 +3407,8 @@ public class DrawingScreen: ViewController, TGPhotoDrawingInterfaceController, U
             }
             let images = imageItems as! [UIImage]
             if images.count == 1, let image = images.first, max(image.size.width, image.size.height) > 1.0 {
-                let entity = DrawingStickerEntity(content: .image(image, .sticker))
+                // Upright pixels for the export, which reads `cgImage` (bugs.telegram.org c/67904).
+                let entity = DrawingStickerEntity(content: .image(image.fixedOrientation(), .sticker))
                 strongSelf.node.insertEntity.invoke(entity)
             }
         }
@@ -2995,6 +3437,7 @@ public final class DrawingToolsInteraction {
     
     private let onInteractionUpdated: (Bool) -> Void
     private let onTextEditingEnded: (Bool) -> Void
+    public var onTextEditingStarted: (() -> Void)?
     private let editEntity: (DrawingEntity) -> Void
     private let shouldDeleteEntity: (DrawingEntity) -> Bool
     
@@ -3005,6 +3448,12 @@ public final class DrawingToolsInteraction {
     
     private let textEditAccessoryView: UIInputView
     private let textEditAccessoryHost: ComponentView<Empty>
+    
+    /// Where the captions' style panel goes while a captions object is selected; supplied by the editor.
+    public var captionsSettingsContainer: UIView?
+    private let captionsSettingsHost = ComponentView<Empty>()
+    /// Opens the captions' word correction; a tap on selected captions calls it.
+    public var editCaptions: ((DrawingCaptionsEntity) -> Void)?
     
     private var currentEyedropperView: EyedropperView?
     private weak var currentMenuController: ContextMenuController?
@@ -3070,6 +3519,13 @@ public final class DrawingToolsInteraction {
         self.entitiesView.selectionContainerView = self.selectionContainerView
         self.entitiesView.selectionChanged = { [weak self] entity in
             if let self {
+                if let entity = entity as? DrawingCaptionsEntity, let captionsView = self.entitiesView.getView(for: entity.uuid) as? DrawingCaptionsEntityView {
+                    captionsView.requestEdit = { [weak self, weak entity] in
+                        if let self, let entity {
+                            self.editCaptions?(entity)
+                        }
+                    }
+                }
                 self.updateSelectedEntity(entity)
             }
         }
@@ -3090,6 +3546,7 @@ public final class DrawingToolsInteraction {
             if self.currentMenuController != nil {
                 if let entityView = entityView as? DrawingTextEntityView {
                     entityView.beginEditing(accessoryView: self.textEditAccessoryView)
+                    self.onTextEditingStarted?()
                 }
                 return
             }
@@ -3099,6 +3556,7 @@ public final class DrawingToolsInteraction {
             var isMessage = false
             var isLink = false
             var isWeather = false
+            let isCaptions = entityView.entity is DrawingCaptionsEntity
             if let entity = entityView.entity as? DrawingStickerEntity {
                 if case let .dualVideoReference(isAdditionalValue) = entity.content {
                     isVideo = true
@@ -3136,10 +3594,20 @@ public final class DrawingToolsInteraction {
                         self.entitiesView.selectEntity(entityView.entity)
                     }
                 }))
+            } else if let entityView = entityView as? DrawingCaptionsEntityView {
+                // No Edit while the transcription runs (`isPending`): there are no words to edit yet.
+                if !entityView.captionsEntity.isPending {
+                    actions.append(ContextMenuAction(content: .text(title: presentationData.strings.Paint_Edit, accessibilityLabel: presentationData.strings.Paint_Edit), action: { [weak self, weak entityView] in
+                        if let self, let entityView, let entity = entityView.entity as? DrawingCaptionsEntity {
+                            self.editCaptions?(entity)
+                        }
+                    }))
+                }
             } else if let entityView = entityView as? DrawingTextEntityView {
                 actions.append(ContextMenuAction(content: .text(title: presentationData.strings.Paint_Edit, accessibilityLabel: presentationData.strings.Paint_Edit), action: { [weak self, weak entityView] in
                     if let self, let entityView {
                         entityView.beginEditing(accessoryView: self.textEditAccessoryView)
+                        self.onTextEditingStarted?()
                         self.entitiesView.selectEntity(entityView.entity)
                     }
                 }))
@@ -3157,7 +3625,7 @@ public final class DrawingToolsInteraction {
                     }
                 }))
             }
-            if !isVideo && !isMessage && !isLink && !isWeather {
+            if !isVideo && !isMessage && !isLink && !isWeather && !isCaptions {
                 if let stickerEntity = entityView.entity as? DrawingStickerEntity, case let .file(_, type) = stickerEntity.content, case .reaction = type {
                     
                 } else {
@@ -3233,6 +3701,7 @@ public final class DrawingToolsInteraction {
         if let entityView = self.entitiesView.getView(for: entity.uuid) {
             if let textEntityView = entityView as? DrawingTextEntityView {
                 textEntityView.beginEditing(accessoryView: self.textEditAccessoryView)
+                self.onTextEditingStarted?()
                 
                 textEntityView.replaceWithImage = { [weak self] image, isSticker in
                     if let self {
@@ -3246,12 +3715,29 @@ public final class DrawingToolsInteraction {
                 }
             } else {
                 if self.isVideo {
-                    entityView.seek(to: 0.0)
+                    self.seekNewEntityView(entityView)
                     entityView.play()
                 }
                 
                 entityView.animateInsertion()
             }
+        }
+    }
+    
+    /// A new object starts at time 0, except captions: they show the phrase at the editor's playback time from the
+    /// first frame, not the phrase at 0 until the first tick.
+    private func seekNewEntityView(_ entityView: DrawingEntityView) {
+        if let captionsView = entityView as? DrawingCaptionsEntityView {
+            captionsView.seek(to: captionsView.currentPlaybackTime?() ?? 0.0)
+        } else {
+            entityView.seek(to: 0.0)
+        }
+    }
+    
+    /// Removes the entity through the same gate as the context menu's Delete.
+    public func removeEntityIfAllowed(_ entity: DrawingEntity, animated: Bool = true) {
+        if self.shouldDeleteEntity(entity) {
+            self.entitiesView.remove(uuid: entity.uuid, animated: animated)
         }
     }
     
@@ -3261,7 +3747,7 @@ public final class DrawingToolsInteraction {
         
         if let entityView = self.entitiesView.getView(for: newEntity.uuid) {
             if self.isVideo {
-                entityView.seek(to: 0.0)
+                self.seekNewEntityView(entityView)
                 entityView.play()
             }
             
@@ -3279,6 +3765,10 @@ public final class DrawingToolsInteraction {
         if let selectedEntityView = self.entitiesView.selectedEntityView {
             if let textEntity = selectedEntityView.entity as? DrawingTextEntity {
                 textEntity.fontSize = size
+            } else if let captionsEntity = selectedEntityView.entity as? DrawingCaptionsEntity, let captionsView = selectedEntityView as? DrawingCaptionsEntityView {
+                captionsEntity.payload.fontSize = size
+                captionsView.updateContent()
+                return
             } else {
                 selectedEntityView.entity.lineWidth = size
             }
@@ -3302,6 +3792,29 @@ public final class DrawingToolsInteraction {
     }
     
     func presentEyedropper(retryLaterForVideo: Bool = true, dismissed: @escaping () -> Void) {
+        guard var contentWrapperView = self.contentWrapperView, let controllerView = self.getControllerNode()?.view else {
+            return
+        }
+
+        if contentWrapperView.frame.width.isZero {
+            guard let fallbackContentWrapperView = self.entitiesView.superview else {
+                return
+            }
+            contentWrapperView = fallbackContentWrapperView
+        }
+
+        var visibleFrame = contentWrapperView.convert(contentWrapperView.bounds, to: controllerView).intersection(controllerView.bounds)
+        var ancestorView = contentWrapperView.superview
+        while let view = ancestorView {
+            if view.clipsToBounds {
+                visibleFrame = visibleFrame.intersection(view.convert(view.bounds, to: controllerView))
+            }
+            ancestorView = view.superview
+        }
+        guard !visibleFrame.isEmpty else {
+            return
+        }
+
         self.entitiesView.pause()
         
         if self.isVideo && retryLaterForVideo {
@@ -3330,15 +3843,11 @@ public final class DrawingToolsInteraction {
             self.entitiesView.layer.render(in: context)
         }, opaque: true, scale: 1.0)
         
-        guard let sourceImage, var contentWrapperView = self.contentWrapperView, let controllerView = self.getControllerNode()?.view else {
+        guard let sourceImage else {
             return
         }
         
-        if contentWrapperView.frame.width.isZero {
-            contentWrapperView = self.entitiesView.superview!
-        }
-        
-        let eyedropperView = EyedropperView(containerSize: contentWrapperView.frame.size, drawingView: self.drawingView, sourceImage: sourceImage)
+        let eyedropperView = EyedropperView(containerSize: visibleFrame.size, drawingView: self.drawingView, sourceImage: sourceImage)
         eyedropperView.completed = { [weak self] color in
             if let self {
                 self.updateColor(color)
@@ -3354,7 +3863,7 @@ public final class DrawingToolsInteraction {
                 self.updateVideoPlayback(true)
             }
         }
-        eyedropperView.frame = contentWrapperView.convert(contentWrapperView.bounds, to: controllerView)
+        eyedropperView.frame = visibleFrame
         self.addSubview(eyedropperView)
         self.currentEyedropperView = eyedropperView
     }
@@ -3442,6 +3951,17 @@ public final class DrawingToolsInteraction {
         })
     }
     
+    private static let pickerFonts: [DrawingTextFont] = [
+        .sanFrancisco,
+        .other("AmericanTypewriter", "Typewriter"),
+        .other("AvenirNext-DemiBoldItalic", "Avenir Next"),
+        .other("CourierNewPS-BoldMT", "Courier New"),
+        .other("Noteworthy-Bold", "Noteworthy"),
+        .other("Georgia-Bold", "Georgia"),
+        .other("Papyrus", "Papyrus"),
+        .other("SnellRoundhand-Bold", "Snell Roundhand")
+    ]
+    
     private weak var currentFontPicker: ContextController?
     func presentFontPicker(sourceView: UIView) {
         guard !self.dismissFontPicker(), let validLayout = self.validLayout else {
@@ -3454,21 +3974,22 @@ public final class DrawingToolsInteraction {
             }
         }
         
-        let fonts: [DrawingTextFont] = [
-            .sanFrancisco,
-            .other("AmericanTypewriter", "Typewriter"),
-            .other("AvenirNext-DemiBoldItalic", "Avenir Next"),
-            .other("CourierNewPS-BoldMT", "Courier New"),
-            .other("Noteworthy-Bold", "Noteworthy"),
-            .other("Georgia-Bold", "Georgia"),
-            .other("Papyrus", "Papyrus"),
-            .other("SnellRoundhand-Bold", "Snell Roundhand")
-        ]
+        let fonts = DrawingToolsInteraction.pickerFonts
         
         var items: [ContextMenuItem] = []
         for font in fonts {
             items.append(.action(ContextMenuActionItem(text: font.title, textFont: .custom(font: font.uiFont(size: 17.0), height: 42.0, verticalOffset: font.title == "Noteworthy" ? -6.0 : nil), icon: { _ in return nil }, animationName: nil, action: { [weak self] f in
                 f.dismissWithResult(.default)
+                if let strongSelf = self, let captionsView = strongSelf.entitiesView.selectedEntityView as? DrawingCaptionsEntityView, let captionsEntity = captionsView.entity as? DrawingCaptionsEntity {
+                    switch font {
+                    case .sanFrancisco:
+                        captionsEntity.payload.fontName = nil
+                    case let .other(fontName, _):
+                        captionsEntity.payload.fontName = fontName
+                    }
+                    strongSelf.captionsSettingsChanged(captionsView)
+                    return
+                }
                 guard let strongSelf = self, let entityView = strongSelf.entitiesView.selectedEntityView as? DrawingTextEntityView, let textEntity = entityView.entity as? DrawingTextEntity else {
                     return
                 }
@@ -3482,7 +4003,7 @@ public final class DrawingToolsInteraction {
         }
         
         let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }.withUpdated(theme: defaultDarkPresentationTheme)
-        let contextController = ContextController(presentationData: presentationData, source: .reference(ReferenceContentSource(sourceView: sourceView, contentArea: CGRect(origin: .zero, size: CGSize(width: validLayout.size.width, height: validLayout.size.height - (validLayout.inputHeight ?? 0.0))), customPosition: CGPoint(x: 0.0, y: 1.0))), items: .single(ContextController.Items(content: .list(items))))
+        let contextController = makeContextController(presentationData: presentationData, source: .reference(ReferenceContentSource(sourceView: sourceView, contentArea: CGRect(origin: .zero, size: CGSize(width: validLayout.size.width, height: validLayout.size.height - (validLayout.inputHeight ?? 0.0))), customPosition: CGPoint(x: 0.0, y: 1.0))), items: .single(ContextController.Items(content: .list(items))))
         self.present(contextController, .window(.root), nil)
         self.currentFontPicker = contextController
         contextController.view.disablesInteractiveKeyboardGestureRecognizer = true
@@ -3560,6 +4081,17 @@ public final class DrawingToolsInteraction {
             var isFirstTime = true
             if let componentView = self.textEditAccessoryHost.view, componentView.superview != nil {
                 isFirstTime = false
+            }
+            var accessoryBandMinX: CGFloat = 0.0
+            var accessoryBandWidth = layout.size.width
+            var accessoryWidth = layout.size.width
+            if layout.safeInsets.left != layout.safeInsets.right {
+                accessoryBandMinX = layout.safeInsets.left
+                accessoryBandWidth = layout.size.width - layout.safeInsets.left - layout.safeInsets.right
+            } else if let window = self.entitiesView.window, layout.size.width < window.bounds.width - 0.5 {
+                let canvasFrame = self.entitiesView.convert(self.entitiesView.bounds, to: window)
+                accessoryBandMinX = canvasFrame.midX - layout.size.width / 2.0
+                accessoryWidth = window.bounds.width
             }
             UIView.performWithoutAnimation {
                 let accessorySize = self.textEditAccessoryHost.update(
@@ -3679,17 +4211,206 @@ public final class DrawingToolsInteraction {
                     ),
                     environment: {},
                     forceUpdate: true,
-                    containerSize: CGSize(width: layout.size.width, height: 44.0)
+                    containerSize: CGSize(width: accessoryBandWidth, height: 44.0)
                 )
                 if let componentView = self.textEditAccessoryHost.view {
                     if componentView.superview == nil {
                         self.textEditAccessoryView.addSubview(componentView)
                     }
                     
-                    self.textEditAccessoryView.frame = CGRect(origin: .zero, size: accessorySize)
-                    componentView.frame = CGRect(origin: .zero, size: accessorySize)
+                    self.textEditAccessoryView.frame = CGRect(origin: .zero, size: CGSize(width: accessoryWidth, height: accessorySize.height))
+                    componentView.frame = CGRect(origin: CGPoint(x: accessoryBandMinX, y: 0.0), size: accessorySize)
                 }
             }
         }
+        
+        self.updateCaptionsSettings()
+    }
+    
+    private func captionsSettingsChanged(_ captionsView: DrawingCaptionsEntityView) {
+        captionsView.updateContent()
+        self.updateCaptionsSettings()
+    }
+    
+    /// The captions' style panel: shown in `captionsSettingsContainer` while a captions object is selected, without a
+    /// keyboard; every button acts on the selected captions at once.
+    private func updateCaptionsSettings() {
+        guard let container = self.captionsSettingsContainer, let captionsView = self.entitiesView.selectedEntityView as? DrawingCaptionsEntityView, let captionsEntity = captionsView.entity as? DrawingCaptionsEntity else {
+            self.captionsSettingsHost.view?.removeFromSuperview()
+            return
+        }
+        let payload = captionsEntity.payload
+        
+        let style: DrawingTextStyle
+        switch payload.background {
+        case .regular:
+            style = .regular
+        case .filled:
+            style = .filled
+        case .semi:
+            style = .semi
+        case .stroke:
+            style = .stroke
+        }
+        let alignment: DrawingTextAlignment
+        switch payload.alignment {
+        case .left:
+            alignment = .left
+        case .center:
+            alignment = .center
+        case .right:
+            alignment = .right
+        }
+        var font: DrawingTextFont = .sanFrancisco
+        if let fontName = payload.fontName {
+            font = DrawingToolsInteraction.pickerFonts.first(where: { value in
+                if case let .other(name, _) = value {
+                    return name == fontName
+                }
+                return false
+            }) ?? .other(fontName, fontName)
+        }
+        let showsFont: Bool
+        switch payload.animation {
+        case .words, .typewriter:
+            showsFont = false
+        case .phrases, .highlight, .wordHighlight:
+            showsFont = true
+        }
+        
+        let size = self.captionsSettingsHost.update(
+            transition: .immediate,
+            component: AnyComponent(
+                TextSettingsComponent(
+                    color: captionsEntity.color,
+                    style: style,
+                    animation: .none,
+                    alignment: alignment,
+                    font: font,
+                    isEmojiKeyboard: false,
+                    tag: nil,
+                    fontTag: captionsFontTag,
+                    presentColorPicker: { [weak self] in
+                        guard let self, let captionsView = self.entitiesView.selectedEntityView as? DrawingCaptionsEntityView else {
+                            return
+                        }
+                        self.presentColorPicker(initialColor: captionsView.entity.color)
+                    },
+                    presentFastColorPicker: { [weak self] buttonTag in
+                        if let self, let buttonView = self.captionsSettingsHost.findTaggedView(tag: buttonTag) {
+                            self.presentFastColorPicker(sourceView: buttonView)
+                        }
+                    },
+                    updateFastColorPickerPan: { [weak self] point in
+                        self?.updateFastColorPickerPan(point)
+                    },
+                    dismissFastColorPicker: { [weak self] in
+                        self?.dismissFastColorPicker()
+                    },
+                    toggleStyle: { [weak self] in
+                        guard let self, let captionsView = self.entitiesView.selectedEntityView as? DrawingCaptionsEntityView, let captionsEntity = captionsView.entity as? DrawingCaptionsEntity else {
+                            return
+                        }
+                        self.dismissFontPicker()
+                        switch captionsEntity.payload.background {
+                        case .regular:
+                            captionsEntity.payload.background = .filled
+                        case .filled:
+                            captionsEntity.payload.background = .semi
+                        case .semi:
+                            captionsEntity.payload.background = .stroke
+                        case .stroke:
+                            captionsEntity.payload.background = .regular
+                        }
+                        self.captionsSettingsChanged(captionsView)
+                    },
+                    toggleAnimation: { [weak self] in
+                        guard let self, let captionsView = self.entitiesView.selectedEntityView as? DrawingCaptionsEntityView, let captionsEntity = captionsView.entity as? DrawingCaptionsEntity else {
+                            return
+                        }
+                        self.dismissFontPicker()
+                        let all = CaptionsAnimation.allCases
+                        let index = all.firstIndex(of: captionsEntity.payload.animation) ?? 0
+                        captionsEntity.payload.animation = all[(index + 1) % all.count]
+                        self.captionsSettingsChanged(captionsView)
+                    },
+                    toggleAlignment: { [weak self] in
+                        guard let self, let captionsView = self.entitiesView.selectedEntityView as? DrawingCaptionsEntityView, let captionsEntity = captionsView.entity as? DrawingCaptionsEntity else {
+                            return
+                        }
+                        self.dismissFontPicker()
+                        switch captionsEntity.payload.alignment {
+                        case .left:
+                            captionsEntity.payload.alignment = .center
+                        case .center:
+                            captionsEntity.payload.alignment = .right
+                        case .right:
+                            captionsEntity.payload.alignment = .left
+                        }
+                        self.captionsSettingsChanged(captionsView)
+                    },
+                    presentFontPicker: { [weak self] in
+                        if let self, let buttonView = self.captionsSettingsHost.findTaggedView(tag: captionsFontTag) {
+                            self.presentFontPicker(sourceView: buttonView)
+                        }
+                    },
+                    toggleKeyboard: nil,
+                    animationIcon: captionsAnimationIcons[payload.animation],
+                    showsFont: showsFont
+                )
+            ),
+            environment: {},
+            forceUpdate: true,
+            containerSize: CGSize(width: container.bounds.width, height: 44.0)
+        )
+        if let componentView = self.captionsSettingsHost.view {
+            if componentView.superview !== container {
+                container.addSubview(componentView)
+            }
+            componentView.frame = CGRect(origin: CGPoint(x: floor((container.bounds.width - size.width) / 2.0), y: floor((container.bounds.height - size.height) / 2.0)), size: size)
+        }
     }
 }
+
+private let captionsFontTag = GenericComponentViewTag()
+
+/// The animation button's icons: one SF Symbol per caption animation (with a fallback name), made once.
+/// The animation button's icons, drawn like the panel's other buttons: `TextSettingsComponent` shows every icon through
+/// `Image` filling a 30×30 pt slot, so each symbol is drawn centred into a 30×30 canvas (a bare symbol image would be
+/// stretched to 30×30) and scaled to fit 20×18 pt: about the alignment icon's height (18 pt) and a little above the
+/// style icon's "A" (≈15 pt of ink in its 30 pt image), the same box for all five symbols.
+private let captionsAnimationIconCanvas = CGSize(width: 30.0, height: 30.0)
+private let captionsAnimationIconBox = CGSize(width: 20.0, height: 18.0)
+
+private let captionsAnimationIcons: [CaptionsAnimation: UIImage] = {
+    let configuration = UIImage.SymbolConfiguration(pointSize: 17.0, weight: .semibold)
+    var result: [CaptionsAnimation: UIImage] = [:]
+    for animation in CaptionsAnimation.allCases {
+        let names: [String]
+        switch animation {
+        case .words:
+            names = ["textformat.size.larger", "textformat.size"]
+        case .typewriter:
+            names = ["character.cursor.ibeam", "keyboard"]
+        case .phrases:
+            names = ["captions.bubble", "text.bubble"]
+        case .highlight:
+            names = ["highlighter", "pencil.tip"]
+        case .wordHighlight:
+            names = ["text.word.spacing", "character.textbox", "textformat"]
+        }
+        for name in names {
+            if let symbol = UIImage(systemName: name, withConfiguration: configuration)?.withTintColor(.white, renderingMode: .alwaysOriginal), symbol.size.width > 0.0, symbol.size.height > 0.0 {
+                let fit = min(captionsAnimationIconBox.width / symbol.size.width, captionsAnimationIconBox.height / symbol.size.height)
+                let size = CGSize(width: symbol.size.width * fit, height: symbol.size.height * fit)
+                let format = UIGraphicsImageRendererFormat()
+                format.opaque = false
+                result[animation] = UIGraphicsImageRenderer(size: captionsAnimationIconCanvas, format: format).image { _ in
+                    symbol.draw(in: CGRect(x: (captionsAnimationIconCanvas.width - size.width) / 2.0, y: (captionsAnimationIconCanvas.height - size.height) / 2.0, width: size.width, height: size.height))
+                }
+                break
+            }
+        }
+    }
+    return result
+}()

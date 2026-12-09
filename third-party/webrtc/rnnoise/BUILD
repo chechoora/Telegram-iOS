@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 cc_library(
     name = "webrtc_rnnoise",
     hdrs = [
@@ -9,7 +11,7 @@ cc_library(
         "third_party/rnnoise/src/rnn_vad_weights.cc",
     ],
     cxxopts = [
-        "-std=c++17",
+        "-std=c++20",
     ],
     deps = [
     ],

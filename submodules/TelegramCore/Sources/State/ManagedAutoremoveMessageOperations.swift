@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 private typealias SignalKitTimer = SwiftSignalKit.Timer
@@ -111,7 +111,7 @@ func managedAutoremoveMessageOperations(network: Network, postbox: Postbox, isRe
                                         break
                                     }
                                 }
-                                return .update(StoreMessage(id: currentMessage.id, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: updatedAttributes, media: updatedMedia))
+                                return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: currentMessage.tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: updatedAttributes, media: updatedMedia))
                             })
                         }
                     } else {
@@ -172,9 +172,9 @@ func managedAutoexpireStoryOperations(network: Network, postbox: Postbox) -> Sig
             |> suspendAwareDelay(delay, queue: Queue.concurrentDefaultQueue())
             |> then(postbox.transaction { transaction -> Void in
                 var idsByPeerId: [PeerId: [Int32]] = [:]
-                let timestamp = Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970 + timeOffset)
+                let belowTimestamp = Int32(clamping: Int64(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970 + timeOffset) + 3)
                 
-                for id in transaction.getExpiredStoryIds(belowTimestamp: timestamp + 3) {
+                for id in transaction.getExpiredStoryIds(belowTimestamp: belowTimestamp) {
                     if idsByPeerId[id.peerId] == nil {
                         idsByPeerId[id.peerId] = [id.id]
                     } else {

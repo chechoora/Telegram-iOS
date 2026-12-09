@@ -1,7 +1,45 @@
 import Foundation
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
+
+public enum SetEmojiStatusError {
+    case generic
+}
+
+private final class AccountEmojiStatusRequestDependencyTag: NetworkRequestDependencyTag {
+    func shouldDependOn(other: NetworkRequestDependencyTag) -> Bool {
+        return other is AccountEmojiStatusRequestDependencyTag
+    }
+}
+
+private func _internal_setAccountEmojiStatus(account: Account, apiEmojiStatus: Api.EmojiStatus, emojiStatus: PeerEmojiStatus?, files: [TelegramMediaFile], recentFile: TelegramMediaFile?) -> Signal<Never, SetEmojiStatusError> {
+    let peerId = account.peerId
+    let postbox = account.postbox
+    return account.network.request(Api.functions.account.updateEmojiStatus(emojiStatus: apiEmojiStatus), tag: AccountEmojiStatusRequestDependencyTag())
+    |> mapError { _ in SetEmojiStatusError.generic }
+    |> then(.fail(.generic))
+    |> take(1)
+    |> mapToSignal { result -> Signal<Never, SetEmojiStatusError> in
+        guard case .boolTrue = result else {
+            return .fail(.generic)
+        }
+        return postbox.transaction { transaction -> Void in
+            for file in files {
+                transaction.storeMediaIfNotPresent(media: file)
+            }
+            if let recentFile, let entry = CodableEntry(RecentMediaItem(recentFile)) {
+                let itemEntry = OrderedItemListEntry(id: RecentMediaItemId(recentFile.fileId).rawValue, contents: entry)
+                transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStatusEmoji, item: itemEntry, removeTailIfCountExceeds: 32)
+            }
+            if let peer = transaction.getPeer(peerId) as? TelegramUser {
+                updatePeersCustom(transaction: transaction, peers: [peer.withUpdatedEmojiStatus(emojiStatus)], update: { _, updated in updated })
+            }
+        }
+        |> castError(SetEmojiStatusError.self)
+        |> ignoreValues
+    }
+}
 
 public extension TelegramEngine {
     final class AccountData {
@@ -15,6 +53,39 @@ public extension TelegramEngine {
 		    return _internal_acceptTermsOfService(account: self.account, id: id)
 		}
 
+        /// Asks the server for the app configuration now (`help.getAppConfig` with hash 0, so the answer is never
+        /// "not modified") and answers with the stored one once that is done: the new one, or the one stored
+        /// before when the request failed. For a decision that cannot wait for `updateConfig` or the hourly refresh.
+        public func refreshedAppConfiguration() -> Signal<AppConfiguration, NoError> {
+            let postbox = self.account.postbox
+            return (updateAppConfigurationOnce(postbox: postbox, network: self.account.network, forced: true)
+            |> mapToSignal { _ -> Signal<AppConfiguration, NoError> in
+                return .complete()
+            })
+            |> then(postbox.transaction { transaction -> AppConfiguration in
+                return currentAppConfiguration(transaction: transaction)
+            })
+        }
+
+        public func addAppLogEvent(time: Double = Date().timeIntervalSince1970, type: String, data: JSON = .dictionary([:])) {
+            _internal_addAppLogEvent(postbox: self.account.postbox, time: time, type: type, peerId: nil, data: data)
+        }
+
+        public func addAppLogEvent(time: Double = Date().timeIntervalSince1970, type: String, peerId: EnginePeer.Id?, data: JSON = .dictionary([:])) {
+            _internal_addAppLogEvent(postbox: self.account.postbox, time: time, type: type, peerId: peerId, data: data)
+        }
+
+        public func createAppLogEventContext() -> AppLogEventContext {
+            return makeAppLogEventContext(postbox: self.account.postbox)
+        }
+
+        public func addAppLogEvent(time: Double = Date().timeIntervalSince1970, type: String, data: @autoclosure () -> JSON, context: AppLogEventContext) {
+            AppLogEventCollection.perform(owner: self.account.postbox, identifiers: [context.identifier]) {
+                let data = data()
+                _internal_addAppLogEvent(postbox: self.account.postbox, time: time, type: type, data: data, context: context)
+            }
+        }
+
         public func requestChangeAccountPhoneNumberVerification(apiId: Int32, apiHash: String, phoneNumber: String, pushNotificationConfiguration: AuthorizationCodePushNotificationConfiguration?, firebaseSecretStream: Signal<[String: String], NoError>) -> Signal<ChangeAccountPhoneNumberData, RequestChangeAccountPhoneNumberVerificationError> {
             return _internal_requestChangeAccountPhoneNumberVerification(account: self.account, apiId: apiId, apiHash: apiHash, phoneNumber: phoneNumber, pushNotificationConfiguration: pushNotificationConfiguration, firebaseSecretStream: firebaseSecretStream)
         }
@@ -25,6 +96,10 @@ public extension TelegramEngine {
 
         public func requestChangeAccountPhoneNumber(phoneNumber: String, phoneCodeHash: String, phoneCode: String) -> Signal<Void, ChangeAccountPhoneNumberError> {
             return _internal_requestChangeAccountPhoneNumber(account: self.account, phoneNumber: phoneNumber, phoneCodeHash: phoneCodeHash, phoneCode: phoneCode)
+        }
+
+        public func updateProfile(firstName: String?, lastName: String?, about: String?) -> Signal<Void, UpdateAccountProfileError> {
+            return _internal_updateAccountProfile(account: self.account, firstName: firstName, lastName: lastName, about: about)
         }
 
         public func updateAccountPeerName(firstName: String, lastName: String) -> Signal<Void, NoError> {
@@ -43,8 +118,8 @@ public extension TelegramEngine {
             return _internal_observeAvailableColorOptions(postbox: self.account.postbox, scope: scope)
         }
         
-        public func updateNameColorAndEmoji(nameColor: PeerNameColor, backgroundEmojiId: Int64?, profileColor: PeerNameColor?, profileBackgroundEmojiId: Int64?) -> Signal<Void, UpdateNameColorAndEmojiError> {
-            return _internal_updateNameColorAndEmoji(account: self.account, nameColor: nameColor, backgroundEmojiId: backgroundEmojiId, profileColor: profileColor, profileBackgroundEmojiId: profileBackgroundEmojiId)
+        public func updateNameColorAndEmoji(nameColor: UpdateNameColor, profileColor: PeerNameColor?, profileBackgroundEmojiId: Int64?) -> Signal<Void, UpdateNameColorAndEmojiError> {
+            return _internal_updateNameColorAndEmoji(account: self.account, nameColor: nameColor, profileColor: profileColor, profileBackgroundEmojiId: profileBackgroundEmojiId)
         }
 
         public func unregisterNotificationToken(token: Data, type: NotificationTokenType, otherAccountUserIds: [PeerId.Id]) -> Signal<Never, NoError> {
@@ -55,29 +130,33 @@ public extension TelegramEngine {
             return _internal_registerNotificationToken(account: self.account, token: token, type: type, sandbox: sandbox, otherAccountUserIds: otherAccountUserIds, excludeMutedChats: excludeMutedChats)
         }
 
-        public func updateAccountPhoto(resource: MediaResource?, videoResource: MediaResource?, videoStartTimestamp: Double?, markup: UploadPeerPhotoMarkup?, mapResourceToAvatarSizes: @escaping (MediaResource, [TelegramMediaImageRepresentation]) -> Signal<[Int: Data], NoError>) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
-            return _internal_updateAccountPhoto(account: self.account, resource: resource, videoResource: videoResource, videoStartTimestamp: videoStartTimestamp, markup: markup, fallback: false, mapResourceToAvatarSizes: mapResourceToAvatarSizes)
+        public func updateAccountPhoto(resource: EngineMediaResource?, videoResource: EngineMediaResource?, videoStartTimestamp: Double?, markup: UploadPeerPhotoMarkup?, mapResourceToAvatarSizes: @escaping (EngineMediaResource, [TelegramMediaImageRepresentation]) -> Signal<[Int: Data], NoError>) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
+            return _internal_updateAccountPhoto(account: self.account, resource: resource?._asResource(), videoResource: videoResource?._asResource(), videoStartTimestamp: videoStartTimestamp, markup: markup, fallback: false, mapResourceToAvatarSizes: { rawResource, representations in
+                return mapResourceToAvatarSizes(EngineMediaResource(rawResource), representations)
+            })
         }
 
-        public func updatePeerPhotoExisting(reference: TelegramMediaImageReference) -> Signal<TelegramMediaImage?, NoError> {
-            return _internal_updatePeerPhotoExisting(network: self.account.network, reference: reference)
+        /// `representations` and `videoRepresentations` are the photo's own sizes; the downloaded
+        /// ones are reused for the photo the server returns instead of being downloaded again.
+        public func updatePeerPhotoExisting(reference: TelegramMediaImageReference, representations: [TelegramMediaImageRepresentation] = [], videoRepresentations: [TelegramMediaImage.VideoRepresentation] = []) -> Signal<TelegramMediaImage?, NoError> {
+            return _internal_updatePeerPhotoExisting(account: self.account, reference: reference, representations: representations, videoRepresentations: videoRepresentations)
         }
 
         public func removeAccountPhoto(reference: TelegramMediaImageReference?) -> Signal<Void, NoError> {
             return _internal_removeAccountPhoto(account: self.account, reference: reference, fallback: false)
         }
         
-        public func updateFallbackPhoto(resource: MediaResource?, videoResource: MediaResource?, videoStartTimestamp: Double?, markup: UploadPeerPhotoMarkup?, mapResourceToAvatarSizes: @escaping (MediaResource, [TelegramMediaImageRepresentation]) -> Signal<[Int: Data], NoError>) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
-            return _internal_updateAccountPhoto(account: self.account, resource: resource, videoResource: videoResource, videoStartTimestamp: videoStartTimestamp, markup: markup, fallback: true, mapResourceToAvatarSizes: mapResourceToAvatarSizes)
+        public func updateFallbackPhoto(resource: EngineMediaResource?, videoResource: EngineMediaResource?, videoStartTimestamp: Double?, markup: UploadPeerPhotoMarkup?, mapResourceToAvatarSizes: @escaping (EngineMediaResource, [TelegramMediaImageRepresentation]) -> Signal<[Int: Data], NoError>) -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> {
+            return _internal_updateAccountPhoto(account: self.account, resource: resource?._asResource(), videoResource: videoResource?._asResource(), videoStartTimestamp: videoStartTimestamp, markup: markup, fallback: true, mapResourceToAvatarSizes: { rawResource, representations in
+                return mapResourceToAvatarSizes(EngineMediaResource(rawResource), representations)
+            })
         }
 
         public func removeFallbackPhoto(reference: TelegramMediaImageReference?) -> Signal<Void, NoError> {
             return _internal_removeAccountPhoto(account: self.account, reference: reference, fallback: true)
         }
         
-        public func setStarGiftStatus(starGift: StarGift.UniqueGift, expirationDate: Int32?) -> Signal<Never, NoError> {
-            let peerId = self.account.peerId
-            
+        public func setStarGiftStatusWithResult(starGift: StarGift.UniqueGift, expirationDate: Int32?) -> Signal<Never, SetEmojiStatusError> {
             var flags: Int32 = 0
             if let _ = expirationDate {
                 flags |= (1 << 0)
@@ -90,7 +169,7 @@ public extension TelegramEngine {
             var textColor: Int32?
             for attribute in starGift.attributes {
                 switch attribute {
-                case let .model(_, fileValue, _):
+                case let .model(_, fileValue, _, _):
                     file = fileValue
                 case let .pattern(_, patternFileValue, _):
                     patternFile = patternFileValue
@@ -103,71 +182,31 @@ public extension TelegramEngine {
                     break
                 }
             }
-            let apiEmojiStatus: Api.EmojiStatus
-            var emojiStatus: PeerEmojiStatus?
-            if let file, let patternFile, let innerColor, let outerColor, let patternColor, let textColor {
-                apiEmojiStatus = .inputEmojiStatusCollectible(flags: flags, collectibleId: starGift.id, until: expirationDate)
-                emojiStatus = PeerEmojiStatus(content: .starGift(id: starGift.id, fileId: file.fileId.id, title: starGift.title, slug: starGift.slug, patternFileId: patternFile.fileId.id, innerColor: innerColor, outerColor: outerColor, patternColor: patternColor, textColor: textColor), expirationDate: expirationDate)
-            } else {
-                apiEmojiStatus = .emojiStatusEmpty
+            guard let file, let patternFile, let innerColor, let outerColor, let patternColor, let textColor else {
+                return .fail(.generic)
             }
-            
-            let remoteApply = self.account.network.request(Api.functions.account.updateEmojiStatus(emojiStatus: apiEmojiStatus))
-            |> `catch` { _ -> Signal<Api.Bool, NoError> in
-                return .single(.boolFalse)
-            }
-            |> ignoreValues
-            
-            return self.account.postbox.transaction { transaction -> Void in
-                if let file, let patternFile {
-                    transaction.storeMediaIfNotPresent(media: file)
-                    transaction.storeMediaIfNotPresent(media: patternFile)
-                }
-                if let peer = transaction.getPeer(peerId) as? TelegramUser {
-                    updatePeersCustom(transaction: transaction, peers: [
-                        peer.withUpdatedEmojiStatus(emojiStatus)
-                    ], update: { _, updated in
-                        updated
-                    })
-                }
-            }
-            |> ignoreValues
-            |> then(remoteApply)
+            let apiEmojiStatus = Api.EmojiStatus.inputEmojiStatusCollectible(.init(flags: flags, collectibleId: starGift.id, until: expirationDate))
+            let emojiStatus = PeerEmojiStatus(content: .starGift(id: starGift.id, fileId: file.fileId.id, title: starGift.title, slug: starGift.slug, patternFileId: patternFile.fileId.id, innerColor: innerColor, outerColor: outerColor, patternColor: patternColor, textColor: textColor), expirationDate: expirationDate)
+            return _internal_setAccountEmojiStatus(account: self.account, apiEmojiStatus: apiEmojiStatus, emojiStatus: emojiStatus, files: [file, patternFile], recentFile: nil)
         }
-        
+
+        public func setStarGiftStatus(starGift: StarGift.UniqueGift, expirationDate: Int32?) -> Signal<Never, NoError> {
+            return self.setStarGiftStatusWithResult(starGift: starGift, expirationDate: expirationDate)
+            |> `catch` { _ in .complete() }
+        }
+
+        public func setEmojiStatusWithResult(file: TelegramMediaFile?, expirationDate: Int32?) -> Signal<Never, SetEmojiStatusError> {
+            let apiEmojiStatus = file.map { file -> Api.EmojiStatus in
+                let flags: Int32 = expirationDate == nil ? 0 : 1
+                return .emojiStatus(.init(flags: flags, documentId: file.fileId.id, until: expirationDate))
+            } ?? .emojiStatusEmpty
+            let emojiStatus = file.map { PeerEmojiStatus(content: .emoji(fileId: $0.fileId.id), expirationDate: expirationDate) }
+            return _internal_setAccountEmojiStatus(account: self.account, apiEmojiStatus: apiEmojiStatus, emojiStatus: emojiStatus, files: file.map { [$0] } ?? [], recentFile: file)
+        }
+
         public func setEmojiStatus(file: TelegramMediaFile?, expirationDate: Int32?) -> Signal<Never, NoError> {
-            let peerId = self.account.peerId
-            
-            let remoteApply = self.account.network.request(Api.functions.account.updateEmojiStatus(emojiStatus: file.flatMap({ file in
-                var flags: Int32 = 0
-                if let _ = expirationDate {
-                    flags |= (1 << 0)
-                }
-                return Api.EmojiStatus.emojiStatus(flags: flags, documentId: file.fileId.id, until: expirationDate)
-            }) ?? Api.EmojiStatus.emojiStatusEmpty))
-            |> `catch` { _ -> Signal<Api.Bool, NoError> in
-                return .single(.boolFalse)
-            }
-            |> ignoreValues
-            
-            return self.account.postbox.transaction { transaction -> Void in
-                if let file = file {
-                    transaction.storeMediaIfNotPresent(media: file)
-                    
-                    if let entry = CodableEntry(RecentMediaItem(file)) {
-                        let itemEntry = OrderedItemListEntry(id: RecentMediaItemId(file.fileId).rawValue, contents: entry)
-                        transaction.addOrMoveToFirstPositionOrderedItemListItem(collectionId: Namespaces.OrderedItemList.CloudRecentStatusEmoji, item: itemEntry, removeTailIfCountExceeds: 32)
-                    }
-                }
-                
-                if let peer = transaction.getPeer(peerId) as? TelegramUser {
-                    updatePeersCustom(transaction: transaction, peers: [peer.withUpdatedEmojiStatus(file.flatMap({ PeerEmojiStatus(content: .emoji(fileId: $0.fileId.id), expirationDate: expirationDate) }))], update: { _, updated in
-                        updated
-                    })
-                }
-            }
-            |> ignoreValues
-            |> then(remoteApply)
+            return self.setEmojiStatusWithResult(file: file, expirationDate: expirationDate)
+            |> `catch` { _ in .complete() }
         }
         
         public func updateAccountBusinessHours(businessHours: TelegramBusinessHours?) -> Signal<Never, NoError> {
@@ -268,6 +307,10 @@ public extension TelegramEngine {
         
         public func setAccountConnectedBot(bot: TelegramAccountConnectedBot?) -> Signal<Never, NoError> {
             return _internal_setAccountConnectedBot(account: self.account, bot: bot)
+        }
+        
+        public func confirmBotConnectionReview(botId: PeerId) -> Signal<Never, NoError> {
+            return _internal_confirmBotConnectionReview(account: self.account, botId: botId)
         }
         
         public func updateBusinessIntro(intro: TelegramBusinessIntro?) -> Signal<Never, NoError> {

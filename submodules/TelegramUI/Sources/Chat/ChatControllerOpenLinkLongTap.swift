@@ -19,6 +19,8 @@ extension ChatControllerImpl {
             return
         }
         switch action {
+        case let .tonAddress(address):
+            self.openTonAddressContextMenu(address: address, params: params)
         case let .url(url):
             self.openLinkContextMenu(url: url, params: params)
         case let .mention(mention):
@@ -35,6 +37,8 @@ extension ChatControllerImpl {
             self.openBankCardContextMenu(number: number, params: params)
         case let .phone(number):
             self.openPhoneContextMenu(number: number, params: params)
+        case let .date(date):
+            self.openDateContextMenu(date: date, params: params)
         }
     }
 }

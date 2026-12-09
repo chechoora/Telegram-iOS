@@ -92,8 +92,17 @@ final class MessageHistoryTable: Table {
     let textIndexTable: MessageHistoryTextIndexTable
     let summaryTable: MessageHistoryTagsSummaryTable
     let pendingActionsTable: PendingMessageActionsTable
+    /// The unread counters' index, kept in the same transaction as every message operation (nil in table-level tests).
+    let countersIndex: MessageCountersIndex?
+    /// While `processIndexOperations` runs: the ids its operations remove and store again (a re-store under a new
+    /// timestamp), whose pending actions the removal keeps.
+    private var reStoredIdsKeepingPendingActions = Set<MessageId>()
+    /// What was deleted in the last few minutes, in memory only (RecentlyDeletedMessages.swift):
+    /// `removeMessages` and `removeMessagesInRange` record into it, `Transaction.deleteMessagesWithGlobalIds`
+    /// adds the global ids, and `wasDeletedRecently` reads it.
+    let recentlyDeletedMessages = RecentlyDeletedMessages()
     
-    init(valueBox: ValueBox, table: ValueBoxTable, useCaches: Bool, seedConfiguration: SeedConfiguration, messageHistoryIndexTable: MessageHistoryIndexTable, messageHistoryHoleIndexTable: MessageHistoryHoleIndexTable, messageMediaTable: MessageMediaTable, historyMetadataTable: MessageHistoryMetadataTable, globallyUniqueMessageIdsTable: MessageGloballyUniqueIdTable, unsentTable: MessageHistoryUnsentTable, failedTable: MessageHistoryFailedTable, tagsTable: MessageHistoryTagsTable, threadsTable: MessageHistoryThreadsTable, threadTagsTable: MessageHistoryThreadTagsTable, customTagTable: MessageCustomTagTable, customTagWithTagTable: MessageCustomTagWithTagTable, globalTagsTable: GlobalMessageHistoryTagsTable, localTagsTable: LocalMessageHistoryTagsTable, timeBasedAttributesTable: TimestampBasedMessageAttributesTable, readStateTable: MessageHistoryReadStateTable, synchronizeReadStateTable: MessageHistorySynchronizeReadStateTable, textIndexTable: MessageHistoryTextIndexTable, summaryTable: MessageHistoryTagsSummaryTable, pendingActionsTable: PendingMessageActionsTable) {
+    init(valueBox: ValueBox, table: ValueBoxTable, useCaches: Bool, seedConfiguration: SeedConfiguration, messageHistoryIndexTable: MessageHistoryIndexTable, messageHistoryHoleIndexTable: MessageHistoryHoleIndexTable, messageMediaTable: MessageMediaTable, historyMetadataTable: MessageHistoryMetadataTable, globallyUniqueMessageIdsTable: MessageGloballyUniqueIdTable, unsentTable: MessageHistoryUnsentTable, failedTable: MessageHistoryFailedTable, tagsTable: MessageHistoryTagsTable, threadsTable: MessageHistoryThreadsTable, threadTagsTable: MessageHistoryThreadTagsTable, customTagTable: MessageCustomTagTable, customTagWithTagTable: MessageCustomTagWithTagTable, globalTagsTable: GlobalMessageHistoryTagsTable, localTagsTable: LocalMessageHistoryTagsTable, timeBasedAttributesTable: TimestampBasedMessageAttributesTable, readStateTable: MessageHistoryReadStateTable, synchronizeReadStateTable: MessageHistorySynchronizeReadStateTable, textIndexTable: MessageHistoryTextIndexTable, summaryTable: MessageHistoryTagsSummaryTable, pendingActionsTable: PendingMessageActionsTable, countersIndex: MessageCountersIndex? = nil) {
         self.seedConfiguration = seedConfiguration
         self.messageHistoryIndexTable = messageHistoryIndexTable
         self.messageHistoryHoleIndexTable = messageHistoryHoleIndexTable
@@ -115,6 +124,7 @@ final class MessageHistoryTable: Table {
         self.textIndexTable = textIndexTable
         self.summaryTable = summaryTable
         self.pendingActionsTable = pendingActionsTable
+        self.countersIndex = countersIndex
         
         super.init(valueBox: valueBox, table: table, useCaches: useCaches)
     }
@@ -185,31 +195,34 @@ final class MessageHistoryTable: Table {
     
     private func processIndexOperationsCommitAccumulatedRemoveIndices(peerId: PeerId, accumulatedRemoveIndices: inout [MessageIndex], updatedCombinedState: inout CombinedPeerReadState?, invalidateReadState: inout Bool, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], outputOperations: inout [MessageHistoryOperation], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation]) {
         if !accumulatedRemoveIndices.isEmpty {
-            let (combinedState, invalidate) = self.readStateTable.deleteMessages(peerId, indices: accumulatedRemoveIndices, incomingStatsInIndices: { peerId, namespace, indices in
-                return self.incomingMessageStatsInIndices(peerId, namespace: namespace, indices: indices)
-            })
-            if let combinedState = combinedState {
-                updatedCombinedState = combinedState
-            }
-            if invalidate {
-                invalidateReadState = true
+            let readStateRemoveIndices = accumulatedRemoveIndices.filter { self.seedConfiguration.chatMessagesNamespaces.contains($0.id.namespace) }
+            if !readStateRemoveIndices.isEmpty {
+                let (combinedState, invalidate) = self.readStateTable.deleteMessages(peerId, indices: readStateRemoveIndices, incomingStatsInIndices: { peerId, namespace, indices in
+                    return self.incomingMessageStatsInIndices(peerId, namespace: namespace, indices: indices)
+                })
+                if let combinedState = combinedState {
+                    updatedCombinedState = combinedState
+                }
+                if invalidate {
+                    invalidateReadState = true
+                }
             }
             
             let buckets = self.continuousIndexIntervalsForRemoving(accumulatedRemoveIndices)
             for bucket in buckets {
-                var indicesWithMetadata: [(MessageIndex, MessageTags)] = []
+                var indicesWithMetadata: [(MessageIndex, MessageTags, Int64?)] = []
                 var globalIndicesWithMetadata: [(GlobalMessageTags, MessageIndex)] = []
                 
                 for index in bucket {
                     let tagsAndGlobalTags = self.justRemove(index, unsentMessageOperations: &unsentMessageOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations)
-                    if let (tags, globalTags) = tagsAndGlobalTags {
-                        indicesWithMetadata.append((index, tags))
+                    if let (tags, globalTags, threadId) = tagsAndGlobalTags {
+                        indicesWithMetadata.append((index, tags, threadId))
                         
                         if !globalTags.isEmpty {
                             globalIndicesWithMetadata.append((globalTags, index))
                         }
                     } else {
-                        indicesWithMetadata.append((index, MessageTags()))
+                        indicesWithMetadata.append((index, MessageTags(), nil))
                     }
                 }
                 assert(bucket.count == indicesWithMetadata.count)
@@ -241,7 +254,32 @@ final class MessageHistoryTable: Table {
         var invalidateReadState = false
         
         var updateExistingMedia: [MediaId: Media] = [:]
-        
+
+        // The unread counters (`MessageCountersIndex`): only the peer's keys with stats move. An id removed and inserted
+        // again in these operations (a re-store under a new timestamp) is an update of the same message.
+        let counterKeys = self.counterKeys(peerId: peerId)
+        var counterRemovedThreadIds: [MessageId: Int64?] = [:]
+        var counterRemovedKinds: [MessageId: MessageCounterKind] = [:]
+        var removedIds = Set<MessageId>()
+        var insertedIds = Set<MessageId>()
+        for operation in operations {
+            switch operation {
+            case let .Remove(index):
+                removedIds.insert(index.id)
+            case let .InsertMessage(storeMessage):
+                insertedIds.insert(storeMessage.id)
+            default:
+                break
+            }
+        }
+        let counterReStoredIds = counterKeys.isEmpty ? Set<MessageId>() : removedIds.intersection(insertedIds)
+        // A message stored again under a new timestamp keeps its pending actions (a read here not acknowledged, whose loss
+        // would never send it and would count the server's copy again).
+        self.reStoredIdsKeepingPendingActions = removedIds.intersection(insertedIds)
+        defer {
+            self.reStoredIdsKeepingPendingActions = []
+        }
+
         let commitAccumulatedAddedIndices: () -> Void = {
             if !accumulatedAddedIncomingMessageIndices.isEmpty {
                 let (combinedState, invalidate) = self.readStateTable.addIncomingMessages(peerId, indices: accumulatedAddedIncomingMessageIndices)
@@ -261,7 +299,15 @@ final class MessageHistoryTable: Table {
                 case let .InsertMessage(storeMessage):
                     processIndexOperationsCommitAccumulatedRemoveIndices(peerId: peerId, accumulatedRemoveIndices: &accumulatedRemoveIndices, updatedCombinedState: &updatedCombinedState, invalidateReadState: &invalidateReadState, unsentMessageOperations: &unsentMessageOperations, outputOperations: &outputOperations, globalTagsOperations: &globalTagsOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations)
                     
-                    let (message, updatedGroupInfos) = self.justInsertMessage(storeMessage, sharedKey: sharedKey, sharedBuffer: sharedBuffer, sharedEncoder: sharedEncoder, localTagsOperations: &localTagsOperations, updateExistingMedia: &updateExistingMedia)
+                    let (message, updatedGroupInfos) = self.justInsertMessage(self.keptOutVersion(storeMessage), sharedKey: sharedKey, sharedBuffer: sharedBuffer, sharedEncoder: sharedEncoder, localTagsOperations: &localTagsOperations, updateExistingMedia: &updateExistingMedia)
+                    if !counterKeys.isEmpty {
+                        let kinds = self.storedVersionCounterKinds(storeMessage.id, attributes: storeMessage.attributes, media: storeMessage.media, threadId: storeMessage.threadId, keys: counterKeys)
+                        if counterReStoredIds.contains(storeMessage.id), let previousThreadId = counterRemovedThreadIds.removeValue(forKey: storeMessage.id) {
+                            self.counterUpdate(storeMessage.id, kinds: kinds, previousKinds: counterRemovedKinds.removeValue(forKey: storeMessage.id) ?? [], previousThreadId: previousThreadId, threadId: storeMessage.threadId, keys: counterKeys)
+                        } else {
+                            self.counterSet(storeMessage.id, kinds: kinds, threadId: storeMessage.threadId, keys: counterKeys)
+                        }
+                    }
                     outputOperations.append(.InsertMessage(message))
                     if !updatedGroupInfos.isEmpty {
                         outputOperations.append(.UpdateGroupInfos(updatedGroupInfos))
@@ -344,7 +390,7 @@ final class MessageHistoryTable: Table {
                             self.timeBasedAttributesTable.set(tag: tag, id: message.id, timestamp: timestamp, operations: &timestampBasedMessageAttributesOperations)
                         }
                     }
-                    if !message.flags.intersection(.IsIncomingMask).isEmpty {
+                    if self.seedConfiguration.chatMessagesNamespaces.contains(message.id.namespace) && !message.flags.intersection(.IsIncomingMask).isEmpty {
                         accumulatedAddedIncomingMessageIndices.insert(message.index)
                     }
                 case let .InsertExistingMessage(storeMessage):
@@ -352,8 +398,13 @@ final class MessageHistoryTable: Table {
                     processIndexOperationsCommitAccumulatedRemoveIndices(peerId: peerId, accumulatedRemoveIndices: &accumulatedRemoveIndices, updatedCombinedState: &updatedCombinedState, invalidateReadState: &invalidateReadState, unsentMessageOperations: &unsentMessageOperations, outputOperations: &outputOperations, globalTagsOperations: &globalTagsOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations)
                     
                     var updatedGroupInfos: [MessageId: MessageGroupInfo] = [:]
-                    if let (message, previousTags) = self.justUpdate(storeMessage.index, message: storeMessage, keepLocalTags: true, sharedKey: sharedKey, sharedBuffer: sharedBuffer, sharedEncoder: sharedEncoder, unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia) {
-                        outputOperations.append(.Remove([(storeMessage.index, previousTags)]))
+                    let counterKinds = counterKeys.isEmpty ? [] : self.storedVersionCounterKinds(storeMessage.id, attributes: storeMessage.attributes, media: storeMessage.media, threadId: storeMessage.threadId, keys: counterKeys)
+                    let previousCounterKinds = counterKinds.isEmpty ? [] : (self.getMessage(storeMessage.index).map(self.storedCounterKinds) ?? [])
+                    if let (message, previousTags, previousThreadId) = self.justUpdate(storeMessage.index, message: self.keptOutVersion(storeMessage), keepLocalTags: true, sharedKey: sharedKey, sharedBuffer: sharedBuffer, sharedEncoder: sharedEncoder, unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia, globalTagsOperations: &globalTagsOperations) {
+                        if !counterKeys.isEmpty {
+                            self.counterUpdate(storeMessage.id, kinds: counterKinds, previousKinds: previousCounterKinds, previousThreadId: previousThreadId, threadId: storeMessage.threadId, keys: counterKeys)
+                        }
+                        outputOperations.append(.Remove([(storeMessage.index, previousTags, previousThreadId)]))
                         outputOperations.append(.InsertMessage(message))
                         if !updatedGroupInfos.isEmpty {
                             outputOperations.append(.UpdateGroupInfos(updatedGroupInfos))
@@ -361,20 +412,43 @@ final class MessageHistoryTable: Table {
                 }
                 case let .Remove(index):
                     commitAccumulatedAddedIndices()
+                    if !counterKeys.isEmpty {
+                        // Still stored: the removal is accumulated.
+                        let removed = self.getMessage(index)
+                        let threadId = removed?.threadId
+                        if counterReStoredIds.contains(index.id) {
+                            counterRemovedThreadIds[index.id] = threadId
+                            counterRemovedKinds[index.id] = removed.map(self.storedCounterKinds) ?? []
+                        } else {
+                            self.counterDelete(index.id, threadId: threadId, keys: counterKeys)
+                        }
+                    }
                     accumulatedRemoveIndices.append(index)
                 case let .Update(index, storeMessage):
                     commitAccumulatedAddedIndices()
                     processIndexOperationsCommitAccumulatedRemoveIndices(peerId: peerId, accumulatedRemoveIndices: &accumulatedRemoveIndices, updatedCombinedState: &updatedCombinedState, invalidateReadState: &invalidateReadState, unsentMessageOperations: &unsentMessageOperations, outputOperations: &outputOperations, globalTagsOperations: &globalTagsOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations)
                     
                     var updatedGroupInfos: [MessageId: MessageGroupInfo] = [:]
-                    if let (message, previousTags) = self.justUpdate(index, message: storeMessage, keepLocalTags: false, sharedKey: sharedKey, sharedBuffer: sharedBuffer, sharedEncoder: sharedEncoder, unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia) {
-                        outputOperations.append(.Remove([(index, previousTags)]))
+                    let counterKinds = counterKeys.isEmpty ? [] : self.storedVersionCounterKinds(storeMessage.id, attributes: storeMessage.attributes, media: storeMessage.media, threadId: storeMessage.threadId, keys: counterKeys)
+                    let previousCounterKinds = counterKinds.isEmpty ? [] : (self.getMessage(index).map(self.storedCounterKinds) ?? [])
+                    if let (message, previousTags, previousThreadId) = self.justUpdate(index, message: self.keptOutVersion(storeMessage), keepLocalTags: false, sharedKey: sharedKey, sharedBuffer: sharedBuffer, sharedEncoder: sharedEncoder, unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia, globalTagsOperations: &globalTagsOperations) {
+                        if !counterKeys.isEmpty {
+                            if index.id != storeMessage.id {
+                                // Another id (`updateMessage`'s merge case, a local message sent): the old id leaves the
+                                // keys, the new one is stored.
+                                self.counterDelete(index.id, threadId: previousThreadId, keys: counterKeys)
+                                self.counterSet(storeMessage.id, kinds: counterKinds, threadId: storeMessage.threadId, keys: counterKeys)
+                            } else {
+                                self.counterUpdate(storeMessage.id, kinds: counterKinds, previousKinds: previousCounterKinds, previousThreadId: previousThreadId, threadId: storeMessage.threadId, keys: counterKeys)
+                            }
+                        }
+                        outputOperations.append(.Remove([(index, previousTags, previousThreadId)]))
                         outputOperations.append(.InsertMessage(message))
                         if !updatedGroupInfos.isEmpty {
                             outputOperations.append(.UpdateGroupInfos(updatedGroupInfos))
                         }
                         
-                        if !message.flags.intersection(.IsIncomingMask).isEmpty {
+                        if self.seedConfiguration.chatMessagesNamespaces.contains(message.id.namespace) && !message.flags.intersection(.IsIncomingMask).isEmpty {
                             if index != message.index {
                                 accumulatedRemoveIndices.append(index)
                                 accumulatedAddedIncomingMessageIndices.insert(message.index)
@@ -386,15 +460,10 @@ final class MessageHistoryTable: Table {
                     processIndexOperationsCommitAccumulatedRemoveIndices(peerId: peerId, accumulatedRemoveIndices: &accumulatedRemoveIndices, updatedCombinedState: &updatedCombinedState, invalidateReadState: &invalidateReadState, unsentMessageOperations: &unsentMessageOperations, outputOperations: &outputOperations, globalTagsOperations: &globalTagsOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations)
                     
                     var updatedGroupInfos: [MessageId: MessageGroupInfo] = [:]
-                    let tagsAndGlobalTags = self.justUpdateTimestamp(index, timestamp: timestamp, unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia)
+                    self.justUpdateTimestamp(index, timestamp: timestamp, unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia, globalTagsOperations: &globalTagsOperations)
                     outputOperations.append(.UpdateTimestamp(index, timestamp))
                     if !updatedGroupInfos.isEmpty {
                         outputOperations.append(.UpdateGroupInfos(updatedGroupInfos))
-                    }
-                    if let (_, globalTags) = tagsAndGlobalTags {
-                        if !globalTags.isEmpty {
-                            globalTagsOperations.append(.updateTimestamp(globalTags, index, timestamp))
-                        }
                     }
             }
         }
@@ -431,10 +500,10 @@ final class MessageHistoryTable: Table {
         for message in messages {
             switch message.id {
             case let .Id(id):
-                internalStoreMessages.append(InternalStoreMessage(id: id, timestamp: message.timestamp, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, flags: message.flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, customTags: self.seedConfiguration.customTagsFromAttributes(message.attributes), forwardInfo: message.forwardInfo, authorId: message.authorId, text: message.text, attributes: message.attributes, media: message.media))
+                internalStoreMessages.append(InternalStoreMessage(id: id, customStableId: message.customStableId, timestamp: message.timestamp, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, flags: message.flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, customTags: self.seedConfiguration.customTagsFromAttributes(message.attributes), forwardInfo: message.forwardInfo, authorId: message.authorId, text: message.text, attributes: message.attributes, media: message.media))
             case let .Partial(peerId, namespace):
                 let id = self.historyMetadataTable.getNextMessageIdAndIncrement(peerId, namespace: namespace)
-                internalStoreMessages.append(InternalStoreMessage(id: id, timestamp: message.timestamp, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, flags: message.flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, customTags: self.seedConfiguration.customTagsFromAttributes(message.attributes), forwardInfo: message.forwardInfo, authorId: message.authorId, text: message.text, attributes: message.attributes, media: message.media))
+                internalStoreMessages.append(InternalStoreMessage(id: id, customStableId: message.customStableId, timestamp: message.timestamp, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, flags: message.flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, customTags: self.seedConfiguration.customTagsFromAttributes(message.attributes), forwardInfo: message.forwardInfo, authorId: message.authorId, text: message.text, attributes: message.attributes, media: message.media))
             }
         }
         return internalStoreMessages
@@ -470,8 +539,27 @@ final class MessageHistoryTable: Table {
         return globallyUniqueIdToMessageId
     }
     
+    /// Whether `id` was deleted in the last few minutes (RecentlyDeletedMessages.swift). Its global id counts
+    /// only where its peer and message namespaces have global ids (in TelegramCore: private chats and basic
+    /// groups, Cloud namespace).
+    func wasDeletedRecently(_ id: MessageId) -> Bool {
+        let matchesGlobalId = self.seedConfiguration.globalMessageIdsPeerIdNamespaces.contains(GlobalMessageIdsNamespace(peerIdNamespace: id.peerId.namespace, messageIdNamespace: id.namespace))
+        return self.recentlyDeletedMessages.contains(id, matchesGlobalId: matchesGlobalId)
+    }
+
     func removeMessages(_ messageIds: [MessageId], operationsByPeerId: inout [PeerId: [MessageHistoryOperation]], updatedMedia: inout [MediaId: Media?], unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedPeerReadStateOperations: inout [PeerId: PeerReadStateSynchronizationOperation?], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], forEachMedia: ((Media) -> Void)?) {
+        // Every requested id, stored or not: a fetch in flight may be bringing back one never stored here.
+        // The bulk removals (clearHistory, removeAllMessagesWith...) pass the ids they remove.
+        self.recentlyDeletedMessages.add(ids: messageIds)
         for (peerId, messageIds) in self.messageIdsByPeerId(messageIds) {
+            // The unread counters: a deleted id that is not stored leaves the chat's keys (its thread is unknown, so
+            // thread keys drop it). Stored ids are the operations' removals below.
+            let counterKeys = self.counterKeys(peerId: peerId)
+            if !counterKeys.isEmpty {
+                for id in messageIds where id.namespace == self.seedConfiguration.messageCounterNamespace && !self.messageHistoryIndexTable.exists(id) {
+                    self.counterDelete(id, threadId: nil, keys: counterKeys)
+                }
+            }
             var operations: [MessageHistoryIndexOperation] = []
             
             for id in messageIds {
@@ -495,6 +583,15 @@ final class MessageHistoryTable: Table {
     }
     
     func removeMessagesInRange(peerId: PeerId, namespace: MessageId.Namespace, minId: MessageId.Id, maxId: MessageId.Id, operationsByPeerId: inout [PeerId: [MessageHistoryOperation]], updatedMedia: inout [MediaId: Media?], unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedPeerReadStateOperations: inout [PeerId: PeerReadStateSynchronizationOperation?], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], forEachMedia: ((Media) -> Void)?) {
+        if minId <= maxId {
+            // The whole range, stored or not (the replay's UpdateMinAvailableMessage deletes up to an id).
+            self.recentlyDeletedMessages.add(peerId: peerId, namespace: namespace, range: minId ... maxId)
+        }
+        if namespace == self.seedConfiguration.messageCounterNamespace, let countersIndex = self.countersIndex {
+            for key in countersIndex.keysWithStats(peerId: peerId) {
+                countersIndex.removeRange(key, minId: minId, maxId: maxId)
+            }
+        }
         var operations: [MessageHistoryIndexOperation] = []
         self.messageHistoryIndexTable.removeMessagesInRange(peerId: peerId, namespace: namespace, minId: minId, maxId: maxId, operations: &operations)
         if let forEachMedia = forEachMedia {
@@ -531,6 +628,16 @@ final class MessageHistoryTable: Table {
             return index.timestamp >= minTimestamp && index.timestamp <= maxTimestamp
         }
         self.removeMessages(indices.map { $0.id }, operationsByPeerId: &operationsByPeerId, updatedMedia: &updatedMedia, unsentMessageOperations: &unsentMessageOperations, updatedPeerReadStateOperations: &updatedPeerReadStateOperations, globalTagsOperations: &globalTagsOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, forEachMedia: forEachMedia)
+        // The unread counters: what the range removed beyond the stored messages is unknown; a key whose holes still
+        // hold counted members is no longer confirmed: the chat's, and for a thread's clear that thread's, not another
+        // thread's, whose messages it did not touch.
+        if namespaces.contains(self.seedConfiguration.messageCounterNamespace), let countersIndex = self.countersIndex {
+            for key in countersIndex.keysWithStats(peerId: peerId) where threadId == nil || key.threadId == nil || key.threadId == threadId {
+                if let stats = countersIndex.stats(key), stats.count > stats.knownMembers, !countersIndex.holes(key).isEmpty {
+                    countersIndex.setConfirmed(key, false)
+                }
+            }
+        }
     }
     
     func clearHistory(peerId: PeerId, threadId: Int64?, namespaces: MessageIdNamespaces, operationsByPeerId: inout [PeerId: [MessageHistoryOperation]], updatedMedia: inout [MediaId: Media?], unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedPeerReadStateOperations: inout [PeerId: PeerReadStateSynchronizationOperation?], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], forEachMedia: ((Media) -> Void)?) {
@@ -549,6 +656,17 @@ final class MessageHistoryTable: Table {
             }
         }
         self.removeMessages(indices.map { $0.id }, operationsByPeerId: &operationsByPeerId, updatedMedia: &updatedMedia, unsentMessageOperations: &unsentMessageOperations, updatedPeerReadStateOperations: &updatedPeerReadStateOperations, globalTagsOperations: &globalTagsOperations, pendingActionsOperations: &pendingActionsOperations, updatedMessageActionsSummaries: &updatedMessageActionsSummaries, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, forEachMedia: forEachMedia)
+        // The unread counters: the whole history is gone, holes included (the thread's keys for a thread clear). A thread's
+        // clear also deleted its unstored members, which the chat's keys may count.
+        if namespaces.contains(self.seedConfiguration.messageCounterNamespace), let countersIndex = self.countersIndex {
+            for key in countersIndex.keysWithStats(peerId: peerId) {
+                if threadId == nil || key.threadId == threadId {
+                    countersIndex.removeRange(key, minId: Int32.min, maxId: Int32.max)
+                } else if key.threadId == nil, let stats = countersIndex.stats(key), stats.count > stats.knownMembers, !countersIndex.holes(key).isEmpty {
+                    countersIndex.setConfirmed(key, false)
+                }
+            }
+        }
     }
     
     func removeAllMessagesWithAuthor(peerId: PeerId, authorId: PeerId, namespace: MessageId.Namespace, operationsByPeerId: inout [PeerId: [MessageHistoryOperation]], updatedMedia: inout [MediaId: Media?], unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedPeerReadStateOperations: inout [PeerId: PeerReadStateSynchronizationOperation?], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], forEachMedia: ((Media) -> Void)?) {
@@ -784,6 +902,142 @@ final class MessageHistoryTable: Table {
         return result
     }
     
+    // MARK: - Unread counters
+
+    private func counterKeys(peerId: PeerId) -> [MessageCounterKey] {
+        guard let countersIndex = self.countersIndex else {
+            return []
+        }
+        return countersIndex.keysWithStats(peerId: peerId)
+    }
+
+    /// The kinds a read of the message here the server has not acknowledged covers
+    /// (`SeedConfiguration.messageCounterPendingReads`).
+    private func pendingReadCounterKinds(_ id: MessageId) -> MessageCounterKind {
+        var kinds: MessageCounterKind = []
+        for (type, covered) in self.seedConfiguration.messageCounterPendingReads where self.pendingActionsTable.getAction(id: id, type: type) != nil {
+            kinds.formUnion(covered)
+        }
+        return kinds
+    }
+
+    /// A message's counter kinds: the seed's, but those a read here not acknowledged yet covers.
+    private func counterKinds(_ id: MessageId, attributes: [MessageAttribute], media: [Media]) -> MessageCounterKind {
+        if id.namespace != self.seedConfiguration.messageCounterNamespace {
+            return []
+        }
+        let kinds = self.seedConfiguration.messageCounterKinds(id, attributes, media)
+        if kinds.isEmpty {
+            return []
+        }
+        return kinds.subtracting(self.pendingReadCounterKinds(id))
+    }
+
+    /// A version of a message being stored: its counter kinds (`counterKinds`). A kind it counts that a read here not
+    /// acknowledged yet covers is kept out (unread counters plan 5: a server copy from before the server had the read would
+    /// count the message again); it may carry something new since (a reaction after the read), so the message's keys of
+    /// that kind (its chat's and its thread's) are unconfirmed and their version moves: asked again once acknowledged, an
+    /// answer taken before raced. Unconfirmed first: a write of a confirmed key may drop its holes.
+    private func storedVersionCounterKinds(_ id: MessageId, attributes: [MessageAttribute], media: [Media], threadId: Int64?, keys: [MessageCounterKey]) -> MessageCounterKind {
+        if id.namespace != self.seedConfiguration.messageCounterNamespace {
+            return []
+        }
+        let kinds = self.seedConfiguration.messageCounterKinds(id, attributes, media)
+        if kinds.isEmpty {
+            return []
+        }
+        let pending = self.pendingReadCounterKinds(id)
+        let keptOut = kinds.intersection(pending)
+        if !keptOut.isEmpty, let countersIndex = self.countersIndex {
+            for key in keys where keptOut.contains(key.kind) && (key.threadId == nil || key.threadId == threadId) {
+                countersIndex.setConfirmed(key, false)
+                countersIndex.touch(key)
+            }
+        }
+        return kinds.subtracting(pending)
+    }
+
+    /// A version being stored, as a read here pending for it leaves it: the kinds the read keeps out seen (the seed's
+    /// `messageCounterKeptOutVersion`), so the UI shows it read and a later rewrite of it counts nothing again. Its
+    /// keys are unconfirmed from the version as it came (`storedVersionCounterKinds`): it may carry something new.
+    private func keptOutVersion(_ message: InternalStoreMessage) -> InternalStoreMessage {
+        if message.id.namespace != self.seedConfiguration.messageCounterNamespace {
+            return message
+        }
+        let kinds = self.seedConfiguration.messageCounterKinds(message.id, message.attributes, message.media)
+        if kinds.isEmpty {
+            return message
+        }
+        let keptOut = kinds.intersection(self.pendingReadCounterKinds(message.id))
+        if keptOut.isEmpty {
+            return message
+        }
+        let (attributes, media) = self.seedConfiguration.messageCounterKeptOutVersion(keptOut, message.attributes, message.media)
+        return message.withUpdatedAttributesAndMedia(attributes: attributes, media: media)
+    }
+
+    /// A message stored (or moved into `threadId`): the chat's keys and, with a thread, that thread's keys.
+    private func counterSet(_ id: MessageId, kinds: MessageCounterKind, threadId: Int64?, keys: [MessageCounterKey]) {
+        guard let countersIndex = self.countersIndex, id.namespace == self.seedConfiguration.messageCounterNamespace else {
+            return
+        }
+        for key in keys where key.threadId == nil || (threadId != nil && key.threadId == threadId) {
+            countersIndex.setMembership(key, id: id.id, isMember: kinds.contains(key.kind))
+        }
+    }
+
+    /// A stored message's counter kinds, from its stored attributes and media.
+    private func storedCounterKinds(_ message: IntermediateMessage) -> MessageCounterKind {
+        let media = self.renderMessageMedia(referencedMedia: message.referencedMedia, embeddedMediaData: message.embeddedMediaData)
+        return self.counterKinds(message.id, attributes: MessageHistoryTable.renderMessageAttributes(message), media: media)
+    }
+
+    /// A stored message updated: its chat's keys; its thread's keys, or a move between threads. `previousKinds`: the
+    /// previous stored version's (read only when the update is a member of some kind): an update that leaves a kind as
+    /// it was never makes a known non-member of it a member (`MessageCountersIndex.setMembership`'s `wasMember`); a
+    /// message moved into a thread is new to that thread's keys.
+    private func counterUpdate(_ id: MessageId, kinds: MessageCounterKind, previousKinds: MessageCounterKind, previousThreadId: Int64?, threadId: Int64?, keys: [MessageCounterKey]) {
+        guard let countersIndex = self.countersIndex, id.namespace == self.seedConfiguration.messageCounterNamespace else {
+            return
+        }
+        for key in keys where key.threadId == nil {
+            countersIndex.setMembership(key, id: id.id, isMember: kinds.contains(key.kind), wasMember: previousKinds.contains(key.kind))
+        }
+        if previousThreadId == threadId {
+            if let threadId {
+                for key in keys where key.threadId == threadId {
+                    countersIndex.setMembership(key, id: id.id, isMember: kinds.contains(key.kind), wasMember: previousKinds.contains(key.kind))
+                }
+            }
+        } else {
+            if let previousThreadId {
+                for key in keys where key.threadId == previousThreadId {
+                    countersIndex.delete(key, id: id.id)
+                }
+            }
+            if let threadId {
+                for key in keys where key.threadId == threadId {
+                    countersIndex.setMembership(key, id: id.id, isMember: kinds.contains(key.kind))
+                }
+            }
+        }
+    }
+
+    /// A message deleted: the chat's keys and, with a known thread, that thread's keys; without one (an unstored id), every
+    /// thread key that holds an entry for it.
+    private func counterDelete(_ id: MessageId, threadId: Int64?, keys: [MessageCounterKey]) {
+        guard let countersIndex = self.countersIndex, id.namespace == self.seedConfiguration.messageCounterNamespace else {
+            return
+        }
+        for key in keys {
+            if key.threadId == nil || (threadId != nil && key.threadId == threadId) {
+                countersIndex.delete(key, id: id.id)
+            } else if threadId == nil && countersIndex.hasEntry(key, id: id.id) {
+                countersIndex.delete(key, id: id.id)
+            }
+        }
+    }
+
     func getMessage(_ index: MessageIndex) -> IntermediateMessage? {
         let key = self.key(index)
         if let value = self.valueBox.get(self.table, key: key) {
@@ -944,7 +1198,7 @@ final class MessageHistoryTable: Table {
                 self.storeIntermediateMessage(updatedMessage, sharedKey: self.key(MessageIndex.absoluteLowerBound()))
                 
                 let operations: [MessageHistoryOperation] = [
-                    .Remove([(index, message.tags)]),
+                    .Remove([(index, message.tags, message.threadId)]),
                     .InsertMessage(updatedMessage)
                 ]
                 if operationsByPeerId[message.id.peerId] == nil {
@@ -1084,7 +1338,7 @@ final class MessageHistoryTable: Table {
         var type: Int8 = 0
         sharedBuffer.write(&type, offset: 0, length: 1)
         
-        var stableId: UInt32 = self.historyMetadataTable.getNextStableMessageIndexId()
+        var stableId: UInt32 = message.customStableId ?? self.historyMetadataTable.getNextStableMessageIndexId()
         sharedBuffer.write(&stableId, offset: 0, length: 4)
         
         var stableVersion: UInt32 = 0
@@ -1263,13 +1517,13 @@ final class MessageHistoryTable: Table {
             if let mediaId = media.id {
                 let mediaInsertResult = self.messageMediaTable.set(media, index: message.index, messageHistoryTable: self)
                 switch mediaInsertResult {
-                    case let .Embed(media):
-                        embeddedMedia.append(media)
-                    case .Reference:
-                        referencedMedia.append(mediaId)
-                        if media.isLikelyToBeUpdated() {
-                            updateExistingMedia[mediaId] = media
-                        }
+                case let .Embed(media):
+                    embeddedMedia.append(media)
+                case .Reference:
+                    referencedMedia.append(mediaId)
+                    if media.isLikelyToBeUpdated() {
+                        updateExistingMedia[mediaId] = media
+                    }
                 }
             } else {
                 embeddedMedia.append(media)
@@ -1352,7 +1606,7 @@ final class MessageHistoryTable: Table {
         return result
     }
     
-    private func justRemove(_ index: MessageIndex, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation]) -> (MessageTags, GlobalMessageTags)? {
+    private func justRemove(_ index: MessageIndex, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], pendingActionsOperations: inout [PendingMessageActionsOperation], updatedMessageActionsSummaries: inout [PendingMessageActionsSummaryKey: Int32], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation]) -> (MessageTags, GlobalMessageTags, Int64?)? {
         let key = self.key(index)
         if let value = self.valueBox.get(self.table, key: key) {
             let resultTags: MessageTags
@@ -1383,8 +1637,10 @@ final class MessageHistoryTable: Table {
                 self.globallyUniqueMessageIdsTable.remove(peerId: message.id.peerId, globallyUniqueId: globallyUniqueId)
             }
         
-            self.pendingActionsTable.removeMessage(id: message.id, operations: &pendingActionsOperations, updatedSummaries: &updatedMessageActionsSummaries)
-        
+            if !self.reStoredIdsKeepingPendingActions.contains(message.id) {
+                self.pendingActionsTable.removeMessage(id: message.id, operations: &pendingActionsOperations, updatedSummaries: &updatedMessageActionsSummaries)
+            }
+
             for tag in message.tags {
                 self.tagsTable.remove(tags: tag, index: index, updatedSummaries: &updatedMessageTagSummaries, invalidateSummaries: &invalidateMessageTagSummaries)
                 if let threadId = message.threadId {
@@ -1440,7 +1696,7 @@ final class MessageHistoryTable: Table {
             resultGlobalTags = message.globalTags
             
             self.valueBox.remove(self.table, key: key, secure: true)
-            return (resultTags, resultGlobalTags)
+            return (resultTags, resultGlobalTags, message.threadId)
         } else {
             return nil
         }
@@ -1516,6 +1772,14 @@ final class MessageHistoryTable: Table {
                 
                 withExtendedLifetime(updatedEmbeddedMediaBuffer, {
                     self.storeIntermediateMessage(IntermediateMessage(stableId: message.stableId, stableVersion: message.stableVersion, id: message.id, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, groupInfo: message.groupInfo, threadId: message.threadId, timestamp: message.timestamp, flags: message.flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, customTags: message.customTags, forwardInfo: message.forwardInfo, authorId: message.authorId, text: message.text, attributesData: message.attributesData, embeddedMediaData: updatedEmbeddedMediaBuffer.readBufferNoCopy(), referencedMedia: message.referencedMedia), sharedKey: self.key(index))
+                    // The unread counters: a kind may come from the media (a poll's unseen votes).
+                    let counterKeys = self.counterKeys(peerId: index.id.peerId)
+                    if !counterKeys.isEmpty {
+                        let media = self.renderMessageMedia(referencedMedia: message.referencedMedia, embeddedMediaData: updatedEmbeddedMediaBuffer.readBufferNoCopy())
+                        let kinds = self.storedVersionCounterKinds(message.id, attributes: MessageHistoryTable.renderMessageAttributes(message), media: media, threadId: message.threadId, keys: counterKeys)
+                        let previousKinds = kinds.isEmpty ? [] : self.storedCounterKinds(message)
+                        self.counterUpdate(message.id, kinds: kinds, previousKinds: previousKinds, previousThreadId: message.threadId, threadId: message.threadId, keys: counterKeys)
+                    }
                 })
                 
                 let operation: MessageHistoryOperation = .UpdateEmbeddedMedia(index, updatedEmbeddedMediaBuffer.makeReadBufferAndReset())
@@ -1544,7 +1808,7 @@ final class MessageHistoryTable: Table {
         })
     }
     
-    private func justUpdate(_ index: MessageIndex, message: InternalStoreMessage, keepLocalTags: Bool, sharedKey: ValueBoxKey, sharedBuffer: WriteBuffer, sharedEncoder: PostboxEncoder, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], updatedGroupInfos: inout [MessageId: MessageGroupInfo], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], updatedMedia: inout [MediaId: Media?]) -> (IntermediateMessage, MessageTags)? {
+    private func justUpdate(_ index: MessageIndex, message: InternalStoreMessage, keepLocalTags: Bool, sharedKey: ValueBoxKey, sharedBuffer: WriteBuffer, sharedEncoder: PostboxEncoder, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], updatedGroupInfos: inout [MessageId: MessageGroupInfo], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], updatedMedia: inout [MediaId: Media?], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation]) -> (IntermediateMessage, MessageTags, Int64?)? {
         if let previousMessage = self.getMessage(index) {
             var mediaToUpdate: [Media] = []
             
@@ -1565,22 +1829,30 @@ final class MessageHistoryTable: Table {
                 }
             }
             
-            var previousMediaIds = Set<MediaId>()
+            // Counted, not a set: a message that lists one media twice holds two references.
+            var previousMediaIds: [MediaId: Int] = [:]
             for (mediaId, _) in previousEmbeddedMediaWithIds {
-                previousMediaIds.insert(mediaId)
+                previousMediaIds[mediaId, default: 0] += 1
             }
             for mediaId in previousMessage.referencedMedia {
-                previousMediaIds.insert(mediaId)
+                previousMediaIds[mediaId, default: 0] += 1
             }
             
-            var updatedMediaIds = Set<MediaId>()
+            var updatedMediaIds: [MediaId: Int] = [:]
             for media in message.media {
                 if let mediaId = media.id {
-                    updatedMediaIds.insert(mediaId)
+                    updatedMediaIds[mediaId, default: 0] += 1
                 }
             }
             
-            if previousMediaIds != updatedMediaIds || index != message.index {
+            // With the same media at the same index the references this message already
+            // holds are kept, so they must not be added again below: `set` on a shared
+            // `Direct` row increments its count, and nothing would ever decrement it.
+            let keepsExistingMediaReferences = previousMediaIds == updatedMediaIds && index == message.index
+            var keptReferencedMediaIds = Set<MediaId>()
+            if keepsExistingMediaReferences {
+                keptReferencedMediaIds = Set(previousMessage.referencedMedia)
+            } else {
                 for (_, media) in previousEmbeddedMediaWithIds {
                     self.messageMediaTable.removeEmbeddedMedia(media)
                 }
@@ -1690,15 +1962,21 @@ final class MessageHistoryTable: Table {
                 }
             }
             
+            // The global-tags view learns about the rewrite only through these operations,
+            // exactly as the insert and remove paths report theirs.
+            var addedGlobalTags = GlobalMessageTags()
             if !previousMessage.globalTags.isEmpty || !message.globalTags.isEmpty {
                 if !previousMessage.globalTags.isEmpty {
                     for tag in previousMessage.globalTags {
                         self.globalTagsTable.remove(tag, index: index)
                     }
+                    globalTagsOperations.append(.remove([(previousMessage.globalTags, index)]))
                 }
                 if !message.globalTags.isEmpty {
                     for tag in message.globalTags {
-                        let _ = self.globalTagsTable.addMessage(tag, index: message.index)
+                        if self.globalTagsTable.addMessage(tag, index: message.index) {
+                            addedGlobalTags.insert(tag)
+                        }
                     }
                 }
             }
@@ -1987,15 +2265,29 @@ final class MessageHistoryTable: Table {
             var referencedMedia: [MediaId] = []
             for media in message.media {
                 if let mediaId = media.id {
-                    let mediaInsertResult = self.messageMediaTable.set(media, index: message.index, messageHistoryTable: self)
-                    switch mediaInsertResult {
-                        case let .Embed(media):
-                            embeddedMedia.append(media)
-                        case .Reference:
-                            referencedMedia.append(mediaId)
-                            if let currentMedia = self.messageMediaTable.get(mediaId, embedded: { _, _ in nil })?.1, !currentMedia.isEqual(to: media) {
-                                mediaToUpdate.append(media)
-                            }
+                    // A kept reference is honoured only while a shared `Direct` row backs it
+                    // (the nil embedded closure makes `get` answer for nothing else). Anything
+                    // else, including a row that now points at another message, goes through
+                    // `set`, which repairs it as an insert would.
+                    var keptSharedMedia: Media?
+                    if keptReferencedMediaIds.contains(mediaId) {
+                        keptSharedMedia = self.messageMediaTable.get(mediaId, embedded: { _, _ in nil })?.1
+                    }
+                    if let keptSharedMedia = keptSharedMedia {
+                        referencedMedia.append(mediaId)
+                        if !keptSharedMedia.isEqual(to: media) {
+                            mediaToUpdate.append(media)
+                        }
+                    } else {
+                        switch self.messageMediaTable.set(media, index: message.index, messageHistoryTable: self) {
+                            case let .Embed(media):
+                                embeddedMedia.append(media)
+                            case .Reference:
+                                referencedMedia.append(mediaId)
+                                if let currentMedia = self.messageMediaTable.get(mediaId, embedded: { _, _ in nil })?.1, !currentMedia.isEqual(to: media) {
+                                    mediaToUpdate.append(media)
+                                }
+                        }
                     }
                 } else {
                     embeddedMedia.append(media)
@@ -2037,7 +2329,7 @@ final class MessageHistoryTable: Table {
             
             self.valueBox.set(self.table, key: self.key(message.index, key: sharedKey), value: sharedBuffer)
             
-            let result = (IntermediateMessage(stableId: stableId, stableVersion: stableVersion, id: message.id, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, groupInfo: groupInfo, threadId: message.threadId, timestamp: message.timestamp, flags: flags, tags: tags, globalTags: message.globalTags, localTags: updatedLocalTags, customTags: message.customTags, forwardInfo: intermediateForwardInfo, authorId: message.authorId, text: message.text, attributesData: attributesBuffer.makeReadBufferAndReset(), embeddedMediaData: embeddedMediaBuffer.makeReadBufferAndReset(), referencedMedia: referencedMedia), previousMessage.tags)
+            let result = (IntermediateMessage(stableId: stableId, stableVersion: stableVersion, id: message.id, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, groupInfo: groupInfo, threadId: message.threadId, timestamp: message.timestamp, flags: flags, tags: tags, globalTags: message.globalTags, localTags: updatedLocalTags, customTags: message.customTags, forwardInfo: intermediateForwardInfo, authorId: message.authorId, text: message.text, attributesData: attributesBuffer.makeReadBufferAndReset(), embeddedMediaData: embeddedMediaBuffer.makeReadBufferAndReset(), referencedMedia: referencedMedia), previousMessage.tags, previousMessage.threadId)
             
             for media in mediaToUpdate {
                 if let id = media.id {
@@ -2045,6 +2337,10 @@ final class MessageHistoryTable: Table {
                     var operationsByPeerId: [PeerId: [MessageHistoryOperation]] = [:]
                     self.updateMedia(id, media: media, operationsByPeerId: &operationsByPeerId, updatedMedia: &updatedMedia, updatedMessageIndices: &updatedMessageIndices)
                 }
+            }
+            
+            for tag in addedGlobalTags {
+                globalTagsOperations.append(.insertMessage(tag, result.0))
             }
             
             return result
@@ -2067,7 +2363,7 @@ final class MessageHistoryTable: Table {
         }
     }
     
-    private func justUpdateTimestamp(_ index: MessageIndex, timestamp: Int32, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], updatedGroupInfos: inout [MessageId: MessageGroupInfo], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], updatedMedia: inout [MediaId: Media?]) -> (MessageTags, GlobalMessageTags)? {
+    private func justUpdateTimestamp(_ index: MessageIndex, timestamp: Int32, unsentMessageOperations: inout [IntermediateMessageHistoryUnsentOperation], updatedMessageTagSummaries: inout [MessageHistoryTagsSummaryKey: MessageHistoryTagNamespaceSummary], invalidateMessageTagSummaries: inout [InvalidatedMessageHistoryTagsSummaryEntryOperation], updatedGroupInfos: inout [MessageId: MessageGroupInfo], localTagsOperations: inout [IntermediateMessageHistoryLocalTagsOperation], timestampBasedMessageAttributesOperations: inout [TimestampBasedMessageAttributesOperation], updatedMedia: inout [MediaId: Media?], globalTagsOperations: inout [GlobalMessageHistoryTagsOperation]) {
         if let previousMessage = self.getMessage(index) {
             var storeForwardInfo: StoreMessageForwardInfo?
             if let forwardInfo = previousMessage.forwardInfo {
@@ -2115,10 +2411,23 @@ final class MessageHistoryTable: Table {
             
             let updatedIndex = MessageIndex(id: index.id, timestamp: timestamp)
             
-            let _ = self.justUpdate(index, message: InternalStoreMessage(id: previousMessage.id, timestamp: timestamp, globallyUniqueId: previousMessage.globallyUniqueId, groupingKey: previousMessage.groupingKey, threadId: previousMessage.threadId, flags: StoreMessageFlags(previousMessage.flags), tags: previousMessage.tags, globalTags: previousMessage.globalTags, localTags: previousMessage.localTags, customTags: previousMessage.customTags, forwardInfo: storeForwardInfo, authorId: previousMessage.authorId, text: previousMessage.text, attributes: parsedAttributes, media: parsedMedia), keepLocalTags: false, sharedKey: self.key(updatedIndex), sharedBuffer: WriteBuffer(), sharedEncoder: PostboxEncoder(), unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia)
-            return (previousMessage.tags, previousMessage.globalTags)
-        } else {
-            return nil
+            var updateOperations: [GlobalMessageHistoryTagsOperation] = []
+            let _ = self.justUpdate(index, message: InternalStoreMessage(id: previousMessage.id, customStableId: nil, timestamp: timestamp, globallyUniqueId: previousMessage.globallyUniqueId, groupingKey: previousMessage.groupingKey, threadId: previousMessage.threadId, flags: StoreMessageFlags(previousMessage.flags), tags: previousMessage.tags, globalTags: previousMessage.globalTags, localTags: previousMessage.localTags, customTags: previousMessage.customTags, forwardInfo: storeForwardInfo, authorId: previousMessage.authorId, text: previousMessage.text, attributes: parsedAttributes, media: parsedMedia), keepLocalTags: false, sharedKey: self.key(updatedIndex), sharedBuffer: WriteBuffer(), sharedEncoder: PostboxEncoder(), unsentMessageOperations: &unsentMessageOperations, updatedMessageTagSummaries: &updatedMessageTagSummaries, invalidateMessageTagSummaries: &invalidateMessageTagSummaries, updatedGroupInfos: &updatedGroupInfos, localTagsOperations: &localTagsOperations, timestampBasedMessageAttributesOperations: &timestampBasedMessageAttributesOperations, updatedMedia: &updatedMedia, globalTagsOperations: &updateOperations)
+            
+            if !previousMessage.globalTags.isEmpty {
+                var reindexedTags = GlobalMessageTags()
+                for case let .insertMessage(tag, _) in updateOperations {
+                    reindexedTags.insert(tag)
+                }
+                if reindexedTags == previousMessage.globalTags {
+                    // Every tag followed the message to its new index: the view moves its entries in place.
+                    globalTagsOperations.append(.updateTimestamp(previousMessage.globalTags, index, timestamp))
+                } else {
+                    // A tag refused the new index (it lies under a hole), so the table no longer
+                    // lists the message there; report the rewrite exactly as it happened.
+                    globalTagsOperations.append(contentsOf: updateOperations)
+                }
+            }
         }
     }
     
@@ -2145,6 +2454,7 @@ final class MessageHistoryTable: Table {
                         extractedMedia = media
                     }
                 }
+                message.embeddedMediaData.skip(Int(mediaLength))
                 
                 if copyMedia {
                     updatedEmbeddedMediaBuffer.write(message.embeddedMediaData.memory.advanced(by: mediaOffset), offset: 0, length: message.embeddedMediaData.offset - mediaOffset)
@@ -2539,7 +2849,7 @@ final class MessageHistoryTable: Table {
             
             var textLength: Int32 = 0
             value.read(&textLength, offset: 0, length: 4)
-            let text = String(data: Data(bytes: value.memory.assumingMemoryBound(to: UInt8.self).advanced(by: value.offset), count: Int(textLength)), encoding: .utf8) ?? ""
+            let text = decodeStoredUtf8String(Data(bytes: value.memory.assumingMemoryBound(to: UInt8.self).advanced(by: value.offset), count: Int(textLength))) ?? ""
             value.skip(Int(textLength))
             
             let attributesOffset = value.offset
@@ -2759,12 +3069,6 @@ final class MessageHistoryTable: Table {
                 }
             }
             
-            /*#if DEBUG
-            for key in associatedStories.keys {
-                associatedStories[key] = CodableEntry(data: Data())
-            }
-            #endif*/
-            
             associatedMessageIds.append(contentsOf: attribute.associatedMessageIds)
             if addAssociatedMessages {
                 for messageId in attribute.associatedMessageIds {
@@ -2784,6 +3088,16 @@ final class MessageHistoryTable: Table {
         
         if let threadId = message.threadId, let possibleThreadPeer = peerTable.get(PeerId(threadId)) {
             peers[possibleThreadPeer.id] = possibleThreadPeer
+        }
+        
+        for media in parsedMedia {
+            for id in media.mediaIds {
+                if associatedMedia[id] == nil {
+                    if let media = self.getMedia(id) {
+                        associatedMedia[id] = media
+                    }
+                }
+            }
         }
         
         return Message(stableId: message.stableId, stableVersion: message.stableVersion, id: message.id, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, groupInfo: message.groupInfo, threadId: message.threadId, timestamp: message.timestamp, flags: message.flags, tags: message.tags, globalTags: message.globalTags, localTags: message.localTags, customTags: message.customTags, forwardInfo: forwardInfo, author: author, text: message.text, attributes: parsedAttributes, media: parsedMedia, peers: peers, associatedMessages: associatedMessages, associatedMessageIds: associatedMessageIds, associatedMedia: associatedMedia, associatedThreadInfo: associatedThreadInfo, associatedStories: associatedStories)

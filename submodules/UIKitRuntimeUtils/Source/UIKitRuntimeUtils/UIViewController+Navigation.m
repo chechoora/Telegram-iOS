@@ -4,7 +4,8 @@
 #import <objc/runtime.h>
 
 #import "NSWeakReference.h"
-
+#import <UIKitRuntimeUtils/UIKitUtils.h>
+#import <dlfcn.h>
 
 @interface UIViewControllerPresentingProxy : UIViewController
 
@@ -42,6 +43,7 @@ static const void *disableAutomaticKeyboardHandlingKey = &disableAutomaticKeyboa
 static const void *setNeedsStatusBarAppearanceUpdateKey = &setNeedsStatusBarAppearanceUpdateKey;
 static const void *inputAccessoryHeightProviderKey = &inputAccessoryHeightProviderKey;
 static const void *interactiveTransitionGestureRecognizerTestKey = &interactiveTransitionGestureRecognizerTestKey;
+static const void *takesHorizontalDragTestKey = &takesHorizontalDragTestKey;
 static const void *UIViewControllerHintWillBePresentedInPreviewingContextKey = &UIViewControllerHintWillBePresentedInPreviewingContextKey;
 static const void *disablesInteractiveModalDismissKey = &disablesInteractiveModalDismissKey;
 static const void *forceFullRefreshRateKey = &forceFullRefreshRateKey;
@@ -113,6 +115,180 @@ static bool notyfyingShiftState = false;
 
 @end
 
+@implementation CALayerSpringParametersOverrideParameters
+
+- (instancetype _Nonnull)init {
+    self = [super init];
+    if (self != nil) {
+    }
+    return self;
+}
+
+@end
+
+@implementation CALayerSpringParametersOverrideParametersSpring
+
+- (instancetype _Nonnull)initWithStiffness:(CGFloat)stiffness damping:(CGFloat)damping duration:(double)duration {
+    self = [super init];
+    if (self != nil) {
+        _stiffness = stiffness;
+        _damping = damping;
+        _duration = duration;
+    }
+    return self;
+}
+
+@end
+
+@implementation CALayerSpringParametersOverrideParametersCustomCurve
+
+- (instancetype _Nonnull)initWithCp1:(CGPoint)cp1 cp2:(CGPoint)cp2 {
+    self = [super init];
+    if (self != nil) {
+        _cp1 = cp1;
+        _cp2 = cp2;
+    }
+    return self;
+}
+
+@end
+
+
+@implementation CALayerSpringParametersOverride
+
+- (instancetype _Nonnull)initWithParameters:(CALayerSpringParametersOverrideParameters * _Nullable)parameters {
+    self = [super init];
+    if (self != nil) {
+        _parameters = parameters;
+    }
+    return self;
+}
+
+@end
+
+static NSMutableArray<CALayerSpringParametersOverride *> *currentSpringParametersOverrideStack() {
+    static NSMutableArray *array = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        array = [[NSMutableArray alloc] init];
+    });
+    return array;
+}
+
+@implementation CALayer (TelegramAddAnimation)
+
++ (void)pushSpringParametersOverride:(CALayerSpringParametersOverride * _Nonnull)springParametersOverride {
+    if (springParametersOverride) {
+        [currentSpringParametersOverrideStack() addObject:springParametersOverride];
+    }
+}
+
++ (void)popSpringParametersOverride {
+    if (currentSpringParametersOverrideStack().count != 0) {
+        [currentSpringParametersOverrideStack() removeLastObject];
+    }
+}
+
+- (void)_65087dc8_addAnimation:(CAAnimation *)anim forKey:(NSString *)key {
+    CAAnimation *updatedAnimation = anim;
+    if (currentSpringParametersOverrideStack().count != 0 && [anim isKindOfClass:[CASpringAnimation class]]) {
+        CALayerSpringParametersOverride *overrideData = [currentSpringParametersOverrideStack() lastObject];
+        if (overrideData) {
+            if ([overrideData.parameters isKindOfClass:[CALayerSpringParametersOverrideParametersSpring class]]) {
+                CALayerSpringParametersOverrideParametersSpring *parameters = (CALayerSpringParametersOverrideParametersSpring *)overrideData.parameters;
+                CABasicAnimation *sourceAnimation = (CABasicAnimation *)anim;
+                
+                CASpringAnimation *animation = makeSpringBounceAnimationImpl(sourceAnimation.keyPath, 0.0, parameters.damping);
+                
+                animation.stiffness = parameters.stiffness;
+                animation.fromValue = sourceAnimation.fromValue;
+                animation.toValue = sourceAnimation.toValue;
+                animation.byValue = sourceAnimation.byValue;
+                animation.additive = sourceAnimation.additive;
+                animation.removedOnCompletion = sourceAnimation.isRemovedOnCompletion;
+                animation.fillMode = sourceAnimation.fillMode;
+                animation.beginTime = sourceAnimation.beginTime;
+                animation.timeOffset = sourceAnimation.timeOffset;
+                animation.repeatCount = sourceAnimation.repeatCount;
+                animation.autoreverses = sourceAnimation.autoreverses;
+                
+                float k = animationDurationFactorImpl();
+                __unused float speed = 1.0f;
+                if (k != 0.0 && k != 1.0) {
+                    speed = 1.0f / k;
+                }
+                animation.speed = sourceAnimation.speed * (float)(animation.duration / parameters.duration);
+                
+                updatedAnimation = animation;
+            } else if ([overrideData.parameters isKindOfClass:[CALayerSpringParametersOverrideParametersCustomCurve class]]) {
+                CALayerSpringParametersOverrideParametersCustomCurve *parameters = (CALayerSpringParametersOverrideParametersCustomCurve *)overrideData.parameters;
+                CABasicAnimation *sourceAnimation = (CABasicAnimation *)anim;
+                
+                CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:sourceAnimation.keyPath];
+                animation.fromValue = sourceAnimation.fromValue;
+                animation.toValue = sourceAnimation.toValue;
+                animation.byValue = sourceAnimation.byValue;
+                animation.additive = sourceAnimation.additive;
+                animation.duration = sourceAnimation.duration;
+                animation.timingFunction = [[CAMediaTimingFunction alloc] initWithControlPoints:parameters.cp1.x :parameters.cp1.y :parameters.cp2.x :parameters.cp2.y];
+                animation.removedOnCompletion = sourceAnimation.isRemovedOnCompletion;
+                animation.fillMode = sourceAnimation.fillMode;
+                animation.speed = sourceAnimation.speed;
+                animation.beginTime = sourceAnimation.beginTime;
+                animation.timeOffset = sourceAnimation.timeOffset;
+                animation.repeatCount = sourceAnimation.repeatCount;
+                animation.autoreverses = sourceAnimation.autoreverses;
+                
+                float k = animationDurationFactorImpl();
+                float speed = 1.0f;
+                if (k != 0.0 && k != 1.0) {
+                    speed = 1.0f / k;
+                }
+                animation.speed = speed * sourceAnimation.speed;
+                
+                updatedAnimation = animation;
+            } else {
+                bool isNativeGlass = false;
+                if (@available(iOS 26.0, *)) {
+                    isNativeGlass = true;
+                }
+                if (isNativeGlass && ABS(anim.duration - 0.3832) <= 0.0001) {
+                } else if (ABS(anim.duration - 0.5) <= 0.0001) {
+                } else {
+                    CABasicAnimation *sourceAnimation = (CABasicAnimation *)anim;
+                    
+                    CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:sourceAnimation.keyPath];
+                    animation.fromValue = sourceAnimation.fromValue;
+                    animation.toValue = sourceAnimation.toValue;
+                    animation.byValue = sourceAnimation.byValue;
+                    animation.additive = sourceAnimation.additive;
+                    animation.duration = sourceAnimation.duration;
+                    animation.timingFunction = [[CAMediaTimingFunction alloc] initWithControlPoints:0.380 :0.700 :0.125 :1.000];
+                    animation.removedOnCompletion = sourceAnimation.isRemovedOnCompletion;
+                    animation.fillMode = sourceAnimation.fillMode;
+                    animation.speed = sourceAnimation.speed;
+                    animation.beginTime = sourceAnimation.beginTime;
+                    animation.timeOffset = sourceAnimation.timeOffset;
+                    animation.repeatCount = sourceAnimation.repeatCount;
+                    animation.autoreverses = sourceAnimation.autoreverses;
+                    
+                    float k = animationDurationFactorImpl();
+                    float speed = 1.0f;
+                    if (k != 0.0 && k != 1.0) {
+                        speed = 1.0f / k;
+                    }
+                    animation.speed = speed * sourceAnimation.speed;
+                    
+                    updatedAnimation = animation;
+                }
+            }
+        }
+    }
+    [self _65087dc8_addAnimation:updatedAnimation forKey:key];
+}
+
+@end
+
 @implementation UIScrollView (FrameRateRangeOverride)
 
 - (void)fixScrollDisplayLink {
@@ -155,9 +331,22 @@ static bool notyfyingShiftState = false;
 
 @end
 
-@protocol UIRemoteKeyboardWindowProtocol
+// The keyboard lives in a UIRemoteKeyboardWindow that belongs to an internal keyboard scene, so it is
+// absent from UIWindowScene.windows and from UIApplication.windows (both filter internal windows since
+// iOS 16). It is reached through the window scene's keyboard scene delegate.
+//
+// Do NOT go back to +[UIRemoteKeyboardWindow remoteKeyboardWindowForScreen:create:]: as of iOS 27 that
+// method traps (`brk #0`) when the calling binary is linked against the iOS 27 SDK or newer. The path
+// below has no such guard.
+@protocol UIKeyboardSceneDelegateProtocol
 
-+ (UIWindow * _Nullable)remoteKeyboardWindowForScreen:(UIScreen * _Nullable)screen create:(BOOL)create;
+- (UIWindow * _Nullable)keyboardWindow;
+
+@end
+
+@protocol UIWindowSceneKeyboardProtocol
+
+- (id _Nullable)keyboardSceneDelegate;
 
 @end
 
@@ -169,6 +358,305 @@ static bool notyfyingShiftState = false;
 
 - (void)_65087dc8_updateFocusIfNeeded {
     //TODO:Re-enable
+}
+
+@end
+
+static EffectSettingsContainerView *findTopmostEffectSuperview(UIView *view, int depth) {
+    if (depth > 10) {
+        return nil;
+    }
+    if ([view isKindOfClass:[EffectSettingsContainerView class]]) {
+        return (EffectSettingsContainerView *)view;
+    }
+    if (view.superview != nil) {
+        return findTopmostEffectSuperview(view.superview, depth + 1);
+    } else {
+        return nil;
+    }
+}
+
+static id (*original_backdropLayerDidChangeLuma)(UIView *, SEL, CALayer *, double) = NULL;
+static void replacement_backdropLayerDidChangeLuma(UIView *self, SEL selector, CALayer *layer, double luma) {
+    EffectSettingsContainerView *topmostSuperview = findTopmostEffectSuperview(self, 0);
+    if (topmostSuperview) {
+        luma = MIN(MAX(luma, topmostSuperview.lumaMin), topmostSuperview.lumaMax);
+    }
+    original_backdropLayerDidChangeLuma(self, selector, layer, luma);
+}
+
+static NSString *TGEncodeText(NSString *string, int key) {
+    NSMutableString *result = [[NSMutableString alloc] init];
+    
+    for (int i = 0; i < (int)[string length]; i++) {
+        unichar c = [string characterAtIndex:i];
+        c += key;
+        [result appendString:[NSString stringWithCharacters:&c length:1]];
+    }
+    
+    return result;
+}
+
+static char glassBlurRadiusKey;
+static NSString *glassBackgroundFilterName = nil;
+static NSString *inputBlurRadiusKey = nil;
+static NSString *morphContainerClassSuffix = nil;
+
+static void (*original_backdropSetFilters)(CALayer *, SEL, NSArray *) = NULL;
+static double morphGlassBlurRadius = 0.0;
+
+static double glassBlurRadiusForView(UIView *view) {
+    UIView *current = view;
+    for (int i = 0; current != nil && i < 12; i++) {
+        if ([current isKindOfClass:[EffectSettingsContainerView class]]) {
+            return ((EffectSettingsContainerView *)current).glassBlurRadius;
+        }
+        if (morphGlassBlurRadius > 0.0 && [NSStringFromClass([current class]) hasSuffix:morphContainerClassSuffix]) {
+            return morphGlassBlurRadius;
+        }
+        current = current.superview;
+    }
+    return 0.0;
+}
+
+static void replacement_backdropSetFilters(CALayer *self, SEL selector, NSArray *filters) {
+    id delegate = self.delegate;
+    if (filters.count != 0 && [delegate isKindOfClass:[UIView class]]) {
+        double radius = glassBlurRadiusForView((UIView *)delegate);
+        if (radius > 0.0) {
+            for (id filter in filters) {
+                if ([[filter valueForKey:@"name"] isEqual:glassBackgroundFilterName]) {
+                    objc_setAssociatedObject(filter, &glassBlurRadiusKey, @(radius), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                    [filter setValue:@(radius) forKey:inputBlurRadiusKey];
+                }
+            }
+        }
+    }
+    original_backdropSetFilters(self, selector, filters);
+}
+
+static void applyGlassBlurRadiusToBackdropLayer(double radius, CALayer *layer) {
+    NSArray *filters = layer.filters;
+    for (id filter in filters) {
+        if (![[filter valueForKey:@"name"] isEqual:glassBackgroundFilterName]) {
+            continue;
+        }
+        objc_setAssociatedObject(filter, &glassBlurRadiusKey, radius > 0.0 ? @(radius) : nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (radius <= 0.0) {
+            return;
+        }
+        NSNumber *current = [filter valueForKey:inputBlurRadiusKey];
+        if (current == nil || current.doubleValue != radius) {
+            layer.filters = @[];
+            [filter setValue:@(radius) forKey:inputBlurRadiusKey];
+            layer.filters = filters;
+        }
+        return;
+    }
+}
+
+static void (*original_backdropViewDidMoveToWindow)(UIView *, SEL) = NULL;
+static void replacement_backdropViewDidMoveToWindow(UIView *self, SEL selector) {
+    original_backdropViewDidMoveToWindow(self, selector);
+    if (self.window != nil) {
+        double radius = glassBlurRadiusForView(self);
+        if (radius > 0.0) {
+            applyGlassBlurRadiusToBackdropLayer(radius, self.layer);
+        }
+    }
+}
+
+static void (*original_filterSetValueForKey)(NSObject *, SEL, id, NSString *) = NULL;
+static void replacement_filterSetValueForKey(NSObject *self, SEL selector, id value, NSString *key) {
+    if ([key isEqualToString:inputBlurRadiusKey]) {
+        NSNumber *radius = objc_getAssociatedObject(self, &glassBlurRadiusKey);
+        if (radius != nil) {
+            value = radius;
+        }
+    }
+    original_filterSetValueForKey(self, selector, value, key);
+}
+
+static void registerEffectViewOverrides(void) {
+    glassBackgroundFilterName = TGEncodeText(@"hmbttCbdlhspvoe", -1);
+    inputBlurRadiusKey = TGEncodeText(@"joqvuCmvsSbejvt", -1);
+    morphContainerClassSuffix = TGEncodeText(@"NpsqiBojnbujpoDpoubjofsWjfx", -1);
+    Class filterClass = NSClassFromString(TGEncodeText(@"DBGjmufs", -1));
+    if (filterClass != nil) {
+        Method m = class_getInstanceMethod(filterClass, @selector(setValue:forKey:));
+        if (m) {
+            original_filterSetValueForKey = (void (*)(NSObject *, SEL, id, NSString *))method_getImplementation(m);
+            class_replaceMethod(filterClass, @selector(setValue:forKey:), (IMP)&replacement_filterSetValueForKey, method_getTypeEncoding(m));
+        }
+    }
+    Class backdropClass = NSClassFromString(TGEncodeText(@"DBCbdlespqMbzfs", -1));
+    if (backdropClass != nil) {
+        Method filtersMethod = class_getInstanceMethod(backdropClass, @selector(setFilters:));
+        if (filtersMethod) {
+            original_backdropSetFilters = (void (*)(CALayer *, SEL, NSArray *))method_getImplementation(filtersMethod);
+            class_replaceMethod(backdropClass, @selector(setFilters:), (IMP)&replacement_backdropSetFilters, method_getTypeEncoding(filtersMethod));
+        }
+    }
+
+    // UIKit's SDF glass backdrop view is file-private on iOS 26 and module-level from iOS 27, where its old name
+    // resolves to nil (which left the luma limits uninstalled there before both names were tried). Only the name that
+    // exists on this OS is looked up: this runs in +load, before main, and a Swift class name that does not exist
+    // makes NSClassFromString fall back to the Swift runtime, which scans every loaded image's type metadata records.
+    // In TelegramUIFramework that took ~210 ms of every launch (release build, iPhone 17 Pro Max, iOS 27.0.1).
+    NSString *privateBackdropViewClassName = TGEncodeText(@"_TtC5UIKitP33_ACD4A08F4BE9D00246F2A9C24A80CA8817UISDFBackdropView", 0);
+    NSString *moduleBackdropViewClassName = TGEncodeText(@"_TtC5UIKit17UISDFBackdropView", 0);
+    Class privateBackdropViewClass = nil;
+    Class moduleBackdropViewClass = nil;
+    if (@available(iOS 27.0, *)) {
+        moduleBackdropViewClass = NSClassFromString(moduleBackdropViewClassName);
+    } else {
+        privateBackdropViewClass = NSClassFromString(privateBackdropViewClassName);
+    }
+
+    Class backdropViewClass = privateBackdropViewClass;
+    if (backdropViewClass != nil) {
+        Method moveMethod = class_getInstanceMethod(backdropViewClass, @selector(didMoveToWindow));
+        if (moveMethod) {
+            original_backdropViewDidMoveToWindow = (void (*)(UIView *, SEL))method_getImplementation(moveMethod);
+            class_replaceMethod(backdropViewClass, @selector(didMoveToWindow), (IMP)&replacement_backdropViewDidMoveToWindow, method_getTypeEncoding(moveMethod));
+        }
+    }
+    NSString *selectorString = [@"backdropLayer" stringByAppendingString:@":didChangeLuma:"];
+
+    Class lumaClass = moduleBackdropViewClass ?: privateBackdropViewClass;
+    if (lumaClass != nil) {
+        Method method = (Method)[RuntimeUtils getMethodOfClass:lumaClass selector:NSSelectorFromString(selectorString)];
+        if (method) {
+            const char *typeEncoding = method_getTypeEncoding(method);
+            if (strcmp(typeEncoding, "v32@0:8@16d24") == 0) {
+                original_backdropLayerDidChangeLuma = (id (*)(id, SEL, CALayer *, double))method_getImplementation(method);
+                [RuntimeUtils replaceMethodImplementationOfClass:lumaClass selector:NSSelectorFromString(selectorString) replacement:(IMP)&replacement_backdropLayerDidChangeLuma];
+            }
+        }
+    }
+}
+
+static NSLock *webHelpersLock() {
+    static NSLock *value = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        value = [[NSLock alloc] init];
+    });
+    return value;
+}
+
+@interface TrustedWebRecord : NSObject
+
+@property (nonatomic) NSInteger nextReference;
+@property (nonatomic, strong, readonly) NSMutableSet<NSNumber *> *references;
+
+@end
+
+@implementation TrustedWebRecord
+
+- (instancetype)init {
+    self = [super init];
+    if (self != nil) {
+        _references = [[NSMutableSet alloc] init];
+    }
+    return self;
+}
+
+- (NSInteger)addReference {
+    NSInteger reference = _nextReference;
+    _nextReference += 1;
+    [_references addObject:@(reference)];
+    return reference;
+}
+
+- (void)removeReference:(NSInteger)reference {
+    [_references removeObject:@(reference)];
+}
+
+- (bool)isEmpty {
+    return _references.count == 0;
+}
+
+@end
+
+static NSMutableDictionary<NSString *, TrustedWebRecord *> *trustedWebRecords() {
+    static NSMutableDictionary *value = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        value = [[NSMutableDictionary alloc] init];
+    });
+    return value;
+}
+
+@implementation WebHelpers
+
++ (NSArray<NSString *> * _Nonnull)threadSafeTrustedDomains {
+    [webHelpersLock() lock];
+    
+    NSMutableArray<NSString *> *result = [[NSMutableArray alloc] init];
+    for (NSString *domain in trustedWebRecords()) {
+        [result addObject:domain];
+    }
+    [result sortUsingSelector:@selector(compare:)];
+    
+    [webHelpersLock() unlock];
+    
+    return result;
+}
+
++ (dispatch_block_t _Nonnull)addTrustedDomain:(NSString * _Nonnull)domain {
+    [webHelpersLock() lock];
+    
+    TrustedWebRecord *record = trustedWebRecords()[domain];
+    if (record == nil) {
+        record = [[TrustedWebRecord alloc] init];
+        trustedWebRecords()[domain] = record;
+    }
+    NSInteger reference = [record addReference];
+    __block __weak TrustedWebRecord *weakRecord = record;
+    
+    [webHelpersLock() unlock];
+    
+    return ^{
+        [webHelpersLock() lock];
+        
+        TrustedWebRecord *strongRecord = weakRecord;
+        if (strongRecord && trustedWebRecords()[domain] == strongRecord) {
+            [strongRecord removeReference:reference];
+            if ([strongRecord isEmpty]) {
+                [trustedWebRecords() removeObjectForKey:domain];
+            }
+        }
+        
+        [webHelpersLock() unlock];
+    };
+}
+
++ (void)forceRefreshTrustedDomains:(WKWebsiteDataStore * _Nonnull)websiteDataStore {
+    static void (*reinitializeFunction)(CFTypeRef dataStoreRef) = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSString *nameString = [NSString stringWithFormat:@"WK%@", @"WebsiteDataStoreReinitializeAppBoundDomains"];
+        reinitializeFunction = dlsym(RTLD_DEFAULT, [nameString UTF8String]);
+    });
+    
+    if (reinitializeFunction) {
+        reinitializeFunction((__bridge CFTypeRef)(websiteDataStore));
+    }
+}
+
+@end
+
+@implementation NSBundle (Telegram)
+
+- (id)_65087dc8_objectForInfoDictionaryKey:(NSString *)key {
+    if ([key isEqualToString:@"WKAppBoundDomains"]) {
+        NSArray *result = [WebHelpers threadSafeTrustedDomains];
+        if (result.count != 0) {
+            return result;
+        }
+    }
+    return [self _65087dc8_objectForInfoDictionaryKey:key];
 }
 
 @end
@@ -196,7 +684,26 @@ static bool notyfyingShiftState = false;
             [RuntimeUtils swizzleInstanceMethodOfClass:[CADisplayLink class] currentSelector:@selector(setPreferredFrameRateRange:) newSelector:@selector(_65087dc8_setPreferredFrameRateRange:)];
         }
         
+        [RuntimeUtils swizzleInstanceMethodOfClass:[CALayer class] currentSelector:@selector(addAnimation:forKey:) newSelector:@selector(_65087dc8_addAnimation:forKey:)];
+        
         [RuntimeUtils swizzleInstanceMethodOfClass:[UIFocusSystem class] currentSelector:@selector(updateFocusIfNeeded) newSelector:@selector(_65087dc8_updateFocusIfNeeded)];
+        
+        [RuntimeUtils swizzleInstanceMethodOfClass:[NSBundle class] currentSelector:@selector(objectForInfoDictionaryKey:) newSelector:@selector(_65087dc8_objectForInfoDictionaryKey:)];
+        
+        if (@available(iOS 26.0, *)) {
+            registerEffectViewOverrides();
+        }
+        /*#if DEBUG
+        Class cls = NSClassFromString(@"WKBrowsingContextController");
+        SEL sel = NSSelectorFromString(@"registerSchemeForCustomProtocol:");
+        if ([cls respondsToSelector:sel]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+            [cls performSelector:sel withObject:@"http"];
+            [cls performSelector:sel withObject:@"https"];
+#pragma clang diagnostic pop
+        }
+        #endif*/
     });
 }
 
@@ -330,12 +837,64 @@ static bool notyfyingShiftState = false;
 #pragma clang diagnostic pop
 }
 
+/*static void dumpViews(UIView *view, NSString *indent) {
+    NSLog(@"%@%@", indent, [view debugDescription]);
+    NSString *nextIndent = [indent stringByAppendingString:@"-"];
+    
+    if ([view isKindOfClass:[UIVisualEffectView class]]) {
+        UIVisualEffectView *effectView = (UIVisualEffectView *)view;
+        if (@available(iOS 26.0, *)) {
+            if ([effectView.effect isKindOfClass:[UIGlassEffect class]]) {
+                UIGlassEffect *effect = (UIGlassEffect *)effectView.effect;
+                NSObject *glass = [effect valueForKey:@"glass"];
+                NSLog(@"glass %@", glass.debugDescription);
+            }
+        }
+    }
+    
+    for (UIView *subview in view.subviews) {
+        dumpViews(subview, nextIndent);
+    }
+}*/
+
 - (UIWindow * _Nullable)internalGetKeyboard {
-    Class windowClass = NSClassFromString(@"UIRemoteKeyboardWindow");
-    if (!windowClass) {
+    UIWindowScene *foundScene = nil;
+    for (UIScene *scene in self.connectedScenes) {
+        if (![scene isKindOfClass:[UIWindowScene class]]) {
+            continue;
+        }
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            foundScene = (UIWindowScene *)scene;
+            break;
+        }
+        if (foundScene == nil) {
+            foundScene = (UIWindowScene *)scene;
+        }
+    }
+
+    return [self internalGetKeyboardForScene:foundScene];
+}
+
+- (UIWindow * _Nullable)internalGetKeyboardForScene:(UIWindowScene * _Nullable)scene {
+    if (scene == nil) {
         return nil;
     }
-    UIWindow *result = [(id<UIRemoteKeyboardWindowProtocol>)windowClass remoteKeyboardWindowForScreen:[UIScreen mainScreen] create:false];
+    if (![scene respondsToSelector:@selector(keyboardSceneDelegate)]) {
+        return nil;
+    }
+
+    id keyboardSceneDelegate = [(id<UIWindowSceneKeyboardProtocol>)scene keyboardSceneDelegate];
+    if (![keyboardSceneDelegate respondsToSelector:@selector(keyboardWindow)]) {
+        return nil;
+    }
+
+    // nil until the keyboard has been created for this scene, and also whenever the keyboard UI is
+    // hosted out of process — in that configuration there is no in-process keyboard window at all.
+    UIWindow *result = [(id<UIKeyboardSceneDelegateProtocol>)keyboardSceneDelegate keyboardWindow];
+    if (![result isKindOfClass:[UIWindow class]]) {
+        return nil;
+    }
+
     return result;
 }
 
@@ -381,6 +940,14 @@ static bool notyfyingShiftState = false;
 
 - (void)setInteractiveTransitionGestureRecognizerTest:(BOOL (^)(CGPoint))block {
     [self setAssociatedObject:[block copy] forKey:interactiveTransitionGestureRecognizerTestKey];
+}
+
+- (BOOL (^)(CGPoint))takesHorizontalDragTest {
+    return [self associatedObjectForKey:takesHorizontalDragTestKey];
+}
+
+- (void)setTakesHorizontalDragTest:(BOOL (^)(CGPoint))block {
+    [self setAssociatedObject:[block copy] forKey:takesHorizontalDragTestKey];
 }
 
 - (UIResponderDisableAutomaticKeyboardHandling)disableAutomaticKeyboardHandling {
@@ -501,3 +1068,36 @@ void applyKeyboardAutocorrection(UITextView * _Nonnull textView) {
 void snapshotViewByDrawingInContext(UIView * _Nonnull view) {
     [view drawViewHierarchyInRect:view.bounds afterScreenUpdates:false];
 }
+
+@implementation EffectSettingsContainerView
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self != nil) {
+        // No limit until the owner sets one: a luma that arrives first passes through instead of clamping to 0.
+        _lumaMin = 0.0;
+        _lumaMax = 1.0;
+    }
+    return self;
+}
+
++ (double)morphGlassBlurRadius {
+    return morphGlassBlurRadius;
+}
+
++ (void)setMorphGlassBlurRadius:(double)radius {
+    morphGlassBlurRadius = radius;
+}
+
++ (void)applyGlassBlurRadius:(double)radius toLayerTree:(CALayer *)layer depth:(int)depth {
+    if (depth > 12) {
+        return;
+    }
+    applyGlassBlurRadiusToBackdropLayer(radius, layer);
+    for (CALayer *sublayer in layer.sublayers) {
+        [self applyGlassBlurRadius:radius toLayerTree:sublayer depth:depth + 1];
+    }
+}
+
+
+@end

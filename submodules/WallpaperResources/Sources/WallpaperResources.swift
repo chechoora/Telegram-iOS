@@ -3,7 +3,6 @@ import UIKit
 import SwiftSignalKit
 import Display
 import CoreImage
-import Postbox
 import TelegramCore
 import MediaResources
 import ImageBlur
@@ -14,24 +13,24 @@ import LocalMediaResources
 import TelegramPresentationData
 import TelegramUIPreferences
 import AppBundle
-import Svg
+import LegacyImpl
 import GradientBackground
 import GZip
 
 public func wallpaperDatas(account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, fileReference: FileMediaReference? = nil, representations: [ImageRepresentationWithReference], alwaysShowThumbnailFirst: Bool = false, thumbnail: Bool = false, onlyFullSize: Bool = false, autoFetchFullSize: Bool = false, synchronousLoad: Bool = false) -> Signal<(Data?, Data?, Bool), NoError> {
     if let smallestRepresentation = smallestImageRepresentation(representations.map({ $0.representation })), let largestRepresentation = largestImageRepresentation(representations.map({ $0.representation })), let smallestIndex = representations.firstIndex(where: { $0.representation == smallestRepresentation }), let largestIndex = representations.firstIndex(where: { $0.representation == largestRepresentation }) {
         
-        let maybeFullSize: Signal<MediaResourceData, NoError>
+        let maybeFullSize: Signal<EngineRawMediaResourceData, NoError>
         if thumbnail, let file = fileReference?.media {
             maybeFullSize = combineLatest(accountManager.mediaBox.cachedResourceRepresentation(file.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: false, attemptSynchronously: synchronousLoad),  account.postbox.mediaBox.cachedResourceRepresentation(file.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: false, attemptSynchronously: synchronousLoad))
-            |> mapToSignal { maybeSharedData, maybeData -> Signal<MediaResourceData, NoError> in
+            |> mapToSignal { maybeSharedData, maybeData -> Signal<EngineRawMediaResourceData, NoError> in
                 if maybeSharedData.complete {
                     return .single(maybeSharedData)
                 } else if maybeData.complete {
                     return .single(maybeData)
                 } else {
                     return combineLatest(accountManager.mediaBox.resourceData(file.resource), account.postbox.mediaBox.resourceData(file.resource))
-                    |> mapToSignal { maybeSharedData, maybeData -> Signal<MediaResourceData, NoError> in
+                    |> mapToSignal { maybeSharedData, maybeData -> Signal<EngineRawMediaResourceData, NoError> in
                         if maybeSharedData.complete {
                             return accountManager.mediaBox.cachedResourceRepresentation(file.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: true)
                         }
@@ -46,7 +45,7 @@ public func wallpaperDatas(account: Account, accountManager: AccountManager<Tele
         } else {
             if thumbnail {
                 maybeFullSize = combineLatest(accountManager.mediaBox.cachedResourceRepresentation(largestRepresentation.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: false), account.postbox.mediaBox.cachedResourceRepresentation(largestRepresentation.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: false))
-                |> mapToSignal { maybeSharedData, maybeData -> Signal<MediaResourceData, NoError> in
+                |> mapToSignal { maybeSharedData, maybeData -> Signal<EngineRawMediaResourceData, NoError> in
                     if maybeSharedData.complete {
                         return .single(maybeSharedData)
                     } else if maybeData.complete {
@@ -57,7 +56,7 @@ public func wallpaperDatas(account: Account, accountManager: AccountManager<Tele
                 }
             } else {
                 maybeFullSize = combineLatest(accountManager.mediaBox.resourceData(largestRepresentation.resource), account.postbox.mediaBox.resourceData(largestRepresentation.resource))
-                |> map { sharedData, data -> MediaResourceData in
+                |> map { sharedData, data -> EngineRawMediaResourceData in
                     if sharedData.complete && data.complete {
                         if sharedData.size > data.size {
                             return sharedData
@@ -87,17 +86,17 @@ public func wallpaperDatas(account: Account, accountManager: AccountManager<Tele
                     return .single((nil, loadedData, true))
                 }
             } else {
-                let fetchedThumbnail: Signal<FetchResourceSourceType, FetchResourceError>
-                fetchedThumbnail = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: representations[smallestIndex].reference)
+                let fetchedThumbnail: Signal<EngineFetchResourceSourceType, EngineFetchResourceError>
+                fetchedThumbnail = TelegramEngine(account: account).resources.fetch(reference: representations[smallestIndex].reference, userLocation: .other, userContentType: .other)
                 
-                let fetchedFullSize = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: representations[largestIndex].reference)
+                let fetchedFullSize = TelegramEngine(account: account).resources.fetch(reference: representations[largestIndex].reference, userLocation: .other, userContentType: .other)
                 
                 let thumbnailData: Signal<Data?, NoError>
 
                 thumbnailData = Signal<Data?, NoError> { subscriber in
                     let fetchedDisposable = fetchedThumbnail.start()
-                    let thumbnailDisposable = account.postbox.mediaBox.resourceData(smallestRepresentation.resource).start(next: { next in
-                        subscriber.putNext(next.size == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []))
+                    let thumbnailDisposable = TelegramEngine(account: account).resources.data(resource: EngineMediaResource(smallestRepresentation.resource)).start(next: { next in
+                        subscriber.putNext(next.availableSize == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []))
                     }, error: subscriber.putError, completed: subscriber.putCompletion)
 
                     return ActionDisposable {
@@ -111,8 +110,8 @@ public func wallpaperDatas(account: Account, accountManager: AccountManager<Tele
                     fullSizeData = Signal<(Data?, Bool), NoError> { subscriber in
                         let fetchedFullSizeDisposable = fetchedFullSize.start()
                         
-                        let fullSizeDisposable = account.postbox.mediaBox.resourceData(largestRepresentation.resource).start(next: { next in
-                            subscriber.putNext((next.size == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.complete))
+                        let fullSizeDisposable = TelegramEngine(account: account).resources.data(resource: EngineMediaResource(largestRepresentation.resource)).start(next: { next in
+                            subscriber.putNext((next.availableSize == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.isComplete))
                         }, error: subscriber.putError, completed: subscriber.putCompletion)
                         
                         return ActionDisposable {
@@ -121,16 +120,16 @@ public func wallpaperDatas(account: Account, accountManager: AccountManager<Tele
                         }
                     }
                 } else {
-                    fullSizeData = account.postbox.mediaBox.resourceData(largestRepresentation.resource)
+                    fullSizeData = TelegramEngine(account: account).resources.data(resource: EngineMediaResource(largestRepresentation.resource))
                     |> map { next -> (Data?, Bool) in
-                        return (next.size == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.complete)
+                        return (next.availableSize == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.isComplete)
                     }
                 }
                 
                 if thumbnail, let file = fileReference?.media {
-                    let betterThumbnailData = account.postbox.mediaBox.cachedResourceRepresentation(file.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: true)
+                    let betterThumbnailData = TelegramEngine(account: account).resources.cachedRepresentation(resource: EngineMediaResource(file.resource), representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: false, fetch: true)
                     |> map { next -> (Data?, Bool) in
-                        return (next.size == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.complete)
+                        return (next.availableSize == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.isComplete)
                     } |> filter { (data, _) -> Bool in
                         return data != nil
                     }
@@ -353,14 +352,18 @@ public struct PatternWallpaperArguments: TransformImageCustomArguments {
     let customPatternColor: UIColor?
     let bakePatternAlpha: CGFloat
     let displayMode: DisplayMode
+    let symbolImage: UIImage?
+    let modelRectIndex: Int32?
     
-    public init(colors: [UIColor], rotation: Int32?, customPatternColor: UIColor? = nil, preview: Bool = false, bakePatternAlpha: CGFloat = 1.0, displayMode: DisplayMode = .aspectFill) {
+    public init(colors: [UIColor], rotation: Int32?, customPatternColor: UIColor? = nil, preview: Bool = false, bakePatternAlpha: CGFloat = 1.0, displayMode: DisplayMode = .aspectFill, symbolImage: UIImage? = nil, modelRectIndex: Int32? = nil) {
         self.colors = colors
         self.rotation = rotation
         self.customPatternColor = customPatternColor
         self.preview = preview
         self.bakePatternAlpha = bakePatternAlpha
         self.displayMode = displayMode
+        self.symbolImage = symbolImage
+        self.modelRectIndex = modelRectIndex
     }
     
     public func serialized() -> NSArray {
@@ -373,6 +376,9 @@ public struct PatternWallpaperArguments: TransformImageCustomArguments {
         array.add(NSNumber(value: self.preview))
         array.add(NSNumber(value: Double(self.bakePatternAlpha)))
         array.add(NSNumber(value: self.displayMode.rawValue))
+        if let symbolImage {
+            array.add(symbolImage)
+        }
         return array
     }
 }
@@ -393,7 +399,7 @@ private func patternWallpaperDatas(account: Account, accountManager: AccountMana
     if let targetRepresentation = targetRepresentation {
         let sharedResource = mode == .screen ? accountManager.mediaBox.cachedResourceRepresentation(targetRepresentation.representation.resource, representation: CachedPreparedPatternWallpaperRepresentation(), complete: false, fetch: true) : accountManager.mediaBox.resourceData(targetRepresentation.representation.resource)
         
-        let accountResource = mode == .screen ? account.postbox.mediaBox.cachedResourceRepresentation(targetRepresentation.representation.resource, representation: CachedPreparedPatternWallpaperRepresentation(), complete: false, fetch: true) : account.postbox.mediaBox.resourceData(targetRepresentation.representation.resource)
+        let accountResource = mode == .screen ? TelegramEngine(account: account).resources.cachedRepresentation(resource: EngineMediaResource(targetRepresentation.representation.resource), representation: CachedPreparedPatternWallpaperRepresentation(), complete: false, fetch: true) : TelegramEngine(account: account).resources.data(resource: EngineMediaResource(targetRepresentation.representation.resource))
         
         let maybeFullSize = combineLatest(sharedResource, accountResource)
         let signal = maybeFullSize
@@ -405,18 +411,18 @@ private func patternWallpaperDatas(account: Account, accountManager: AccountMana
                 } else {
                     return .single(( nil, true))
                 }
-            } else if maybeData.complete {
+            } else if maybeData.isComplete {
                 let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: maybeData.path), options: [])
                 return .single((loadedData, true))
             } else {
-                let fetchedFullSize = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: targetRepresentation.reference)
+                let fetchedFullSize = TelegramEngine(account: account).resources.fetch(reference: targetRepresentation.reference, userLocation: .other, userContentType: .other)
 
                 let accountFullSizeData = Signal<(Data?, Bool), NoError> { subscriber in
                     let fetchedFullSizeDisposable = fetchedFullSize.start()
                     let fullSizeDisposable = accountResource.start(next: { next in
-                        subscriber.putNext((next.size == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.complete))
+                        subscriber.putNext((next.availableSize == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: []), next.isComplete))
                         
-                        if next.complete, let data = try? Data(contentsOf: URL(fileURLWithPath: next.path), options: .mappedRead) {
+                        if next.isComplete, let data = try? Data(contentsOf: URL(fileURLWithPath: next.path), options: .mappedRead) {
                             accountManager.mediaBox.storeCachedResourceRepresentation(targetRepresentation.representation.resource, representation: CachedPreparedPatternWallpaperRepresentation(), data: data)
                         }
                     }, error: subscriber.putError, completed: subscriber.putCompletion)
@@ -470,18 +476,34 @@ private func patternWallpaperDatas(account: Account, accountManager: AccountMana
     }
 }
 
-public func patternWallpaperImage(account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, representations: [ImageRepresentationWithReference], mode: PatternWallpaperDrawMode, autoFetchFullSize: Bool = false) -> Signal<((TransformImageArguments) -> DrawingContext?)?, NoError> {
+public struct WallpaperGiftPatternRect: Equatable {
+    public let containerSize: CGSize
+    public let center: CGPoint
+    public let side: CGFloat
+    public let scale: CGFloat
+    public let rotation: CGFloat
+    
+    fileprivate init(containerSize: CGSize, rect: GiftPatternRect) {
+        self.containerSize = containerSize
+        self.center = rect.center
+        self.side = rect.side
+        self.scale = rect.scale
+        self.rotation = rect.rotation
+    }
+}
+
+public func patternWallpaperImage(account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, representations: [ImageRepresentationWithReference], mode: PatternWallpaperDrawMode, autoFetchFullSize: Bool = false, forcePrepared: Bool = false) -> Signal<(generator: (TransformImageArguments) -> DrawingContext?, rects: [WallpaperGiftPatternRect])?, NoError> {
     return patternWallpaperDatas(account: account, accountManager: accountManager, representations: representations, mode: mode, autoFetchFullSize: autoFetchFullSize)
     |> mapToSignal { fullSizeData, fullSizeComplete in
         if !autoFetchFullSize || fullSizeComplete {
-            return patternWallpaperImageInternal(fullSizeData: fullSizeData, fullSizeComplete: fullSizeComplete, mode: mode)
+            return patternWallpaperImageInternal(fullSizeData: fullSizeData, fullSizeComplete: fullSizeComplete, mode: mode, forcePrepared: forcePrepared)
         } else {
             return .single(nil)
         }
     }
 }
 
-private func patternWallpaperImageInternal(fullSizeData: Data?, fullSizeComplete: Bool, mode: PatternWallpaperDrawMode) -> Signal<((TransformImageArguments) -> DrawingContext?)?, NoError> {
+private func patternWallpaperImageInternal(fullSizeData: Data?, fullSizeComplete: Bool, mode: PatternWallpaperDrawMode, forcePrepared: Bool = false) -> Signal<(generator: (TransformImageArguments) -> DrawingContext?, rects: [WallpaperGiftPatternRect])?, NoError> {
     var prominent = false
     if case .thumbnail = mode {
         prominent = true
@@ -491,7 +513,11 @@ private func patternWallpaperImageInternal(fullSizeData: Data?, fullSizeComplete
     
     return .single((fullSizeData, fullSizeComplete))
     |> map { fullSizeData, fullSizeComplete in
-        return { arguments in
+        var rects: [WallpaperGiftPatternRect] = []
+        if let fullSizeData, let patternData = getGiftPatternData(fullSizeData) {
+            rects = patternData.rects.map { WallpaperGiftPatternRect(containerSize: patternData.size, rect: $0) }
+        }
+        return ({ arguments in
             var scale = scale
             if scale.isZero {
                 scale = arguments.scale ?? UIScreenScale
@@ -561,12 +587,12 @@ private func patternWallpaperImageInternal(fullSizeData: Data?, fullSizeComplete
                         var image: UIImage?
                         if let fullSizeData = fullSizeData {
                             if mode == .screen {
-                                image = renderPreparedImage(fullSizeData, CGSize(width: size.width * context.scale, height: size.height * context.scale), .black, 1.0, displayMode == .aspectFit)
+                                image = renderPreparedImageWithSymbol(fullSizeData, CGSize(width: size.width * context.scale, height: size.height * context.scale), .black, 1.0, displayMode == .aspectFit, customArguments.symbolImage, customArguments.modelRectIndex ?? -1)
                             } else {
                                 image = UIImage(data: fullSizeData)
                             }
                         }
-
+                        
                         if let customPatternColor = customArguments.customPatternColor, customPatternColor.alpha < 1.0 {
                             patternIsInverted = true
                             c.setBlendMode(.copy)
@@ -674,7 +700,7 @@ private func patternWallpaperImageInternal(fullSizeData: Data?, fullSizeComplete
             } else {
                 return nil
             }
-        }
+        }, rects)
     }
 }
 
@@ -812,7 +838,7 @@ private func builtinWallpaperData() -> Signal<UIImage, NoError> {
         } |> runOn(Queue.concurrentDefaultQueue())
 }
 
-public func settingsBuiltinWallpaperImage(account: Account, thumbnail: Bool = false) -> Signal<(TransformImageArguments) -> DrawingContext?, NoError> {
+public func settingsBuiltinWallpaperImage(thumbnail: Bool = false) -> Signal<(TransformImageArguments) -> DrawingContext?, NoError> {
     return builtinWallpaperData() |> map { fullSizeImage in
         return { arguments in
             guard let context = DrawingContext(size: arguments.drawingSize, clear: true) else {
@@ -850,7 +876,7 @@ public func settingsBuiltinWallpaperImage(account: Account, thumbnail: Bool = fa
     }
 }
 
-public func photoWallpaper(postbox: Postbox, photoLibraryResource: PhotoLibraryMediaResource) -> Signal<(TransformImageArguments) -> DrawingContext?, NoError> {
+public func photoWallpaper(photoLibraryResource: PhotoLibraryMediaResource) -> Signal<(TransformImageArguments) -> DrawingContext?, NoError> {
     let thumbnail = fetchPhotoLibraryImage(localIdentifier: photoLibraryResource.localIdentifier, thumbnail: true)
     let fullSize = fetchPhotoLibraryImage(localIdentifier: photoLibraryResource.localIdentifier, thumbnail: false)
     
@@ -927,23 +953,23 @@ public func photoWallpaper(postbox: Postbox, photoLibraryResource: PhotoLibraryM
 }
 
 public func telegramThemeData(account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, reference: MediaResourceReference, synchronousLoad: Bool = false) -> Signal<Data?, NoError> {
-    let maybeFetched = accountManager.mediaBox.resourceData(reference.resource, option: .complete(waitUntilFetchStatus: false), attemptSynchronously: synchronousLoad)
+    let maybeFetched = accountManager.resources.data(resource: EngineMediaResource(reference.resource), attemptSynchronously: synchronousLoad)
     return maybeFetched
     |> take(1)
     |> mapToSignal { maybeData in
-        if maybeData.complete {
+        if maybeData.isComplete {
             let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: maybeData.path), options: [])
             return .single(loadedData)
         } else {
-            let data = account.postbox.mediaBox.resourceData(reference.resource, option: .complete(waitUntilFetchStatus: false), attemptSynchronously: false)
+            let data = TelegramEngine(account: account).resources.data(resource: EngineMediaResource(reference.resource), waitUntilFetchStatus: false, attemptSynchronously: false)
             return Signal { subscriber in
-                let fetch = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: reference).start()
+                let fetch = TelegramEngine(account: account).resources.fetch(reference: reference, userLocation: .other, userContentType: .other).start()
                 let disposable = (data
                 |> map { data -> Data? in
-                    return data.complete ? try? Data(contentsOf: URL(fileURLWithPath: data.path)) : nil
+                    return data.isComplete ? try? Data(contentsOf: URL(fileURLWithPath: data.path)) : nil
                 }).start(next: { next in
                     if let data = next {
-                        accountManager.mediaBox.storeResourceData(reference.resource.id, data: data)
+                        accountManager.resources.storeResourceData(id: EngineMediaResource.Id(reference.resource.id), data: data)
                     }
                     subscriber.putNext(next)
                 }, error: { _ in
@@ -1134,20 +1160,20 @@ public func themeImage(account: Account, accountManager: AccountManager<Telegram
     switch source {
         case let .file(fileReference):
             let isSupportedTheme = fileReference.media.mimeType == "application/x-tgtheme-ios"
-            let maybeFetched = accountManager.mediaBox.resourceData(fileReference.media.resource, option: .complete(waitUntilFetchStatus: false), attemptSynchronously: synchronousLoad)
+            let maybeFetched = accountManager.resources.data(resource: EngineMediaResource(fileReference.media.resource), attemptSynchronously: synchronousLoad)
             theme = maybeFetched
             |> take(1)
             |> mapToSignal { maybeData -> Signal<(PresentationTheme?, Data?), NoError> in
-                if maybeData.complete && isSupportedTheme {
+                if maybeData.isComplete && isSupportedTheme {
                     let loadedData: Data? = try? Data(contentsOf: URL(fileURLWithPath: maybeData.path), options: [])
                     return .single((loadedData.flatMap { makePresentationTheme(data: $0) }, nil))
                 } else {
                     let decodedThumbnailData = fileReference.media.immediateThumbnailData.flatMap(decodeTinyThumbnail)
                     
                     let previewRepresentation = fileReference.media.previewRepresentations.first
-                    let fetchedThumbnail: Signal<FetchResourceSourceType, FetchResourceError>
+                    let fetchedThumbnail: Signal<EngineFetchResourceSourceType, EngineFetchResourceError>
                     if let previewRepresentation = previewRepresentation {
-                        fetchedThumbnail = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: fileReference.resourceReference(previewRepresentation.resource))
+                        fetchedThumbnail = TelegramEngine(account: account).resources.fetch(reference: fileReference.resourceReference(previewRepresentation.resource), userLocation: .other, userContentType: .other)
                     } else {
                         fetchedThumbnail = .complete()
                     }
@@ -1156,8 +1182,8 @@ public func themeImage(account: Account, accountManager: AccountManager<Telegram
                     if let previewRepresentation = previewRepresentation {
                         thumbnailData = Signal<Data?, NoError> { subscriber in
                             let fetchedDisposable = fetchedThumbnail.start()
-                            let thumbnailDisposable = account.postbox.mediaBox.resourceData(previewRepresentation.resource).start(next: { next in
-                                let data = next.size == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: [])
+                            let thumbnailDisposable = TelegramEngine(account: account).resources.data(resource: EngineMediaResource(previewRepresentation.resource)).start(next: { next in
+                                let data = next.availableSize == 0 ? nil : try? Data(contentsOf: URL(fileURLWithPath: next.path), options: [])
                                 if let data = data, data.count > 0 {
                                     subscriber.putNext(data)
                                 } else {
@@ -1178,13 +1204,13 @@ public func themeImage(account: Account, accountManager: AccountManager<Telegram
                     let fullSizeData: Signal<Data?, NoError>
                     if isSupportedTheme {
                         fullSizeData = Signal { subscriber in
-                            let fetch = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: reference).start()
-                            let disposable = (account.postbox.mediaBox.resourceData(reference.resource, option: .complete(waitUntilFetchStatus: false), attemptSynchronously: false)
+                            let fetch = TelegramEngine(account: account).resources.fetch(reference: reference, userLocation: .other, userContentType: .other).start()
+                            let disposable = (TelegramEngine(account: account).resources.data(resource: EngineMediaResource(reference.resource), waitUntilFetchStatus: false, attemptSynchronously: false)
                                 |> map { data -> Data? in
-                                    return data.complete ? try? Data(contentsOf: URL(fileURLWithPath: data.path)) : nil
+                                    return data.isComplete ? try? Data(contentsOf: URL(fileURLWithPath: data.path)) : nil
                                 }).start(next: { next in
                                     if let data = next {
-                                        accountManager.mediaBox.storeResourceData(reference.resource.id, data: data)
+                                        accountManager.resources.storeResourceData(id: EngineMediaResource.Id(reference.resource.id), data: data)
                                     }
                                     subscriber.putNext(next)
                                 }, error: { _ in
@@ -1220,7 +1246,7 @@ public func themeImage(account: Account, accountManager: AccountManager<Telegram
     |> mapToSignal { (theme, thumbnailData) -> Signal<(PresentationTheme?, WallpaperImage?, Data?), NoError> in
         if let theme = theme {
             if case let .file(file) = theme.chat.defaultWallpaper {
-                return cachedWallpaper(account: account, slug: file.slug, settings: file.settings)
+                return cachedWallpaper(engine: TelegramEngine(account: account), network: account.network, slug: file.slug, settings: file.settings)
                 |> mapToSignal { wallpaper -> Signal<(PresentationTheme?, WallpaperImage?, Data?), NoError> in
                     if let wallpaper = wallpaper, case let .file(file) = wallpaper.wallpaper {
                         var convertedRepresentations: [ImageRepresentationWithReference] = []
@@ -1230,13 +1256,13 @@ public func themeImage(account: Account, accountManager: AccountManager<Telegram
                             guard complete, let fullSizeData = fullSizeData else {
                                 return .complete()
                             }
-                            accountManager.mediaBox.storeResourceData(file.file.resource.id, data: fullSizeData)
+                            accountManager.resources.storeResourceData(id: EngineMediaResource.Id(file.file.resource.id), data: fullSizeData)
                             let _ = accountManager.mediaBox.cachedResourceRepresentation(file.file.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: true, fetch: true).start()
                             
                             if wallpaper.wallpaper.isPattern, !file.settings.colors.isEmpty, let intensity = file.settings.intensity {
-                                return accountManager.mediaBox.resourceData(file.file.resource)
+                                return accountManager.resources.data(resource: EngineMediaResource(file.file.resource))
                                 |> mapToSignal { data in
-                                    if data.complete, let imageData = try? Data(contentsOf: URL(fileURLWithPath: data.path)) {
+                                    if data.isComplete, let imageData = try? Data(contentsOf: URL(fileURLWithPath: data.path)) {
                                         return .single((theme, .pattern(data: imageData, colors: file.settings.colors, intensity: intensity), thumbnailData))
                                     } else {
                                         return .complete()
@@ -1333,7 +1359,7 @@ public func themeImage(account: Account, accountManager: AccountManager<Telegram
                     case let .pattern(data, colors, intensity):
                         let wallpaperImage = generateImage(arguments.drawingSize, rotatedContext: { size, context in
                             drawWallpaperGradientImage(colors.map(UIColor.init(rgb:)), context: context, size: size)
-                            if let unpackedData = TGGUnzipData(data, 2 * 1024 * 1024), let image = drawSvgImage(unpackedData, arguments.drawingSize, .clear, .black, 1.0, true) {
+                            if let unpackedData = TGGUnzipData(data, 2 * 1024 * 1024), let image = drawSvgImageImpl(unpackedData, arguments.drawingSize, .clear, .black, 1.0, true) {
                                 context.setBlendMode(.softLight)
                                 context.setAlpha(abs(CGFloat(intensity)) / 100.0)
                                 context.draw(image.cgImage!, in: CGRect(origin: CGPoint(), size: arguments.drawingSize))
@@ -1381,7 +1407,7 @@ private let messageImage: UIImage = {
     return messageBubbleImage(maxCornerRadius: 16.0, minCornerRadius: 16.0, incoming: true, fillColor: .white, strokeColor: .clear, neighbors: .none, shadow: nil, wallpaper: .color(0x000000), knockout: false)
 }()
 
-public func themeIconImage(account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, theme: PresentationThemeReference, color: PresentationThemeAccentColor?, wallpaper: TelegramWallpaper? = nil, nightMode: Bool? = nil, channelMode: Bool? = nil, emoticon: Bool = false, large: Bool = false, qr: Bool = false, message: Bool = false) -> Signal<(TransformImageArguments) -> DrawingContext?, NoError> {
+public func themeIconImage(account: Account, accountManager: AccountManager<TelegramAccountManagerTypes>, theme: PresentationThemeReference, color: PresentationThemeAccentColor?, wallpaper: TelegramWallpaper? = nil, nightMode: Bool? = nil, channelMode: Bool? = nil, emoticon: Bool = false, large: Bool = false, qr: Bool = false, message: Bool = false, plain: Bool = false, bubbleless: Bool = false) -> Signal<(TransformImageArguments) -> DrawingContext?, NoError> {
     let colorsSignal: Signal<((UIColor, UIColor?, [UInt32]), [UIColor], [UIColor], UIImage?, Bool, Bool, CGFloat, Int32?), NoError>
 
     var reference: MediaResourceReference?
@@ -1399,7 +1425,12 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
         if let color = color {
             let editing = color.accentColor == nil
             let accentColor: UIColor = color.accentColor.flatMap { UIColor(rgb: $0) } ?? color.colorFor(baseTheme: theme.baseTheme)
-            defaultTheme = customizePresentationTheme(defaultTheme, editing: editing, accentColor: accentColor, outgoingAccentColor: nil, backgroundColors: [], bubbleColors: color.bubbleColors, animateBubbleColors: nil, baseColor: color.baseColor)
+            if theme.isNeutral && color.bubbleColors.isEmpty {
+                // Drawn the way the chat draws it, which keeps Neutral's gray bubbles under an accent.
+                defaultTheme = makePresentationTheme(mediaBox: accountManager.mediaBox, themeReference: .builtin(theme), accentColor: accentColor, baseColor: color.baseColor) ?? defaultTheme
+            } else {
+                defaultTheme = customizePresentationTheme(defaultTheme, editing: editing, accentColor: accentColor, outgoingAccentColor: nil, backgroundColors: [], bubbleColors: color.bubbleColors, animateBubbleColors: nil, baseColor: color.baseColor)
+            }
         } else if case .night = theme {
             defaultTheme = customizePresentationTheme(defaultTheme, editing: true, accentColor: UIColor(rgb: 0x3e88f7), outgoingAccentColor: nil, backgroundColors: [], bubbleColors: [], animateBubbleColors: nil)
         }
@@ -1425,6 +1456,11 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
         themeSignal = .never()
     }
         
+    var isNeutral = false
+    if case let .builtin(reference) = theme {
+        isNeutral = reference.isNeutral
+    }
+        
     colorsSignal = themeSignal
     |> mapToSignal { theme -> Signal<((UIColor, UIColor?, [UInt32]), [UIColor], [UIColor], UIImage?, Bool, Bool, CGFloat, Int32?), NoError> in
         if let theme = theme {
@@ -1432,7 +1468,17 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
             var rotation: Int32?
             var backgroundColor: (UIColor, UIColor?, [UInt32])
             let incomingColors = theme.chat.message.incoming.bubble.withoutWallpaper.fill
-            let outgoingColors = theme.chat.message.outgoing.bubble.withoutWallpaper.fill
+            var outgoingColors = theme.chat.message.outgoing.bubble.withoutWallpaper.fill
+            if bubbleless {
+                // A plain page with an outgoing bubble; the incoming message is drawn as bare text lines, so its
+                // colors carry the line tint. Neutral's gray is already the bubble the mode wants.
+                if !isNeutral, color == nil || color?.baseColor == .theme, case .builtin = theme.name {
+                    outgoingColors = bubblelessDefaultOutgoingBubbleColors(dark: theme.overallDarkAppearance).map(UIColor.init(rgb:))
+                }
+                // As soft as the chat draws them (see `bubblelessPresentationTheme`).
+                outgoingColors = bubblelessOutgoingBubbleColors(outgoingColors, dark: theme.overallDarkAppearance)
+                return .single(((bubblelessPageColor(theme), nil, []), [theme.chat.message.incoming.primaryTextColor.withMultipliedAlpha(0.22)], outgoingColors, nil, true, false, 1.0, nil))
+            }
             let wallpaper = wallpaper ?? theme.chat.defaultWallpaper
             switch wallpaper {
                 case .builtin, .emoticon:
@@ -1448,10 +1494,14 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                     rotation = gradient.settings.rotation
                 case let .image(representations, options):
                     backgroundColor = (.black, nil, [])
-                    if let largest = representations.first, let path = account.postbox.mediaBox.completedResourcePath(largest.resource), let image = UIImage(contentsOfFile: path)?.precomposed() {
+                    if let largest = representations.first, let path = TelegramEngine(account: account).resources.completedResourcePath(id: EngineMediaResource.Id(largest.resource.id)), let image = UIImage(contentsOfFile: path)?.precomposed() {
                         wallpaperSignal = .single((backgroundColor, incomingColors, outgoingColors, image, options.blur, false, 1.0, rotation))
                     }
                 case let .file(file):
+                    if file.settings.intensity == 100 {
+                        print()
+                    }
+                
                     rotation = file.settings.rotation
                     if file.isPattern, let intensity = file.settings.intensity, intensity < 0 {
                         backgroundColor = (.black, nil, [])
@@ -1464,7 +1514,8 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                     } else {
                         backgroundColor = (theme.chatList.backgroundColor, nil, [])
                     }
-                    wallpaperSignal = cachedWallpaper(account: account, slug: file.slug, settings: file.settings)
+                
+                    wallpaperSignal = cachedWallpaper(engine: TelegramEngine(account: account), network: account.network, slug: file.slug, settings: file.settings)
                     |> mapToSignal { wallpaper in
                         if let wallpaper = wallpaper, case let .file(file) = wallpaper.wallpaper {
                             var effectiveBackgroundColor = backgroundColor
@@ -1479,6 +1530,7 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                             let convertedPreviewRepresentations : [ImageRepresentationWithReference] = file.file.previewRepresentations.map {
                                 ImageRepresentationWithReference(representation: $0, reference: .wallpaper(wallpaper: .slug(file.slug), resource: $0.resource))
                             }
+                            let useFallback = convertedPreviewRepresentations.isEmpty
                             
                             var convertedRepresentations: [ImageRepresentationWithReference] = []
                             convertedRepresentations.append(ImageRepresentationWithReference(representation: TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 100, height: 100), resource: file.file.resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false), reference: .wallpaper(wallpaper: .slug(file.slug), resource: file.file.resource)))
@@ -1487,7 +1539,7 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                                 guard complete, let fullSizeData = fullSizeData else {
                                     return .complete()
                                 }
-                                accountManager.mediaBox.storeResourceData(file.file.resource.id, data: fullSizeData)
+                                accountManager.resources.storeResourceData(id: EngineMediaResource.Id(file.file.resource.id), data: fullSizeData)
                                 let _ = accountManager.mediaBox.cachedResourceRepresentation(file.file.resource, representation: CachedScaledImageRepresentation(size: CGSize(width: 720.0, height: 720.0), mode: .aspectFit), complete: true, fetch: true).start()
                                 
                                 if wallpaper.wallpaper.isPattern {
@@ -1511,12 +1563,11 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                                         let isLight = UIColor.average(of: file.settings.colors.map(UIColor.init(rgb:))).hsb.b > 0.3
                                         arguments = PatternWallpaperArguments(colors: [.clear], rotation: nil, customPatternColor: isLight ? .black : .white)
                                     }
-                                    
-                                    return patternWallpaperImage(account: account, accountManager: accountManager, representations: convertedPreviewRepresentations, mode: .thumbnail, autoFetchFullSize: true)
-                                    |> mapToSignal { generator -> Signal<((UIColor, UIColor?, [UInt32]), [UIColor], [UIColor], UIImage?, Bool, Bool, CGFloat, Int32?), NoError> in
+                                    return patternWallpaperImage(account: account, accountManager: accountManager, representations: useFallback ? convertedRepresentations : convertedPreviewRepresentations, mode: useFallback ? .screen : .thumbnail, autoFetchFullSize: true)
+                                    |> mapToSignal { generatorAndRects -> Signal<((UIColor, UIColor?, [UInt32]), [UIColor], [UIColor], UIImage?, Bool, Bool, CGFloat, Int32?), NoError> in
                                         let imageSize = CGSize(width: 148.0, height: 320.0)
                                         let imageArguments = TransformImageArguments(corners: ImageCorners(), imageSize: imageSize, boundingSize: imageSize, intrinsicInsets: UIEdgeInsets(), emptyColor: nil, custom: arguments)
-                                        let context = generator?(imageArguments)
+                                        let context = generatorAndRects?.generator(imageArguments)
                                         let image = context?.generateImage()
                                         
                                         if !file.settings.colors.isEmpty {
@@ -1655,7 +1706,8 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                     }
                 }
                 
-                if message {
+                if plain {
+                } else if message {
                     if let image = messageImage.cgImage {
                         c.translateBy(x: drawingRect.width / 2.0, y: drawingRect.height / 2.0)
                         c.scaleBy(x: 1.0, y: -1.0)
@@ -1704,6 +1756,11 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                             }
                             
                             c.restoreGState()
+                        } else if bubbleless {
+                            c.setFillColor(incomingColors[0].cgColor)
+                            c.addPath(UIBezierPath(roundedRect: CGRect(x: 10.0, y: 47.0, width: 44.0, height: 6.0), cornerRadius: 3.0).cgPath)
+                            c.addPath(UIBezierPath(roundedRect: CGRect(x: 10.0, y: 58.0, width: 30.0, height: 6.0), cornerRadius: 3.0).cgPath)
+                            c.fillPath()
                         } else {
                             let rect = CGRect(x: 8.0, y: 44.0, width: 48.0, height: 24.0)
                             c.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 12.0).cgPath)
@@ -1771,7 +1828,7 @@ public func themeIconImage(account: Account, accountManager: AccountManager<Tele
                             
                             c.restoreGState()
                         } else {
-                            let rect = CGRect(x: 8.0, y: arguments.drawingSize.height - 24.0 - 9.0 - 3.0, width: arguments.drawingSize.width - 8.0 * 2.0, height: 24.0)
+                            let rect = CGRect(x: 8.0, y: arguments.drawingSize.height - 24.0 - 9.0 - 3.0, width: 48.0, height: 24.0)
                             c.addPath(UIBezierPath(roundedRect: rect, cornerRadius: 12.0).cgPath)
                             c.clip()
                             
@@ -1813,14 +1870,14 @@ public func wallpaperThumbnail(account: Account, accountManager: AccountManager<
             return .single({ _ in nil })
         }
         let signal: Signal<Data?, NoError> = Signal { subscriber in
-            let data = account.postbox.mediaBox.resourceData(thumbnail.resource).start(next: { data in
-                if data.complete {
+            let data = TelegramEngine(account: account).resources.data(resource: EngineMediaResource(thumbnail.resource)).start(next: { data in
+                if data.isComplete {
                     if let fileData = try? Data(contentsOf: URL(fileURLWithPath: data.path)) {
                         subscriber.putNext(fileData)
                     }
                 }
             })
-            let fetch = fetchedMediaResource(mediaBox: account.postbox.mediaBox, userLocation: .other, userContentType: .other, reference: fileReference.resourceReference(thumbnail.resource)).start()
+            let fetch = TelegramEngine(account: account).resources.fetch(reference: fileReference.resourceReference(thumbnail.resource), userLocation: .other, userContentType: .other).start()
 
             return ActionDisposable {
                 data.dispose()

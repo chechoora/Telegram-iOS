@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
@@ -173,7 +172,7 @@ private enum PeerAllowedReactionListControllerEntry: ItemListNodeEntry {
         let arguments = arguments as! PeerAllowedReactionListControllerArguments
         switch self {
         case let .allowSwitch(text, value):
-            return ItemListSwitchItem(presentationData: presentationData, title: text, value: value, sectionId: self.section, style: .blocks, updated: { value in
+            return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, title: text, value: value, sectionId: self.section, style: .blocks, updated: { value in
                 if value {
                     arguments.setMode(.some, false)
                 } else {
@@ -185,6 +184,7 @@ private enum PeerAllowedReactionListControllerEntry: ItemListNodeEntry {
         case let .allowAll(text, isEnabled):
             return ItemListCheckboxItem(
                 presentationData: presentationData,
+                systemStyle: .glass,
                 icon: nil,
                 iconSize: nil,
                 iconPlacement: .default,
@@ -204,6 +204,7 @@ private enum PeerAllowedReactionListControllerEntry: ItemListNodeEntry {
         case let .allowSome(text, isEnabled):
             return ItemListCheckboxItem(
                 presentationData: presentationData,
+                systemStyle: .glass,
                 icon: nil,
                 iconSize: nil,
                 iconPlacement: .default,
@@ -223,6 +224,7 @@ private enum PeerAllowedReactionListControllerEntry: ItemListNodeEntry {
         case let .allowNone(text, isEnabled):
             return ItemListCheckboxItem(
                 presentationData: presentationData,
+                systemStyle: .glass,
                 icon: nil,
                 iconSize: nil,
                 iconPlacement: .default,
@@ -247,6 +249,7 @@ private enum PeerAllowedReactionListControllerEntry: ItemListNodeEntry {
             return ItemListReactionItem(
                 context: arguments.context,
                 presentationData: presentationData,
+                systemStyle: .glass,
                 availableReactions: availableReactions,
                 reaction: reaction,
                 title: text,
@@ -270,14 +273,14 @@ private struct PeerAllowedReactionListControllerState: Equatable {
 private func peerAllowedReactionListControllerEntries(
     presentationData: PresentationData,
     availableReactions: AvailableReactions?,
-    peer: Peer?,
-    cachedData: CachedPeerData?,
+    peer: EnginePeer?,
+    cachedData: EngineCachedPeerData?,
     state: PeerAllowedReactionListControllerState
 ) -> [PeerAllowedReactionListControllerEntry] {
     var entries: [PeerAllowedReactionListControllerEntry] = []
-    
+
     if let peer = peer, let availableReactions = availableReactions, let allowedReactions = state.updatedAllowedReactions, let mode = state.updatedMode {
-        if let channel = peer as? TelegramChannel, case .broadcast = channel.info {
+        if case let .channel(channel) = peer, case .broadcast = channel.info {
             entries.append(.allowSwitch(text: presentationData.strings.PeerInfo_AllowedReactions_AllowAllText, value: mode != .empty))
             
             entries.append(.itemsHeader(presentationData.strings.PeerInfo_AllowedReactions_ReactionListHeader))
@@ -297,7 +300,7 @@ private func peerAllowedReactionListControllerEntries(
             entries.append(.allowNone(text: presentationData.strings.PeerInfo_AllowedReactions_OptionNoReactions, isEnabled: mode == .empty))
             
             let allInfoText: String
-            if let peer = peer as? TelegramChannel, case .broadcast = peer.info {
+            if case let .channel(peer) = peer, case .broadcast = peer.info {
                 switch mode {
                 case .all:
                     allInfoText = presentationData.strings.PeerInfo_AllowedReactions_GroupOptionAllInfo
@@ -339,7 +342,7 @@ private func peerAllowedReactionListControllerEntries(
 public func peerAllowedReactionListController(
     context: AccountContext,
     updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)? = nil,
-    peerId: PeerId
+    peerId: EnginePeer.Id
 ) -> ViewController {
     let statePromise = ValuePromise(PeerAllowedReactionListControllerState(), ignoreRepeated: true)
     let stateValue = Atomic(value: PeerAllowedReactionListControllerState())
@@ -472,7 +475,7 @@ public func peerAllowedReactionListController(
         let entries = peerAllowedReactionListControllerEntries(
             presentationData: presentationData,
             availableReactions: availableReactions,
-            peer: peerView.peers[peerId],
+            peer: peerView.peers[peerId].flatMap(EnginePeer.init),
             cachedData: peerView.cachedData,
             state: state
         )

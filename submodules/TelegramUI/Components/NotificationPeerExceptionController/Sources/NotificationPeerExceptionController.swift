@@ -425,6 +425,7 @@ private enum NotificationPeerExceptionEntryId: Hashable {
     case displayPreviews(NotificationPeerExceptionSwitcher)
     case showSender(NotificationPeerExceptionSwitcher)
     case displayPreviewsHeader
+    case storySenderHeader
     case storyNotifications(NotificationPeerExceptionSwitcher)
     case storyNotificationsHeader
     case soundModernHeader
@@ -490,6 +491,9 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
     case displayPreviews(index:Int32, theme: PresentationTheme, strings: PresentationStrings, value: NotificationPeerExceptionSwitcher, selected: Bool)
     case showSender(index:Int32, theme: PresentationTheme, strings: PresentationStrings, value: NotificationPeerExceptionSwitcher, selected: Bool)
     case displayPreviewsHeader(index:Int32, theme: PresentationTheme, title: String)
+    /// The stories' "display author name" header: a stable id of its own, since a user's screen shows it together with
+    /// the message preview header (the list's merge requires unique ids).
+    case storySenderHeader(index:Int32, theme: PresentationTheme, title: String)
     case storyNotifications(index:Int32, theme: PresentationTheme, strings: PresentationStrings, value: NotificationPeerExceptionSwitcher, selected: Bool)
     case storyNotificationsHeader(index:Int32, theme: PresentationTheme, title: String)
     case soundModernHeader(index:Int32, theme: PresentationTheme, title: String)
@@ -510,6 +514,8 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
         case let .switcher(index, _, _, _, _):
             return index
         case let .displayPreviewsHeader(index, _, _):
+            return index
+        case let .storySenderHeader(index, _, _):
             return index
         case let .displayPreviews(index, _, _, _, _):
             return index
@@ -544,7 +550,7 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             return NotificationPeerExceptionSection.remove.rawValue
         case .switcher, .switcherHeader:
             return NotificationPeerExceptionSection.switcher.rawValue
-        case .displayPreviews, .displayPreviewsHeader, .showSender:
+        case .displayPreviews, .displayPreviewsHeader, .storySenderHeader, .showSender:
             return NotificationPeerExceptionSection.displayPreviews.rawValue
         case .storyNotifications, .storyNotificationsHeader:
             return NotificationPeerExceptionSection.storyNotifications.rawValue
@@ -575,6 +581,8 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             return .displayPreviews(mode)
         case .displayPreviewsHeader:
             return .displayPreviewsHeader
+        case .storySenderHeader:
+            return .storySenderHeader
         case let .showSender(_, _, _, mode, _):
             return .showSender(mode)
         case let .storyNotifications(_, _, _, mode, _):
@@ -608,7 +616,7 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
         let arguments = arguments as! NotificationPeerExceptionArguments
         switch self {
         case let .remove(_, _, strings):
-            return ItemListActionItem(presentationData: presentationData, title: strings.Notification_Exceptions_RemoveFromExceptions, kind: .generic, alignment: .center, sectionId: self.section, style: .blocks, action: {
+            return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: strings.Notification_Exceptions_RemoveFromExceptions, kind: .generic, alignment: .center, sectionId: self.section, style: .blocks, action: {
                 arguments.removeFromExceptions()
             })
         case let .switcher(_, _, strings, mode, selected):
@@ -619,7 +627,7 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             case .alwaysOff:
                 title = strings.Notification_Exceptions_AlwaysOff
             }
-            return ItemListCheckboxItem(presentationData: presentationData, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
                  arguments.selectMode(mode)
             })
         case let .switcherHeader(_, _, text):
@@ -632,7 +640,7 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             case .alwaysOff:
                 title = strings.Notification_Exceptions_MessagePreviewAlwaysOff
             }
-            return ItemListCheckboxItem(presentationData: presentationData, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
                 arguments.selectDisplayPreviews(value)
             })
         case let .showSender(_, _, strings, value, selected):
@@ -643,7 +651,7 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             case .alwaysOff:
                 title = strings.Notification_Exceptions_MessagePreviewAlwaysOff
             }
-            return ItemListCheckboxItem(presentationData: presentationData, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
                 arguments.selectHideStoriesSender(value)
             })
         case let .cloudHeader(_, text):
@@ -652,10 +660,12 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
         case let .uploadSound(_, text):
             let icon = PresentationResourcesItemList.uploadToneIcon(presentationData.theme)
-            return ItemListCheckboxItem(presentationData: presentationData, icon: icon, iconSize: nil, iconPlacement: .check, title: text, style: .left, textColor: .accent, checked: false, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, icon: icon, iconSize: nil, iconPlacement: .check, title: text, style: .left, textColor: .accent, checked: false, zeroSeparatorInsets: false, sectionId: self.section, action: {
                 arguments.upload()
             })
         case let .displayPreviewsHeader(_, _, text):
+            return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
+        case let .storySenderHeader(_, _, text):
             return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
         case let .storyNotifications(_, _, strings, value, selected):
             let title: String
@@ -665,7 +675,7 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
             case .alwaysOff:
                 title = strings.Notification_Exceptions_MessagePreviewAlwaysOff
             }
-            return ItemListCheckboxItem(presentationData: presentationData, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: title, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
                 arguments.selectStoriesMuted(value)
             })
         case let .storyNotificationsHeader(_, _, text):
@@ -675,15 +685,15 @@ private enum NotificationPeerExceptionEntry: ItemListNodeEntry {
         case let .soundClassicHeader(_, _, text):
             return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
         case let .none(_, _, _, text, selected):
-            return ItemListCheckboxItem(presentationData: presentationData, title: text, style: .left, checked: selected, zeroSeparatorInsets: true, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: text, style: .left, checked: selected, zeroSeparatorInsets: true, sectionId: self.section, action: {
                 arguments.selectSound(.none)
             })
         case let .default(_, _, _, text, selected):
-            return ItemListCheckboxItem(presentationData: presentationData, title: text, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: text, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
                 arguments.selectSound(.default)
             })
         case let .sound(_, _, _, text, sound, selected, canBeDeleted):
-            return ItemListCheckboxItem(presentationData: presentationData, title: text, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
+            return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: text, style: .left, checked: selected, zeroSeparatorInsets: false, sectionId: self.section, action: {
                 arguments.selectSound(sound)
             }, deleteAction: canBeDeleted ? {
                 arguments.deleteSound(sound, text)
@@ -734,7 +744,7 @@ private func notificationPeerExceptionEntries(presentationData: PresentationData
             index += 1
             
             if state.storiesMuted != .alwaysOff {
-                entries.append(.displayPreviewsHeader(index: index, theme: presentationData.theme, title: presentationData.strings.Notification_Exceptions_StoriesDisplayAuthorName))
+                entries.append(.storySenderHeader(index: index, theme: presentationData.theme, title: presentationData.strings.Notification_Exceptions_StoriesDisplayAuthorName))
                 index += 1
                 entries.append(.showSender(index: index, theme: presentationData.theme, strings: presentationData.strings, value: .alwaysOn, selected: state.storiesHideSender == .alwaysOn))
                 index += 1
@@ -1006,11 +1016,11 @@ public func notificationPeerExceptionController(
     
     let signal = combineLatest(queue: .mainQueue(), (updatedPresentationData?.signal ?? context.sharedContext.presentationData), context.engine.peers.notificationSoundList(), statePromise.get() |> distinctUntilChanged)
     |> map { presentationData, notificationSoundList, state -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        let leftNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Cancel), style: .regular, enabled: true, action: {
+        let leftNavigationButton = ItemListNavigationButton(content: .icon(.close), style: .regular, enabled: true, action: {
             arguments.cancel()
         })
         
-        let rightNavigationButton = ItemListNavigationButton(content: .text(state.canRemove || edit ? presentationData.strings.Common_Done : presentationData.strings.Notification_Exceptions_Add), style: .bold, enabled: true, action: {
+        let rightNavigationButton = ItemListNavigationButton(content: state.canRemove || edit ? .icon(.done) : .text(presentationData.strings.Notification_Exceptions_Add), style: .bold, enabled: true, action: {
             arguments.complete()
         })
         
@@ -1095,7 +1105,7 @@ public func notificationPeerExceptionController(
         
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
-        controller.present(standardTextAlertController(theme: AlertControllerTheme(presentationData: presentationData), title: presentationData.strings.PeerInfo_DeleteToneTitle, text: presentationData.strings.PeerInfo_DeleteToneText(title).string, actions: [
+        controller.present(textAlertController(context: context, title: presentationData.strings.PeerInfo_DeleteToneTitle, text: presentationData.strings.PeerInfo_DeleteToneText(title).string, actions: [
             TextAlertAction(type: .destructiveAction, title: presentationData.strings.Common_Delete, action: {
                 updateState { state in
                     var state = state
@@ -1116,7 +1126,7 @@ public func notificationPeerExceptionController(
                     break
                 }
             }),
-            TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_Cancel, action: {
+            TextAlertAction(type: .genericAction, title: presentationData.strings.Common_Cancel, action: {
             })
         ], parseMarkdown: true), in: .window(.root))
     }

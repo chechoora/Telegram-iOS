@@ -61,11 +61,11 @@ func chatHistoryViewForLocation(
         }
         return account.viewTracker.scheduledMessagesViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), additionalData: additionalData)
         |> map { view, updateType, initialData -> ChatHistoryViewUpdate in
-            let (cachedData, cachedDataMessages, readStateData) = extractAdditionalData(view: view, chatLocation: chatLocation)
+            let (cachedData, cachedDataMessages, readStateData, _) = extractAdditionalData(view: view, chatLocation: chatLocation)
             
             let combinedInitialData = ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData)
             
-            if view.isLoading {
+            if view.isLoading || (view.entries.isEmpty && (view.holeEarlier || view.holeLater)) {
                 return .Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
             }
 
@@ -135,9 +135,15 @@ func chatHistoryViewForLocation(
                 return combineLatest(signal, isPossibleIntroLoaded)
                 |> map { viewData, isPossibleIntroLoaded -> ChatHistoryViewUpdate in
                     let (view, updateType, initialData) = viewData
+                    var effectiveIsAddedToChatList = view.isAddedToChatList
                     
-                    let (cachedData, cachedDataMessages, readStateData) = extractAdditionalData(view: view, chatLocation: chatLocation)
-                    
+                    let (cachedData, cachedDataMessages, readStateData, peers) = extractAdditionalData(view: view, chatLocation: chatLocation)
+                    if case let .peer(peerId) = chatLocation, let channel = peers[peerId] as? TelegramChannel, let linkedCommunityId = channel.linkedCommunityId, let community = peers[linkedCommunityId] as? TelegramCommunity {
+                        if community.collapsedInDialogs == true {
+                            effectiveIsAddedToChatList = true
+                        }
+                    }
+                                        
                     let combinedInitialData = ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData)
                     
                     if !isPossibleIntroLoaded {
@@ -147,7 +153,7 @@ func chatHistoryViewForLocation(
                     if preloaded {
                         return .HistoryView(view: view, type: .Generic(type: updateType), scrollPosition: nil, flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
                     } else {
-                        if view.isLoading {
+                        if view.isLoading || (view.entries.isEmpty && (view.holeEarlier || view.holeLater)) {
                             return .Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
                         }
                         var scrollPosition: ChatHistoryViewScrollPosition?
@@ -161,7 +167,7 @@ func chatHistoryViewForLocation(
                             }
                         } else if case let .replyThread(message) = chatLocation, message.isMonoforumPost {
                             canScrollToRead = true
-                        } else if view.isAddedToChatList {
+                        } else if effectiveIsAddedToChatList {
                             canScrollToRead = true
                         } else {
                             canScrollToRead = false
@@ -212,10 +218,10 @@ func chatHistoryViewForLocation(
                                     }
                                 }
                             }
-                        } else if view.isAddedToChatList, tag == nil, let historyScrollState = (initialData?.storedInterfaceState).flatMap(_internal_decodeStoredChatInterfaceState).flatMap(ChatInterfaceState.parse)?.historyScrollState {
+                        } else if effectiveIsAddedToChatList, tag == nil, let historyScrollState = (initialData?.storedInterfaceState).flatMap(_internal_decodeStoredChatInterfaceState).flatMap(ChatInterfaceState.parse)?.historyScrollState {
                             scrollPosition = .positionRestoration(index: historyScrollState.messageIndex, relativeOffset: CGFloat(historyScrollState.relativeOffset))
                         } else {
-                            if let _ = chatLocation.peerId, !view.isAddedToChatList {
+                            if let _ = chatLocation.peerId, !effectiveIsAddedToChatList {
                                 if view.holeEarlier && view.entries.count <= 2 {
                                     fadeIn = true
                                     return .Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
@@ -231,8 +237,9 @@ func chatHistoryViewForLocation(
                         return .HistoryView(view: view, type: .Initial(fadeIn: fadeIn), scrollPosition: scrollPosition, flashIndicators: false, originalScrollPosition: nil, initialData: ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData), id: location.id)
                     }
                 }
-            case let .InitialSearch(searchLocationSubject, count, highlight, setupReply):
+            case let .InitialSearch(searchLocationSubject, count, highlight, setupReply, cachedAnchor):
                 var preloaded = false
+                var pinnedCachedAnchor = false
                 var fadeIn = false
                 
                 let signal: Signal<(MessageHistoryView, ViewUpdateType, InitialMessageHistoryData?), NoError>
@@ -240,13 +247,38 @@ func chatHistoryViewForLocation(
                 case let .index(index):
                     signal = account.viewTracker.aroundMessageHistoryViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), ignoreMessagesInTimestampRange: ignoreMessagesInTimestampRange, ignoreMessageIds: ignoreMessageIds, index: .message(index), anchorIndex: .message(index), count: count, trackHoles: trackHoles, ignoreRelatedChats: ignoreRelatedChats, fixedCombinedReadStates: nil, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, orderStatistics: orderStatistics, additionalData: additionalData, useRootInterfaceStateForThread: useRootInterfaceStateForThread)
                 case let .id(id):
-                    signal = account.viewTracker.aroundIdMessageHistoryViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), ignoreMessagesInTimestampRange: ignoreMessagesInTimestampRange, ignoreMessageIds: ignoreMessageIds, count: count, trackHoles: trackHoles, ignoreRelatedChats: ignoreRelatedChats, messageId: id, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, orderStatistics: orderStatistics, additionalData: additionalData, useRootInterfaceStateForThread: useRootInterfaceStateForThread)
+                    signal = account.viewTracker.aroundIdMessageHistoryViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), ignoreMessagesInTimestampRange: ignoreMessagesInTimestampRange, ignoreMessageIds: ignoreMessageIds, count: count, trackHoles: trackHoles, ignoreRelatedChats: ignoreRelatedChats, messageId: id, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, orderStatistics: orderStatistics, additionalData: additionalData, useRootInterfaceStateForThread: useRootInterfaceStateForThread, includeAnchorWhileLoading: cachedAnchor)
                 }
                 
                 return signal |> map { view, updateType, initialData -> ChatHistoryViewUpdate in
-                    let (cachedData, cachedDataMessages, readStateData) = extractAdditionalData(view: view, chatLocation: chatLocation)
+                    let (cachedData, cachedDataMessages, readStateData, _) = extractAdditionalData(view: view, chatLocation: chatLocation)
+                    
+                    // While the cached post is pinned, no update may report FillHole: the node would
+                    // restart the history as a navigation around a post that is still inside the hole.
+                    // The partial view reports the history as loading, so the tag views (profile warmup,
+                    // pinned messages) no longer start before the fill; this is a defence against the
+                    // channel poll's own hole operations and any other hole operation on the channel.
+                    // The subscription stays valid; the holes manager keeps filling regardless.
+                    let reportedGenericType: ChatHistoryViewUpdateType = pinnedCachedAnchor ? .Generic(type: .Generic) : .Generic(type: updateType)
                     
                     let combinedInitialData = ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData)
+                    
+                    if cachedAnchor, view.isAnchorOnlyWhileLoading, case let .message(anchorIndex) = view.anchorIndex {
+                        // The cached post, shown before its surroundings load. The first emission pins it;
+                        // later partial emissions (an edit of the post) are ordinary updates.
+                        if pinnedCachedAnchor {
+                            return .HistoryView(view: view, type: reportedGenericType, scrollPosition: nil, flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
+                        }
+                        pinnedCachedAnchor = true
+                        return .HistoryView(view: view, type: .Initial(fadeIn: false), scrollPosition: .pinnedAnchor(index: anchorIndex), flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
+                    }
+                    
+                    if cachedAnchor, pinnedCachedAnchor, view.isLoading, view.entries.isEmpty {
+                        // The pinned post was deleted while its surroundings were loading: apply the
+                        // empty loading view so the node removes the bubble and shows the placeholder
+                        // (a `.Loading` update would leave the stale bubble on screen).
+                        return .HistoryView(view: view, type: .Generic(type: .Generic), scrollPosition: nil, flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
+                    }
                     
                     if preloaded {
                         return .HistoryView(view: view, type: .Generic(type: updateType), scrollPosition: nil, flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
@@ -264,17 +296,24 @@ func chatHistoryViewForLocation(
                         if !view.entries.isEmpty {
                             let minIndex = max(0, targetIndex - count / 2)
                             let maxIndex = min(view.entries.count, targetIndex + count / 2)
-                            if minIndex == 0 && view.holeEarlier {
+                            if (minIndex == 0 && view.holeEarlier) || (maxIndex == view.entries.count && view.holeLater) {
+                                // The view is loaded around the post, but holes reach into the window, so it
+                                // cannot be shown yet: a joined channel's history, which the update stream fills
+                                // from the top, opened at an older feed post. The cached post is shown as for a
+                                // post inside a hole, pinned, until the window is complete.
+                                if cachedAnchor, let anchorOnly = view.anchorOnlyWhileLoading(), case let .message(anchorIndex) = anchorOnly.anchorIndex {
+                                    if pinnedCachedAnchor {
+                                        return .HistoryView(view: anchorOnly, type: reportedGenericType, scrollPosition: nil, flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
+                                    }
+                                    pinnedCachedAnchor = true
+                                    return .HistoryView(view: anchorOnly, type: .Initial(fadeIn: false), scrollPosition: .pinnedAnchor(index: anchorIndex), flashIndicators: false, originalScrollPosition: nil, initialData: combinedInitialData, id: location.id)
+                                }
                                 fadeIn = true
-                                return .Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
-                            }
-                            if maxIndex == view.entries.count && view.holeLater {
-                                fadeIn = true
-                                return .Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
+                                return .Loading(initialData: combinedInitialData, type: reportedGenericType)
                             }
                         } else if view.holeEarlier || view.holeLater {
                             fadeIn = true
-                            return .Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
+                            return .Loading(initialData: combinedInitialData, type: reportedGenericType)
                         }
                         
                         var reportUpdateType: ChatHistoryViewUpdateType = .Initial(fadeIn: fadeIn)
@@ -284,13 +323,20 @@ func chatHistoryViewForLocation(
                         
                         preloaded = true
                         
-                        return .HistoryView(view: view, type: reportUpdateType, scrollPosition: .index(subject: MessageHistoryScrollToSubject(index: anchorIndex, quote: searchLocationSubject.quote.flatMap { quote in MessageHistoryScrollToSubject.Quote(string: quote.string, offset: quote.offset) }, todoTaskId: searchLocationSubject.todoTaskId, setupReply: setupReply), position: .center(.bottom), directionHint: .Down, animated: false, highlight: highlight, displayLink: false, setupReply: setupReply), flashIndicators: false, originalScrollPosition: nil, initialData: ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData), id: location.id)
+                        if pinnedCachedAnchor, case let .message(anchorIndex) = view.anchorIndex {
+                            // The post is already on screen: apply the loaded view in place of the
+                            // partial one, without the hole-fill restart the node would otherwise run,
+                            // and keep the post where it is.
+                            return .HistoryView(view: view, type: .Generic(type: .Generic), scrollPosition: .keepInPlace(index: anchorIndex), flashIndicators: false, originalScrollPosition: nil, initialData: ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData), id: location.id)
+                        }
+                        
+                        return .HistoryView(view: view, type: reportUpdateType, scrollPosition: .index(subject: MessageHistoryScrollToSubject(index: anchorIndex, quote: searchLocationSubject.quote.flatMap { quote in MessageHistoryScrollToSubject.Quote(string: quote.string, offset: quote.offset) }, subject: searchLocationSubject.subject, setupReply: setupReply), position: .center(.bottom), directionHint: .Down, animated: false, highlight: highlight, displayLink: false, setupReply: setupReply), flashIndicators: false, originalScrollPosition: nil, initialData: ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData), id: location.id)
                     }
                 }
             case let .Navigation(index, anchorIndex, count, _):
                 var first = true
-                return account.viewTracker.aroundMessageHistoryViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), ignoreMessagesInTimestampRange: ignoreMessagesInTimestampRange, ignoreMessageIds: ignoreMessageIds, index: index, anchorIndex: anchorIndex, count: count, trackHoles: trackHoles, ignoreRelatedChats: ignoreRelatedChats, fixedCombinedReadStates: fixedCombinedReadStates, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, orderStatistics: orderStatistics, additionalData: additionalData, useRootInterfaceStateForThread: useRootInterfaceStateForThread) |> map { view, updateType, initialData -> ChatHistoryViewUpdate in
-                    let (cachedData, cachedDataMessages, readStateData) = extractAdditionalData(view: view, chatLocation: chatLocation)
+                return account.viewTracker.aroundMessageHistoryViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), ignoreMessagesInTimestampRange: ignoreMessagesInTimestampRange, ignoreMessageIds: ignoreMessageIds, index: index, anchorIndex: anchorIndex, count: count, trackHoles: trackHoles, ignoreRelatedChats: ignoreRelatedChats, fixedCombinedReadStates: fixedCombinedReadStates, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, orderStatistics: orderStatistics, additionalData: additionalData, useRootInterfaceStateForThread: useRootInterfaceStateForThread, keepingMessageIdsUnderHoles: location.keptMessageIds) |> map { view, updateType, initialData -> ChatHistoryViewUpdate in
+                    let (cachedData, cachedDataMessages, readStateData, _) = extractAdditionalData(view: view, chatLocation: chatLocation)
                     
                     let genericType: ViewUpdateType
                     if first {
@@ -307,11 +353,11 @@ func chatHistoryViewForLocation(
                 var first = true
                 return account.viewTracker.aroundMessageHistoryViewForLocation(context.chatLocationInput(for: chatLocation, contextHolder: chatLocationContextHolder), ignoreMessagesInTimestampRange: ignoreMessagesInTimestampRange, ignoreMessageIds: ignoreMessageIds, index: subject.index, anchorIndex: anchorIndex, count: 128, ignoreRelatedChats: ignoreRelatedChats, fixedCombinedReadStates: fixedCombinedReadStates, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, orderStatistics: orderStatistics, additionalData: additionalData, useRootInterfaceStateForThread: useRootInterfaceStateForThread)
                 |> map { view, updateType, initialData -> ChatHistoryViewUpdate in
-                    let (cachedData, cachedDataMessages, readStateData) = extractAdditionalData(view: view, chatLocation: chatLocation)
+                    let (cachedData, cachedDataMessages, readStateData, _) = extractAdditionalData(view: view, chatLocation: chatLocation)
                     
                     let combinedInitialData = ChatHistoryCombinedInitialData(initialData: initialData, buttonKeyboardMessage: view.topTaggedMessages.first, cachedData: cachedData, cachedDataMessages: cachedDataMessages, readStateData: readStateData)
                     
-                    if view.isLoading {
+                    if view.isLoading || (view.entries.isEmpty && (view.holeEarlier || view.holeLater)) {
                         return ChatHistoryViewUpdate.Loading(initialData: combinedInitialData, type: .Generic(type: updateType))
                     }
                     
@@ -332,10 +378,12 @@ func chatHistoryViewForLocation(
 private func extractAdditionalData(view: MessageHistoryView, chatLocation: ChatLocation) -> (
     cachedData: CachedPeerData?,
     cachedDataMessages: [MessageId: Message]?,
-    readStateData: [PeerId: ChatHistoryCombinedInitialReadStateData]?
+    readStateData: [PeerId: ChatHistoryCombinedInitialReadStateData]?,
+    peers: [PeerId: Peer]
 ) {
     var cachedData: CachedPeerData?
     var cachedDataMessages: [MessageId: Message] = [:]
+    var peers: [PeerId: Peer] = [:]
     var readStateData: [PeerId: ChatHistoryCombinedInitialReadStateData] = [:]
     var notificationSettings: PeerNotificationSettings?
         
@@ -355,6 +403,16 @@ private func extractAdditionalData(view: MessageHistoryView, chatLocation: ChatL
             case let .cachedPeerData(peerIdValue, value):
                 if chatLocation.peerId == peerIdValue {
                     cachedData = value
+                }
+            case let .peer(peerIdValue, value):
+                if chatLocation.peerId == peerIdValue, let value {
+                    peers[peerIdValue] = value
+                }
+            case let .cachedPeerDataPeers(peerIdValue, value):
+                if chatLocation.peerId == peerIdValue {
+                    for (peerId, peer) in value {
+                        peers[peerId] = peer
+                    }
                 }
             case let .cachedPeerDataMessages(peerIdValue, value):
                 if case .peer(peerIdValue) = chatLocation {
@@ -384,7 +442,7 @@ private func extractAdditionalData(view: MessageHistoryView, chatLocation: ChatL
         }
     }
         
-    return (cachedData, cachedDataMessages, readStateData)
+    return (cachedData, cachedDataMessages, readStateData, peers)
 }
 
 struct ReplyThreadInfo {
@@ -404,92 +462,117 @@ func fetchAndPreloadReplyThreadInfo(context: AccountContext, subject: ReplyThrea
     let message: Signal<ChatReplyThreadMessage, FetchChannelReplyThreadMessageError>
     switch subject {
     case .channelPost(let messageId), .groupMessage(let messageId):
-        message = context.engine.messages.fetchChannelReplyThreadMessage(messageId: messageId, atMessageId: atMessageId)
+        message = context.engine.messages.fetchChannelReplyThreadMessage(messageId: messageId, atMessageId: atMessageId?.id)
     }
     
     return message
     |> mapToSignal { replyThreadMessage -> Signal<ReplyThreadInfo, FetchChannelReplyThreadMessageError> in
-        let chatLocationContextHolder = Atomic<ChatLocationContextHolder?>(value: nil)
-        
-        let input: ChatHistoryLocationInput
-        var scrollToLowerBoundMessage: MessageIndex?
-        switch replyThreadMessage.initialAnchor {
-        case .automatic:
-            if let atMessageId = atMessageId {
-                input = ChatHistoryLocationInput(
-                    content: .InitialSearch(subject: MessageHistoryInitialSearchSubject(location: .id(atMessageId)), count: 40, highlight: true, setupReply: false),
-                    id: 0
-                )
-            } else {
-                input = ChatHistoryLocationInput(
-                    content: .Initial(count: 40),
-                    id: 0
-                )
-            }
-        case let .lowerBoundMessage(index):
+        return preloadReplyThreadInfo(context: context, replyThreadMessage: replyThreadMessage, subject: subject, atMessageId: atMessageId, preload: preload)
+    }
+}
+
+/// The preload half of `fetchAndPreloadReplyThreadInfo`, for a thread that is already fetched (a comment link
+/// resolves its thread before opening it).
+func preloadReplyThreadInfo(context: AccountContext, replyThreadMessage: ChatReplyThreadMessage, subject: ReplyThreadSubject, atMessageId: MessageId?, preload: Bool) -> Signal<ReplyThreadInfo, FetchChannelReplyThreadMessageError> {
+    let chatLocationContextHolder = Atomic<ChatLocationContextHolder?>(value: nil)
+    
+    let input: ChatHistoryLocationInput
+    var scrollToLowerBoundMessage: MessageIndex?
+    switch replyThreadMessage.initialAnchor {
+    case .automatic:
+        if let atMessageId = atMessageId {
             input = ChatHistoryLocationInput(
-                content: .Navigation(index: .message(index), anchorIndex: .message(index), count: 40, highlight: false),
+                content: .InitialSearch(subject: MessageHistoryInitialSearchSubject(location: .id(atMessageId)), count: 40, highlight: true, setupReply: false),
                 id: 0
             )
-            scrollToLowerBoundMessage = index
-        }
-        
-        if replyThreadMessage.isNotAvailable {
-            return .single(ReplyThreadInfo(
-                message: replyThreadMessage,
-                isChannelPost: replyThreadMessage.isChannelPost,
-                isEmpty: false,
-                scrollToLowerBoundMessage: nil,
-                contextHolder: chatLocationContextHolder
-            ))
-        }
-        
-        if preload {
-            let preloadSignal = preloadedChatHistoryViewForLocation(
-                input,
-                context: context,
-                chatLocation: .replyThread(message: replyThreadMessage),
-                subject: nil,
-                chatLocationContextHolder: chatLocationContextHolder,
-                fixedCombinedReadStates: nil,
-                tag: nil,
-                additionalData: []
-            )
-            return preloadSignal
-            |> map { historyView -> Bool? in
-                switch historyView {
-                case .Loading:
-                    return nil
-                case let .HistoryView(view, _, _, _, _, _, _):
-                    return view.entries.isEmpty
-                }
-            }
-            |> mapToSignal { value -> Signal<Bool, NoError> in
-                if let value = value {
-                    return .single(value)
-                } else {
-                    return .complete()
-                }
-            }
-            |> take(1)
-            |> map { isEmpty -> ReplyThreadInfo in
-                return ReplyThreadInfo(
-                    message: replyThreadMessage,
-                    isChannelPost: replyThreadMessage.isChannelPost,
-                    isEmpty: isEmpty,
-                    scrollToLowerBoundMessage: scrollToLowerBoundMessage,
-                    contextHolder: chatLocationContextHolder
-                )
-            }
-            |> castError(FetchChannelReplyThreadMessageError.self)
         } else {
-            return .single(ReplyThreadInfo(
+            input = ChatHistoryLocationInput(
+                content: .Initial(count: 40),
+                id: 0
+            )
+        }
+    case let .lowerBoundMessage(index):
+        input = ChatHistoryLocationInput(
+            content: .Navigation(index: .message(index), anchorIndex: .message(index), count: 40, highlight: false),
+            id: 0
+        )
+        scrollToLowerBoundMessage = index
+    }
+    
+    if replyThreadMessage.isNotAvailable {
+        return .single(ReplyThreadInfo(
+            message: replyThreadMessage,
+            isChannelPost: replyThreadMessage.isChannelPost,
+            isEmpty: false,
+            scrollToLowerBoundMessage: nil,
+            contextHolder: chatLocationContextHolder
+        ))
+    }
+    
+    if preload {
+        var channelMessage: Signal<Void, NoError> = .single(Void())
+        if case .channelPost = subject, let channelMessageId = replyThreadMessage.channelMessageId {
+            channelMessage = context.engine.messages.getMessagesLoadIfNecessary([channelMessageId], strategy: .cloud(skipLocal: false))
+            |> mapToSignal { result -> Signal<Void, GetMessagesError> in
+                switch result {
+                case .progress:
+                    return .never()
+                case .result:
+                    return .single(Void())
+                }
+            }
+            |> `catch` { _ -> Signal<Void, NoError> in
+                return .single(Void())
+            }
+        }
+        
+        let preloadSignal = preloadedChatHistoryViewForLocation(
+            input,
+            context: context,
+            chatLocation: .replyThread(message: replyThreadMessage),
+            subject: nil,
+            chatLocationContextHolder: chatLocationContextHolder,
+            fixedCombinedReadStates: nil,
+            tag: nil,
+            additionalData: []
+        )
+        return combineLatest(preloadSignal, channelMessage)
+        |> map { historyView, _ -> Bool? in
+            switch historyView {
+            case .Loading:
+                return nil
+            case let .HistoryView(view, _, _, _, _, _, _):
+                if view.isLoading || (view.entries.isEmpty && (view.holeEarlier || view.holeLater)) {
+                    return nil
+                }
+                return view.entries.isEmpty
+            }
+        }
+        |> mapToSignal { value -> Signal<Bool, NoError> in
+            if let value = value {
+                return .single(value)
+            } else {
+                return .complete()
+            }
+        }
+        |> take(1)
+        |> map { isEmpty -> ReplyThreadInfo in
+            return ReplyThreadInfo(
                 message: replyThreadMessage,
                 isChannelPost: replyThreadMessage.isChannelPost,
-                isEmpty: false,
+                isEmpty: isEmpty,
                 scrollToLowerBoundMessage: scrollToLowerBoundMessage,
                 contextHolder: chatLocationContextHolder
-            ))
+            )
         }
+        |> castError(FetchChannelReplyThreadMessageError.self)
+    } else {
+        return .single(ReplyThreadInfo(
+            message: replyThreadMessage,
+            isChannelPost: replyThreadMessage.isChannelPost,
+            isEmpty: false,
+            scrollToLowerBoundMessage: scrollToLowerBoundMessage,
+            contextHolder: chatLocationContextHolder
+        ))
     }
 }

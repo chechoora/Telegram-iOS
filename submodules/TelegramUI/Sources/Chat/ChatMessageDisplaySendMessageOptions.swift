@@ -4,7 +4,6 @@ import AsyncDisplayKit
 import ContextUI
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramNotices
 import ChatSendMessageActionUI
@@ -13,11 +12,26 @@ import TopMessageReactions
 import ReactionSelectionNode
 import ChatControllerInteraction
 import ChatSendAudioMessageContextPreview
+import TelegramUIPreferences
+import ChatTextInputPanelNode
 
 extension ChatSendMessageEffect {
     convenience init(_ effect: ChatSendMessageActionSheetController.SendParameters.Effect) {
         self.init(id: effect.id)
     }
+}
+
+// Builds the send-options rich preview when the composed/edited content will be sent as a rich
+// message — mirrors the real send gates (ChatControllerNode.swift for new messages,
+// ChatControllerLoadDisplayNode.swift for edits). A blockquote is entity-expressible but is also
+// shown through the rich preview (`.quotesRequireRichContent`), so a quote-bearing message previews
+// as a rich bubble. Returns nil for plain / quote-free entity-expressible content, empty content, or
+// when a media preview is already shown (media-preview-wins).
+private func makeRichTextSendPreview(context: AccountContext, content: ChatInputContent, mediaPreview: ChatSendMessageContextScreenMediaPreview?) -> ChatSendMessageContextScreenRichTextPreview? {
+    guard mediaPreview == nil, !content.isEmpty, !content.isEntityExpressible(options: [.quotesRequireRichContent]) else {
+        return nil
+    }
+    return ChatSendMessageRichTextPreview(context: context, instantPage: instantPage(from: content))
 }
 
 func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, node: ASDisplayNode, gesture: ContextGesture) {
@@ -71,15 +85,23 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
         }
     }
     
+    let alwaysUseAI = selfController.context.engine.data.get(
+        TelegramEngine.EngineData.Item.Peer.AiComposeStyle(id: peerId)
+    )
+    |> map { style -> TextProcessingAlwaysUseSettings? in
+        return style.flatMap(TextProcessingAlwaysUseSettings.init(chatStyle:))
+    }
+    
     let _ = (combineLatest(
         selfController.context.account.viewTracker.peerView(peerId) |> take(1),
         effectItems,
         availableMessageEffects,
         hasPremium,
         editMessages,
-        ChatSendMessageContextScreen.initialData(context: selfController.context, currentMessageEffectId: currentMessageEffect?.id)
+        ChatSendMessageContextScreen.initialData(context: selfController.context, currentMessageEffectId: currentMessageEffect?.id),
+        alwaysUseAI
     )
-    |> deliverOnMainQueue).startStandalone(next: { [weak selfController] peerView, effectItems, availableMessageEffects, hasPremium, editMessages, initialData in
+    |> deliverOnMainQueue).startStandalone(next: { [weak selfController] peerView, effectItems, availableMessageEffects, hasPremium, editMessages, initialData, alwaysUseAI in
         guard let selfController, let peer = peerViewMainPeer(peerView) else {
             return
         }
@@ -146,8 +168,8 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                 )),
                 hasEntityKeyboard: hasEntityKeyboard,
                 gesture: gesture,
-                sourceSendButton: node,
-                textInputView: textInputView,
+                sourceSendButton: node.view,
+                textInputSource: textInputView,
                 emojiViewProvider: selfController.chatDisplayNode.textInputPanelNode?.emojiViewProvider,
                 wallpaperBackgroundNode: selfController.chatDisplayNode.backgroundNode,
                 completion: { [weak selfController] in
@@ -173,7 +195,8 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                 },
                 reactionItems: nil,
                 availableMessageEffects: nil,
-                isPremium: hasPremium
+                isPremium: hasPremium,
+                richTextPreview: makeRichTextSendPreview(context: selfController.context, content: editMessage.inputState.content, mediaPreview: mediaPreview)
             )
             selfController.sendMessageActionsController = controller
             if layout.isNonExclusive {
@@ -211,6 +234,28 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     )
                 }
             }
+
+            // The chat's "Always use in this chat" AI rewrite, for a text the send button would rewrite: turned off here,
+            // or set up in the AI Editor, the same one the composer's AI button opens.
+            var aiRewrite: SendMessageActionSheetControllerParams.SendMessage.AIRewrite?
+            if mediaPreview == nil, selfController.chatDisplayNode.textInputPanelNode?.isAIEnabled == true, !(textInputView.attributedText?.string ?? "").isEmpty {
+                if case .customChatContents = selfController.presentationInterfaceState.subject {
+                } else {
+                    aiRewrite = SendMessageActionSheetControllerParams.SendMessage.AIRewrite(
+                        isOn: alwaysUseAI?.mode != nil,
+                        open: { [weak selfController] in
+                            // Once the menu has put the text back into the field.
+                            Queue.mainQueue().after(0.4) {
+                                selfController?.chatDisplayNode.openAICompose()
+                            }
+                        },
+                        turnOff: { [weak selfController] in
+                            // The note says what changed once the menu is gone.
+                            selfController?.chatDisplayNode.textInputPanelNode?.turnOffAlwaysAI(noticeDelay: 0.4)
+                        }
+                    )
+                }
+            }
             
             let controller = makeChatSendMessageActionSheetController(
                 initialData: initialData,
@@ -238,12 +283,13 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     currentPrice: nil,
                     hasTimers: false,
                     sendPaidMessageStars: selfController.presentationInterfaceState.sendPaidMessageStars,
-                    isMonoforum: selfController.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false
+                    isMonoforum: selfController.presentationInterfaceState.renderedPeer?.peer?.isMonoForum ?? false,
+                    aiRewrite: aiRewrite
                 )),
                 hasEntityKeyboard: hasEntityKeyboard,
                 gesture: gesture,
-                sourceSendButton: node,
-                textInputView: textInputView,
+                sourceSendButton: node.view,
+                textInputSource: textInputView,
                 emojiViewProvider: selfController.chatDisplayNode.textInputPanelNode?.emojiViewProvider,
                 wallpaperBackgroundNode: selfController.chatDisplayNode.backgroundNode,
                 completion: { [weak selfController] in
@@ -285,9 +331,15 @@ func chatMessageDisplaySendMessageOptions(selfController: ChatControllerImpl, no
                     }
                     selfController.push(c)
                 },
-                reactionItems: (!textInputView.text.isEmpty || mediaPreview != nil) ? effectItems : nil,
+                reactionItems: (!((textInputView.attributedText?.string ?? "").isEmpty) || mediaPreview != nil) ? effectItems : nil,
                 availableMessageEffects: availableMessageEffects,
-                isPremium: hasPremium
+                isPremium: hasPremium,
+                richTextPreview: {
+                    if case .customChatContents = selfController.presentationInterfaceState.subject {
+                        return nil
+                    }
+                    return makeRichTextSendPreview(context: selfController.context, content: selfController.presentationInterfaceState.interfaceState.composeInputState.content, mediaPreview: mediaPreview)
+                }()
             )
             selfController.sendMessageActionsController = controller
             if layout.isNonExclusive {

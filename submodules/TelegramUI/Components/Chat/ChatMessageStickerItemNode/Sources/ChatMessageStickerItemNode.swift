@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TextFormat
@@ -29,12 +28,44 @@ import ChatMessageActionButtonsNode
 import ChatMessageReactionsFooterContentNode
 import ChatSwipeToReplyRecognizer
 import ChatMessageSuggestedPostInfoNode
+import StaticGlassBackground
 
 private let nameFont = Font.medium(14.0)
 private let inlineBotPrefixFont = Font.regular(14.0)
 private let inlineBotNameFont = nameFont
 
 public class ChatMessageStickerItemNode: ChatMessageItemView {
+    // Bubble mode off: the reply and the forward header beside a sticker stand on glass drawn from images instead of
+    // the wallpaper's plates, and fade with the other panels in selection.
+    private var replyGlassView: StaticGlassBackgroundView?
+    private var forwardGlassView: StaticGlassBackgroundView?
+    
+    private func updateBubblelessInfoPlates(isGlass: Bool, replyFrame: CGRect?, forwardFrame: CGRect?, alpha: CGFloat, isDark: Bool) {
+        func update(_ view: inout StaticGlassBackgroundView?, frame: CGRect?) {
+            if isGlass, let frame {
+                let glassView: StaticGlassBackgroundView
+                if let current = view {
+                    glassView = current
+                } else {
+                    glassView = StaticGlassBackgroundView()
+                    glassView.isUserInteractionEnabled = false
+                    self.contextSourceNode.contentNode.view.insertSubview(glassView, at: 0)
+                    view = glassView
+                }
+                glassView.frame = frame
+                glassView.alpha = alpha
+                glassView.update(size: frame.size, cornerRadius: min(12.0, frame.height * 0.5), isDark: isDark, tint: .panel)
+            } else if let current = view {
+                view = nil
+                current.removeFromSuperview()
+            }
+        }
+        update(&self.replyGlassView, frame: replyFrame)
+        update(&self.forwardGlassView, frame: forwardFrame)
+        self.replyBackgroundContent?.isHidden = isGlass
+        self.forwardBackgroundContent?.isHidden = isGlass
+    }
+    
     public let contextSourceNode: ContextExtractedContentContainingNode
     private let containerNode: ContextControllerSourceNode
     public let imageNode: TransformImageNode
@@ -46,6 +77,8 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
     private var swipeToReplyFeedback: HapticFeedback?
     
     private var selectionNode: ChatMessageSelectionNode?
+    // Without bubbles: where the selection checkmark centres, from the last layout (nil with bubbles).
+    private var bubblelessSelectionCheckCenterY: CGFloat?
     private var deliveryFailedNode: ChatMessageDeliveryFailedNode?
     private var shareButtonNode: ChatMessageShareButton?
 
@@ -53,6 +86,10 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
     private let fetchDisposable = MetaDisposable()
     
     private var suggestedPostInfoNode: ChatMessageSuggestedPostInfoNode?
+    /// Without bubbles: the author's name and time over the first sticker of a run.
+    private var bubblelessHeaderNode: ChatMessageBubblelessHeaderNode?
+    /// Whether the time is hidden because the sticker has no bubble, so that it comes back with bubbles.
+    private var hidesStatusWithoutBubbles = false
     
     private var viaBotNode: TextNode?
     private let dateAndStatusNode: ChatMessageDateAndStatusNode
@@ -75,7 +112,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
     private var replyRecognizer: ChatSwipeToReplyRecognizer?
     private var currentSwipeAction: ChatControllerInteractionSwipeAction?
     
-    private var appliedForwardInfo: (Peer?, String?)?
+    private var appliedForwardInfo: ChatMessageAppliedForwardInfo?
 
     private var enableSynchronousImageApply: Bool = false
     
@@ -142,6 +179,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             guard let strongSelf = self else {
                 return false
             }
+            let location = strongSelf.pressLocation(location)
             if !strongSelf.imageNode.frame.contains(location) {
                 return false
             }
@@ -166,7 +204,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 return
             }
             
-            if let action = strongSelf.gestureRecognized(gesture: .longTap, location: location, recognizer: nil) {
+            if let action = strongSelf.gestureRecognized(gesture: .longTap, location: strongSelf.pressLocation(location), recognizer: nil) {
                 switch action {
                 case .action, .optionalAction:
                     break
@@ -192,6 +230,14 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
     
     required public init?(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+    
+    /// Without bubbles a long press anywhere across an incoming row acts on its sticker (spec 5.8).
+    private func pressLocation(_ location: CGPoint) -> CGPoint {
+        if let item = self.item, item.bubbleStyle.isBubbleless, !self.imageNode.frame.contains(location), self.containerNode.bounds.contains(location) {
+            return CGPoint(x: self.imageNode.frame.midX, y: self.imageNode.frame.midY)
+        }
+        return location
     }
     
     deinit {
@@ -229,7 +275,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     }
                 }
                 
-                if let item = strongSelf.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(item.message) {
+                if let item = strongSelf.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {
                     if strongSelf.imageNode.frame.contains(point) {
                         return .waitForDoubleTap
                     }
@@ -325,9 +371,6 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
 
             self.placeholderNode.updateAbsoluteRect(CGRect(origin: CGPoint(x: rect.minX + placeholderNode.frame.minX, y: rect.minY + placeholderNode.frame.minY), size: placeholderNode.frame.size), within: containerSize)
             
-            if let backgroundNode = self.backgroundNode {
-                backgroundNode.update(rect: CGRect(origin: CGPoint(x: rect.minX + self.placeholderNode.frame.minX, y: rect.minY + self.placeholderNode.frame.minY), size: self.placeholderNode.frame.size), within: containerSize, transition: .immediate)
-            }
             
             if let threadInfoNode = self.threadInfoNode {
                 var threadInfoNodeFrame = threadInfoNode.frame
@@ -361,31 +404,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 reactionButtonsNode.update(rect: rect, within: containerSize, transition: .immediate)
             }
             
-            if let replyBackgroundContent = self.replyBackgroundContent {
-                var replyBackgroundContentFrame = replyBackgroundContent.frame
-                replyBackgroundContentFrame.origin.x += rect.minX
-                replyBackgroundContentFrame.origin.y += rect.minY
-                
-                replyBackgroundContent.update(rect: rect, within: containerSize, transition: .immediate)
-            }
             
-            if let forwardBackgroundContent = self.forwardBackgroundContent {
-                var forwardBackgroundContentFrame = forwardBackgroundContent.frame
-                forwardBackgroundContentFrame.origin.x += rect.minX
-                forwardBackgroundContentFrame.origin.y += rect.minY
-                
-                forwardBackgroundContent.update(rect: rect, within: containerSize, transition: .immediate)
-            }
-        }
-    }
-    
-    override public func applyAbsoluteOffset(value: CGPoint, animationCurve: ContainedViewLayoutTransitionCurve, duration: Double) {
-        if let backgroundNode = self.backgroundNode {
-            backgroundNode.offset(value: value, animationCurve: animationCurve, duration: duration)
-        }
-        
-        if let reactionButtonsNode = self.reactionButtonsNode {
-            reactionButtonsNode.offset(value: value, animationCurve: animationCurve, duration: duration)
         }
     }
     
@@ -439,6 +458,8 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         let currentForwardInfo = self.appliedForwardInfo
         
         let makeSuggestedPostInfoNodeLayout: ChatMessageSuggestedPostInfoNode.AsyncLayout = ChatMessageSuggestedPostInfoNode.asyncLayout(self.suggestedPostInfoNode)
+        // Made only while the node shows a header (none with bubbles); a new one is laid out without a node.
+        let bubblelessHeaderLayout = self.bubblelessHeaderNode.map { ChatMessageBubblelessHeaderNode.asyncLayout($0) }
         
         func continueAsyncLayout(_ weakSelf: Weak<ChatMessageStickerItemNode>, _ item: ChatMessageItem, _ params: ListViewItemLayoutParams, _ mergedTop: ChatMessageMerge, _ mergedBottom: ChatMessageMerge, _ dateHeaderAtBottom: ChatMessageHeaderSpec) -> (ListViewItemNodeLayout, (ListViewItemUpdateAnimation, ListViewItemApply, Bool) -> Void) {
             let accessibilityData = ChatMessageAccessibilityData(item: item, isSelected: nil)
@@ -456,7 +477,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             
             var textLayoutAndApply: (TextNodeLayout, () -> TextNode)?
             var isEmoji = false
-            if item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(item.message) {
+            if item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {
                 let attributedText = NSAttributedString(string: item.message.text, font: item.presentationData.messageEmojiFont, textColor: .black)
                 textLayoutAndApply = textLayout(TextNodeLayoutArguments(attributedString: attributedText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: params.width, height: 90.0), alignment: .natural))
                 
@@ -513,8 +534,18 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 hasAvatar = false
             }
             
-            if hasAvatar {
-                avatarInset = layoutConstants.avatarDiameter
+            // Without bubbles a person's messages in a chat with them carry their avatar (see `ChatMessageItemImpl`): the row
+            // keeps the avatar column clear.
+            if item.bubbleStyle.isBubbleless, chatMessageBubblelessPrivateChatHasAvatar(style: item.bubbleStyle, isPreview: item.presentationData.isPreview, chatPeer: item.message.peers[item.message.id.peerId].flatMap({ EnginePeer($0) })) {
+                hasAvatar = true
+            }
+            
+            // Without bubbles an incoming sticker lines up with the text column (less the image's transparent inset).
+            let isBubbleless = item.bubbleStyle.isBubbleless
+            if isBubbleless {
+                avatarInset = chatMessageBubblelessStickerInset(hasAvatarColumn: hasAvatar, edgeInset: layoutConstants.bubble.edgeInset, contentInsetLeft: layoutConstants.bubble.contentInsets.left, transparentInset: 10.0)
+            } else if hasAvatar {
+                avatarInset = layoutConstants.avatarInset
             } else {
                 avatarInset = 0.0
             }
@@ -571,7 +602,14 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 }
             }
             
+            // Without bubbles there is no share button beside an incoming sticker: sharing stays in the menu.
+            if isBubbleless {
+                needsShareButton = false
+            }
             if let subject = item.associatedData.subject, case .messageOptions = subject {
+                needsShareButton = false
+            }
+            if Namespaces.Message.allEphemeral.contains(item.message.id.namespace) || Namespaces.Message.allWelcomeMessages.contains(item.message.id.namespace) {
                 needsShareButton = false
             }
             
@@ -629,9 +667,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 } else if let attribute = attribute as? ViewCountMessageAttribute {
                     viewCount = attribute.count
                 } else if let attribute = attribute as? ReplyThreadMessageAttribute, case .peer = item.chatLocation {
-                    if let channel = item.message.peers[item.message.id.peerId] as? TelegramChannel, case .group = channel.info {
-                        dateReplies = Int(attribute.count)
-                    }
+                    dateReplies = chatMessageDateReplyCount(message: item.message, attribute: attribute)
                 } else if let attribute = attribute as? PaidStarsMessageAttribute, item.message.id.peerId.namespace == Namespaces.Peer.CloudChannel {
                     starsCount = attribute.stars.value
                 }
@@ -643,7 +679,17 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             } else {
                 dateFormat = .regular
             }
-            let dateText = stringForMessageTimestampStatus(accountPeerId: item.context.account.peerId, message: item.message, dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, format: dateFormat, associatedData: item.associatedData)
+            let dateText = stringForMessageTimestampStatus(context: item.context, message: EngineMessage(item.message), dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, format: dateFormat, associatedData: item.associatedData)
+
+            // Without bubbles a sticker is headed by the rule text is (the first of a run, every post of a channel without
+            // profiles, never in a secret chat) with the header text messages have: the name, just the time and a post's
+            // views; who signed a post is in its context menu.
+            var bubblelessHeader: (size: CGSize, nameHeight: CGFloat, apply: () -> ChatMessageBubblelessHeaderNode)?
+            if isBubbleless && chatMessageBubblelessHeadsRow(isMergedWithPrevious: mergedTop.merged, isChannelPostWithoutProfiles: chatMessageBubblelessIsChannelPostWithoutProfiles(chatPeer: item.message.peers[item.message.id.peerId].flatMap({ EnginePeer($0) })), chatPeerId: item.message.id.peerId), let author = item.message.author ?? item.message.peers[item.message.id.peerId] {
+                let headerDateText = stringForMessageTimestampStatus(context: item.context, message: EngineMessage(item.message), dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, format: .regular, associatedData: item.associatedData, ignoreAuthor: true)
+                let column = chatMessageBubblelessColumn(baseWidth: params.width - params.leftInset - params.rightInset, leftInset: params.leftInset, hasAvatarColumn: hasAvatar, inSelection: false, deliveryFailedInset: 0.0, hasSideButtons: false, widthFill: layoutConstants.bubble.maximumWidthFill)
+                bubblelessHeader = (bubblelessHeaderLayout ?? ChatMessageBubblelessHeaderNode.asyncLayout(nil))(item, EnginePeer(author), headerDateText, (item.message.attributes.first(where: { $0 is ViewCountMessageAttribute }) as? ViewCountMessageAttribute)?.count, column.width)
+            }
             
             var isReplyThread = false
             if case .replyThread = item.chatLocation {
@@ -657,7 +703,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 impressionCount: viewCount,
                 dateText: dateText,
                 type: statusType,
-                layoutInput: .standalone(reactionSettings: shouldDisplayInlineDateReactions(message: item.message, isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) ? ChatMessageDateAndStatusNode.StandaloneReactionSettings() : nil),
+                layoutInput: .standalone(reactionSettings: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) ? ChatMessageDateAndStatusNode.StandaloneReactionSettings() : nil),
                 constrainedSize: CGSize(width: params.width, height: CGFloat.greatestFiniteMagnitude),
                 availableReactions: item.associatedData.availableReactions,
                 savedMessageTags: item.associatedData.savedMessageTags,
@@ -671,7 +717,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 starsCount: starsCount,
                 isPinned: item.message.tags.contains(.pinned) && !item.associatedData.isInPinnedListMode && !isReplyThread,
                 hasAutoremove: item.message.isSelfExpiring,
-                canViewReactionList: canViewMessageReactionList(message: item.message),
+                canViewReactionList: canViewMessageReactionList(message: EngineMessage(item.message)),
                 animationCache: item.controllerInteraction.presentationContext.animationCache,
                 animationRenderer: item.controllerInteraction.presentationContext.animationRenderer
             ))
@@ -703,14 +749,15 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 }
             }
             
-            var replyMessage: Message?
+            var replyMessage: EngineRawMessage?
             var replyForward: QuotedReplyMessageAttribute?
             var replyQuote: (quote: EngineMessageReplyQuote, isQuote: Bool)?
-            var replyTodoItemId: Int32?
-            var replyStory: StoryId?
+            var replyInnerSubject: EngineMessageReplyInnerSubject?
+            var replyStory: EngineStoryId?
+            var replyIsLoading = false
+            var inlineBotNameString: String?
             for attribute in item.message.attributes {
                 if let attribute = attribute as? InlineBotMessageAttribute {
-                    var inlineBotNameString: String?
                     if let peerId = attribute.peerId, let bot = item.message.peers[peerId] as? TelegramUser {
                         inlineBotNameString = bot.addressName
                     } else {
@@ -733,20 +780,31 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     if case let .replyThread(replyThreadMessage) = item.chatLocation, Int32(clamping: replyThreadMessage.threadId) == replyAttribute.messageId.id {
                     } else {
                         replyMessage = item.message.associatedMessages[replyAttribute.messageId]
+                        if replyMessage == nil {
+                            replyIsLoading = item.context.account.viewTracker.pendingMessageReferences.hasLoadingReferences(messageId: item.message.id)
+                        }
                     }
                     replyQuote = replyAttribute.quote.flatMap { ($0, replyAttribute.isQuote) }
-                    replyTodoItemId = replyAttribute.todoItemId
+                    replyInnerSubject = replyAttribute.innerSubject
                 } else if let attribute = attribute as? QuotedReplyMessageAttribute {
                     replyForward = attribute
                 } else if let attribute = attribute as? ReplyStoryAttribute {
                     replyStory = attribute.storyId
+                    if item.message.associatedStories[attribute.storyId] == nil {
+                        replyIsLoading = item.context.account.viewTracker.pendingMessageReferences.hasLoadingReferences(messageId: item.message.id)
+                    }
                 } else if let attribute = attribute as? ReplyMarkupMessageAttribute, attribute.flags.contains(.inline), !attribute.rows.isEmpty {
                     replyMarkup = attribute
                 }
             }
             
-            var hasReply = replyMessage != nil || replyForward != nil || replyStory != nil
-            if case let .peer(peerId) = item.chatLocation, (peerId == replyMessage?.id.peerId || item.message.threadId == 1), let channel = item.message.peers[item.message.id.peerId] as? TelegramChannel, channel.isForumOrMonoForum, item.message.associatedThreadInfo != nil {
+            // A suspicious sender's buttons are not shown, as their links are not.
+            if item.associatedData.isSuspiciousPeer && item.message.effectivelyIncoming(item.context.account.peerId) {
+                replyMarkup = nil
+            }
+            
+            var hasReply = replyMessage != nil || replyForward != nil || replyStory != nil || replyIsLoading
+            if case let .peer(peerId) = item.chatLocation, (peerId == replyMessage?.id.peerId || item.message.threadId == 1), let peer = item.message.peers[item.message.id.peerId], peer.isForumOrMonoForum, item.message.associatedThreadInfo != nil {
                 if let threadId = item.message.threadId, let replyMessage = replyMessage, Int64(replyMessage.id.id) == threadId {
                     hasReply = false
                 }
@@ -766,7 +824,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 ))*/
             }
             
-            if hasReply, (replyMessage != nil || replyForward != nil || replyStory != nil) {
+            if hasReply, (replyMessage != nil || replyForward != nil || replyStory != nil || replyIsLoading) {
                 replyInfoApply = makeReplyInfoLayout(ChatMessageReplyInfoNode.Arguments(
                     presentationData: item.presentationData,
                     strings: item.presentationData.strings,
@@ -775,8 +833,10 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     message: replyMessage,
                     replyForward: replyForward,
                     quote: replyQuote,
-                    todoItemId: replyTodoItemId,
+                    innerSubject: replyInnerSubject,
                     story: replyStory,
+                    isSummarized: false,
+                    isLoading: replyIsLoading,
                     parentMessage: item.message,
                     constrainedSize: CGSize(width: availableWidth, height: CGFloat.greatestFiniteMagnitude),
                     animationCache: item.controllerInteraction.presentationContext.animationCache,
@@ -810,7 +870,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             
             let contentHeight = max(imageSize.height, layoutConstants.image.minDimensions.height)
             
-            var forwardSource: Peer?
+            var forwardSource: EnginePeer?
             var forwardAuthorSignature: String?
             var forwardPsaType: String?
             
@@ -819,26 +879,13 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             if !ignoreForward, let forwardInfo = item.message.forwardInfo {
                 forwardPsaType = forwardInfo.psaType
                 
-                if let source = forwardInfo.source {
-                    forwardSource = source
-                    if let authorSignature = forwardInfo.authorSignature {
-                        forwardAuthorSignature = authorSignature
-                    } else if let forwardInfoAuthor = forwardInfo.author, forwardInfoAuthor.id != source.id {
-                        forwardAuthorSignature = EnginePeer(forwardInfoAuthor).displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
-                    } else {
-                        forwardAuthorSignature = nil
-                    }
-                } else {
-                    if let currentForwardInfo = currentForwardInfo, forwardInfo.author == nil && currentForwardInfo.0 != nil {
-                        forwardSource = nil
-                        forwardAuthorSignature = currentForwardInfo.0.flatMap(EnginePeer.init)?.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
-                    } else {
-                        forwardSource = forwardInfo.author
-                        forwardAuthorSignature = forwardInfo.authorSignature
-                    }
-                }
+                let resolvedForwardInfo = chatMessageForwardInfoDisplay(forwardInfo: forwardInfo, messageId: item.message.id, previouslyApplied: currentForwardInfo, peerDisplayTitle: { peer in
+                    return peer.displayTitle(strings: item.presentationData.strings, displayOrder: item.presentationData.nameDisplayOrder)
+                })
+                forwardSource = resolvedForwardInfo.source
+                forwardAuthorSignature = resolvedForwardInfo.authorSignature
                 let availableForwardWidth = max(60.0, availableWidth + 6.0)
-                forwardInfoSizeApply = makeForwardInfoLayout(item.context, item.presentationData, item.presentationData.strings, .standalone, forwardSource, forwardAuthorSignature, forwardPsaType, nil, CGSize(width: availableForwardWidth, height: CGFloat.greatestFiniteMagnitude))
+                forwardInfoSizeApply = makeForwardInfoLayout(item.context, item.presentationData, item.presentationData.strings, .standalone, forwardSource, forwardAuthorSignature, forwardPsaType == nil ? inlineBotNameString : nil, forwardPsaType, nil, CGSize(width: availableForwardWidth, height: CGFloat.greatestFiniteMagnitude))
             }
             
             var needsReplyBackground = false
@@ -856,7 +903,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             var maxContentWidth = imageSize.width
             var actionButtonsFinalize: ((CGFloat) -> (CGSize, (_ animation: ListViewItemUpdateAnimation) -> ChatMessageActionButtonsNode))?
             if let replyMarkup = replyMarkup {
-                let (minWidth, buttonsLayout) = actionButtonsLayout(item.context, item.presentationData.theme, item.presentationData.chatBubbleCorners, item.presentationData.strings, item.controllerInteraction.presentationContext.backgroundNode, replyMarkup, [:], item.message, baseWidth)
+                let (minWidth, buttonsLayout) = actionButtonsLayout(item.context, item.presentationData.theme, item.presentationData.chatBubbleCorners, item.presentationData.strings, item.controllerInteraction.presentationContext.backgroundNode, replyMarkup, [:], EngineMessage(item.message), baseWidth)
                 maxContentWidth = max(maxContentWidth, minWidth)
                 actionButtonsFinalize = buttonsLayout
             } else if incoming, let attribute = item.message.attributes.first(where: { $0 is SuggestedPostMessageAttribute }) as? SuggestedPostMessageAttribute, attribute.state == nil {
@@ -866,13 +913,13 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                 }
                 
                 var buttonDeclineValue: UInt8 = 0
-                let buttonDecline = MemoryBuffer(data: Data(bytes: &buttonDeclineValue, count: 1))
+                let buttonDecline = EngineMemoryBuffer(data: Data(bytes: &buttonDeclineValue, count: 1))
                 var buttonApproveValue: UInt8 = 1
-                let buttonApprove = MemoryBuffer(data: Data(bytes: &buttonApproveValue, count: 1))
+                let buttonApprove = EngineMemoryBuffer(data: Data(bytes: &buttonApproveValue, count: 1))
                 var buttonSuggestChangesValue: UInt8 = 2
-                let buttonSuggestChanges = MemoryBuffer(data: Data(bytes: &buttonSuggestChangesValue, count: 1))
-                
-                let customInfos: [MemoryBuffer: ChatMessageActionButtonsNode.CustomInfo] = [
+                let buttonSuggestChanges = EngineMemoryBuffer(data: Data(bytes: &buttonSuggestChangesValue, count: 1))
+
+                let customInfos: [EngineMemoryBuffer: ChatMessageActionButtonsNode.CustomInfo] = [
                     buttonDecline: ChatMessageActionButtonsNode.CustomInfo(
                         isEnabled: true,
                         icon: .suggestedPostReject
@@ -896,16 +943,16 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     ReplyMarkupMessageAttribute(
                         rows: [
                             ReplyMarkupRow(buttons: [
-                                ReplyMarkupButton(title: item.presentationData.strings.Chat_PostApproval_Message_ActionReject, titleWhenForwarded: nil, action: .callback(requiresPassword: false, data: buttonDecline)),
-                                ReplyMarkupButton(title: item.presentationData.strings.Chat_PostApproval_Message_ActionApprove, titleWhenForwarded: nil, action: .callback(requiresPassword: false, data: buttonApprove))
+                                ReplyMarkupButton(title: item.presentationData.strings.Chat_PostApproval_Message_ActionReject, titleWhenForwarded: nil, action: .callback(requiresPassword: false, data: buttonDecline), style: ReplyMarkupButton.Style(color: .danger, iconFileId: nil)),
+                                ReplyMarkupButton(title: item.presentationData.strings.Chat_PostApproval_Message_ActionApprove, titleWhenForwarded: nil, action: .callback(requiresPassword: false, data: buttonApprove), style: ReplyMarkupButton.Style(color: .success, iconFileId: nil))
                             ]),
                             ReplyMarkupRow(buttons: [
-                                ReplyMarkupButton(title: item.presentationData.strings.Chat_PostApproval_Message_ActionSuggestChanges, titleWhenForwarded: nil, action: .callback(requiresPassword: false, data: buttonSuggestChanges))
+                                ReplyMarkupButton(title: item.presentationData.strings.Chat_PostApproval_Message_ActionSuggestChanges, titleWhenForwarded: nil, action: .callback(requiresPassword: false, data: buttonSuggestChanges), style: nil)
                             ])
                         ],
                         flags: [],
                         placeholder: nil
-                ), customInfos, item.message, baseWidth)
+                ), customInfos, EngineMessage(item.message), baseWidth)
                 maxContentWidth = max(maxContentWidth, minWidth)
                 actionButtonsFinalize = buttonsLayout
             }
@@ -916,7 +963,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             }
             
             let reactions: ReactionsMessageAttribute
-            if shouldDisplayInlineDateReactions(message: item.message, isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
+            if shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) {
                 reactions = ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
             } else {
                 reactions = mergedMessageReactions(attributes: item.message.attributes, isTags: item.message.areReactionsTags(accountPeerId: item.context.account.peerId)) ?? ReactionsMessageAttribute(canViewList: false, isTags: false, reactions: [], recentPeers: [], topPeers: [])
@@ -934,12 +981,13 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     availableReactions: item.associatedData.availableReactions,
                     savedMessageTags: item.associatedData.savedMessageTags,
                     reactions: reactions,
-                    message: item.message,
+                    message: EngineMessage(item.message),
                     associatedData: item.associatedData,
                     accountPeer: item.associatedData.accountPeer,
                     isIncoming: item.message.effectivelyIncoming(item.context.account.peerId),
                     constrainedWidth: maxReactionsWidth,
-                    centerAligned: false
+                    centerAligned: false,
+                    colorType: item.presentationData.chatBubbleCorners.bubbleMode ? .freeform : .incoming
                 ))
                 maxContentWidth = max(maxContentWidth, minWidth)
                 reactionButtonsFinalize = buttonsLayout
@@ -973,6 +1021,13 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             if let suggestedPostInfoNodeLayout {
                 additionalTopHeight += 4.0 + suggestedPostInfoNodeLayout.0.height + 8.0
             }
+            var bubblelessHeaderOriginY: CGFloat = 0.0
+            if let bubblelessHeader {
+                bubblelessHeaderOriginY = additionalTopHeight + chatMessageBubblelessStickerHeaderSpacing.above
+                additionalTopHeight += chatMessageBubblelessStickerHeaderSpacing.above + bubblelessHeader.size.height + chatMessageBubblelessStickerHeaderSpacing.below
+            }
+            // Without bubbles the time is in the header (or the menu); it stays by the reactions when there are some.
+            let hidesStatusForBubbleless = isBubbleless && dateReactionsAndPeers.reactions.isEmpty
             layoutSize.height += additionalTopHeight
             imageFrame.origin.y += additionalTopHeight
             
@@ -1047,12 +1102,77 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                         transition = .animated(duration: duration, curve: .spring)
                     }
                     
-                    strongSelf.appliedForwardInfo = (forwardSource, forwardAuthorSignature)
+                    strongSelf.appliedForwardInfo = ChatMessageAppliedForwardInfo(messageId: item.message.id, source: forwardSource, authorSignature: forwardAuthorSignature)
                     strongSelf.updateAccessibilityData(accessibilityData)
                     
                     strongSelf.updateAttachedDateHeader(hasDate: dateHeaderAtBottom.hasDate, hasPeer: dateHeaderAtBottom.hasTopic)
                     
                     transition.updateFrame(node: strongSelf.imageNode, frame: updatedImageFrame)
+                    
+                    if let bubblelessHeader {
+                        let headerNode = bubblelessHeader.apply()
+                        let headerFrame = CGRect(origin: CGPoint(x: updatedImageFrame.minX + innerImageInset, y: bubblelessHeaderOriginY), size: bubblelessHeader.size)
+                        if headerNode !== strongSelf.bubblelessHeaderNode {
+                            strongSelf.bubblelessHeaderNode?.removeFromSupernode()
+                            strongSelf.bubblelessHeaderNode = headerNode
+                            // Without bubbles a sticker lifts without its name and time, which would sit under the reaction picker.
+                            strongSelf.contextSourceNode.willUpdateIsExtractedToContextPreview = { [weak strongSelf] isExtractedToContextPreview, transition in
+                                guard let strongSelf, let headerNode = strongSelf.bubblelessHeaderNode else {
+                                    return
+                                }
+                                transition.updateAlpha(node: headerNode, alpha: isExtractedToContextPreview ? 0.0 : 1.0)
+                            }
+                            strongSelf.contextSourceNode.contentNode.addSubnode(headerNode)
+                            headerNode.frame = headerFrame
+                        } else {
+                            transition.updateFrame(node: headerNode, frame: headerFrame)
+                        }
+                    } else if let headerNode = strongSelf.bubblelessHeaderNode {
+                        strongSelf.bubblelessHeaderNode = nil
+                        strongSelf.contextSourceNode.willUpdateIsExtractedToContextPreview = nil
+                        headerNode.removeFromSupernode()
+                    }
+                    // The run's avatar header starts where the avatar, centred on the lead, has its top.
+                    var bubblelessAvatarBandTrim: CGFloat = 0.0
+                    if let bubblelessHeader, hasAvatar {
+                        bubblelessAvatarBandTrim = bubblelessHeaderOriginY + chatMessageBubblelessLeadCenterY(nameFont: ChatMessageBubblelessHeaderNode.nameFont(presentationData: item.presentationData), firstLineFont: item.presentationData.bubblelessIncomingBodyFont, nameHeight: bubblelessHeader.nameHeight) - chatMessageAvatarHeaderSize * 0.5
+                    }
+                    if strongSelf.stickyHeaderBandTrim != bubblelessAvatarBandTrim {
+                        strongSelf.stickyHeaderBandTrim = bubblelessAvatarBandTrim
+                    }
+                    // Without bubbles the selection checkmark centres on the lead, or on the sticker's first 35pt (spec 5.8).
+                    var bubblelessSelectionCheckCenterY: CGFloat?
+                    if !item.presentationData.chatBubbleCorners.bubbleMode {
+                        if let bubblelessHeader {
+                            bubblelessSelectionCheckCenterY = chatMessageBubblelessCheckCenterY(.lead(centerY: bubblelessHeaderOriginY + chatMessageBubblelessLeadCenterY(nameFont: ChatMessageBubblelessHeaderNode.nameFont(presentationData: item.presentationData), firstLineFont: item.presentationData.bubblelessIncomingBodyFont, nameHeight: bubblelessHeader.nameHeight)))
+                        } else {
+                            bubblelessSelectionCheckCenterY = chatMessageBubblelessCheckCenterY(.bubble(updatedImageFrame))
+                        }
+                    }
+                    if strongSelf.bubblelessSelectionCheckCenterY != bubblelessSelectionCheckCenterY {
+                        strongSelf.bubblelessSelectionCheckCenterY = bubblelessSelectionCheckCenterY
+                    }
+                    // Without bubbles a selected sticker stands on a rounded band too (spec 5.8, 3.3 #4); its highlight keeps
+                    // master's overlay on the sticker.
+                    var bubblelessRowBandInputs: ChatMessageBubblelessRowBandInputs?
+                    if !item.presentationData.chatBubbleCorners.bubbleMode {
+                        let selectedNeighbors = chatMessageBubblelessBandSelectedNeighbors(inSelection: item.content.isInSelection, above: dateHeaderAtBottom.selectedAbove, below: dateHeaderAtBottom.selectedBelow, previous: strongSelf.bubblelessRowBandInputs)
+                        bubblelessRowBandInputs = ChatMessageBubblelessRowBandInputs(nameTop: bubblelessHeader != nil ? bubblelessHeaderOriginY : nil, selectedAbove: selectedNeighbors.above, selectedBelow: selectedNeighbors.below, hasSelectionBand: true, hasHighlightBand: false)
+                    }
+                    if strongSelf.bubblelessRowBandInputs != bubblelessRowBandInputs {
+                        strongSelf.bubblelessRowBandInputs = bubblelessRowBandInputs
+                        if bubblelessRowBandInputs == nil {
+                            strongSelf.removeBubblelessRowBands()
+                        }
+                    }
+                    if !item.presentationData.chatBubbleCorners.bubbleMode {
+                        // A row laid out in selection (one scrolled into view) takes this layout's check centre and band
+                        // here: its selection was updated before they existed.
+                        if let selectionNode = strongSelf.selectionNode {
+                            strongSelf.updateSelectionNodeLayout(selectionNode, size: selectionNode.frame.size, leftInset: strongSelf.safeInsets.left)
+                        }
+                        strongSelf.updateBubblelessSelectionBand(isSelected: strongSelf.selectionNode?.selected ?? false, contentShift: strongSelf.subnodeTransform.m41, previousContentShift: strongSelf.subnodeTransform.m41, animated: false)
+                    }
                     strongSelf.enableSynchronousImageApply = true
                     imageApply()
                     strongSelf.enableSynchronousImageApply = false
@@ -1102,6 +1222,12 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     dateAndStatusApply(animation)
                     if case .customChatContents = item.associatedData.subject {
                         strongSelf.dateAndStatusNode.isHidden = true
+                    } else if hidesStatusForBubbleless {
+                        strongSelf.hidesStatusWithoutBubbles = true
+                        strongSelf.dateAndStatusNode.isHidden = true
+                    } else if strongSelf.hidesStatusWithoutBubbles {
+                        strongSelf.hidesStatusWithoutBubbles = false
+                        strongSelf.dateAndStatusNode.isHidden = false
                     }
                     
                     if let updatedShareButtonNode = updatedShareButtonNode {
@@ -1118,7 +1244,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                                 strongSelf?.openQuickShare(node: node, gesture: gesture)
                             }
                         }
-                        let buttonSize = updatedShareButtonNode.update(presentationData: item.presentationData, controllerInteraction: item.controllerInteraction, chatLocation: item.chatLocation, subject: item.associatedData.subject, message: item.message, account: item.context.account)
+                        let buttonSize = updatedShareButtonNode.update(presentationData: item.presentationData, controllerInteraction: item.controllerInteraction, chatLocation: item.chatLocation, subject: item.associatedData.subject, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId)
                         let shareButtonFrame = CGRect(origin: CGPoint(x: baseShareButtonFrame.minX, y: baseShareButtonFrame.maxY - buttonSize.height), size: buttonSize)
                         transition.updateFrame(node: updatedShareButtonNode, frame: shareButtonFrame)
                     } else if let shareButtonNode = strongSelf.shareButtonNode {
@@ -1268,12 +1394,6 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     if let backgroundContent = strongSelf.replyBackgroundContent, let replyBackgroundFrame {
                         backgroundContent.cornerRadius = 4.0
                         backgroundContent.frame = replyBackgroundFrame
-                        if let (rect, containerSize) = strongSelf.absoluteRect {
-                            var backgroundFrame = backgroundContent.frame
-                            backgroundFrame.origin.x += rect.minX
-                            backgroundFrame.origin.y += rect.minY
-                            backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-                        }
                     }
                     
                     if let backgroundContent = strongSelf.forwardBackgroundContent, let forwardBackgroundFrame {
@@ -1289,12 +1409,6 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                         }
                         
                         backgroundContent.frame = forwardBackgroundFrame
-                        if let (rect, containerSize) = strongSelf.absoluteRect {
-                            var backgroundFrame = backgroundContent.frame
-                            backgroundFrame.origin.x += rect.minX
-                            backgroundFrame.origin.y += rect.minY
-                            backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-                        }
                         
                         if let forwardInfoNode = strongSelf.forwardInfoNode {
                             forwardBackgroundMaskNode.frame = backgroundContent.bounds.offsetBy(dx: forwardInfoNode.frame.minX - backgroundContent.frame.minX, dy: forwardInfoNode.frame.minY - backgroundContent.frame.minY)
@@ -1326,6 +1440,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     strongSelf.forwardInfoNode?.alpha = panelsAlpha
                     strongSelf.replyBackgroundContent?.alpha = panelsAlpha
                     strongSelf.forwardBackgroundContent?.alpha = panelsAlpha
+                    strongSelf.updateBubblelessInfoPlates(isGlass: !item.presentationData.chatBubbleCorners.bubbleMode, replyFrame: replyBackgroundFrame, forwardFrame: forwardBackgroundFrame, alpha: panelsAlpha, isDark: item.presentationData.theme.theme.overallDarkAppearance)
                     
                     if isFailed {
                         let deliveryFailedNode: ChatMessageDeliveryFailedNode
@@ -1511,7 +1626,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     case let .optionalAction(f):
                         f()
                     case let .openContextMenu(openContextMenu):
-                        if canAddMessageReactions(message: item.message) {
+                        if canAddMessageReactions(message: EngineMessage(item.message)) {
                             item.controllerInteraction.updateMessageReaction(openContextMenu.tapMessage, .default, false, nil)
                         } else {
                             item.controllerInteraction.openMessageContextMenu(openContextMenu.tapMessage, openContextMenu.selectAll, self, openContextMenu.subFrame, nil, nil)
@@ -1587,8 +1702,10 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                                         return
                                     }
                                 }
+                                item.controllerInteraction.feedForwardHeaderTapped?(item.message.id)
                                 item.controllerInteraction.navigateToMessage(item.message.id, sourceMessageId, NavigateToMessageParams(timestamp: nil, quote: nil))
                             } else if let peer = forwardInfo.source ?? forwardInfo.author {
+                                item.controllerInteraction.feedForwardHeaderTapped?(item.message.id)
                                 item.controllerInteraction.openPeer(EnginePeer(peer), peer is TelegramUser ? .info(nil) : .chat(textInputState: nil, subject: nil, peekData: nil), nil, .default)
                             } else if let _ = forwardInfo.authorSignature {
                                 item.controllerInteraction.displayMessageTooltip(item.message.id, item.presentationData.strings.Conversation_ForwardAuthorHiddenTooltip, false, forwardInfoNode, nil)
@@ -1663,7 +1780,8 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         var leftOffset: CGFloat = 0.0
         var swipeOffset: CGFloat = 45.0
         if let item = self.item, item.content.effectivelyIncoming(item.context.account.peerId, associatedData: item.associatedData) {
-            offset = -24.0
+            // Without bubbles the reply icon comes in where it does beside text.
+            offset = item.bubbleStyle == .bubble ? -24.0 : chatMessageBubblelessReplySwipeOffset
             leftOffset = -10.0
         } else {
             offset = 10.0
@@ -1795,10 +1913,19 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         return super.hitTest(point, with: event)
     }
     
+    private func updateSelectionNodeLayout(_ selectionNode: ChatMessageSelectionNode, size: CGSize, leftInset: CGFloat) {
+        if let item = self.item, !item.presentationData.chatBubbleCorners.bubbleMode {
+            selectionNode.updateLayout(size: size, leftInset: leftInset, checkX: chatMessageBubblelessSelectionCheckX, checkCenterY: self.bubblelessSelectionCheckCenterY)
+        } else {
+            selectionNode.updateLayout(size: size, leftInset: leftInset)
+        }
+    }
+    
     override public func updateSelectionState(animated: Bool) {
         guard let item = self.item else {
             return
         }
+        let previousContentShift = self.subnodeTransform.m41
         
         if case let .replyThread(replyThreadMessage) = item.chatLocation, replyThreadMessage.effectiveTopId == item.message.id {
             return
@@ -1806,7 +1933,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         
         let incoming = item.content.effectivelyIncoming(item.context.account.peerId, associatedData: item.associatedData)
         var isEmoji = false
-        if let item = self.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(item.message) {
+        if let item = self.item, item.presentationData.largeEmoji && messageIsEligibleForLargeEmoji(EngineMessage(item.message)) {
             isEmoji = true
         }
 
@@ -1827,27 +1954,33 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         if let forwardBackgroundContent = self.forwardBackgroundContent {
             transition.updateAlpha(node: forwardBackgroundContent, alpha: panelsAlpha)
         }
+        for glassView in [self.replyGlassView, self.forwardGlassView] {
+            if let glassView {
+                transition.updateAlpha(layer: glassView.layer, alpha: panelsAlpha)
+            }
+        }
         
         if let selectionState = item.controllerInteraction.selectionState {
             let selected = selectionState.selectedIds.contains(item.message.id)
 
-            let offset: CGFloat = incoming ? 42.0 : 0.0
+            let offset: CGFloat = chatMessageSelectionContentOffset(incoming: incoming, bubbleMode: item.presentationData.chatBubbleCorners.bubbleMode)
             
             if let selectionNode = self.selectionNode {
                 let selectionFrame = CGRect(origin: CGPoint(x: -offset, y: 0.0), size: CGSize(width: self.contentBounds.size.width, height: self.contentBounds.size.height))
                 selectionNode.frame = selectionFrame
-                selectionNode.updateLayout(size: selectionFrame.size, leftInset: self.safeInsets.left)
+                self.updateSelectionNodeLayout(selectionNode, size: selectionFrame.size, leftInset: self.safeInsets.left)
                 selectionNode.updateSelected(selected, animated: animated)
+                selectionNode.updateTheme(wallpaper: item.presentationData.theme.wallpaper, theme: item.presentationData.theme.theme, bubbleMode: item.presentationData.chatBubbleCorners.bubbleMode)
                 self.subnodeTransform = CATransform3DMakeTranslation(offset, 0.0, 0.0);
             } else {
-                let selectionNode = ChatMessageSelectionNode(wallpaper: item.presentationData.theme.wallpaper, theme: item.presentationData.theme.theme, toggle: { [weak self] value in
+                let selectionNode = ChatMessageSelectionNode(wallpaper: item.presentationData.theme.wallpaper, theme: item.presentationData.theme.theme, bubbleMode: item.presentationData.chatBubbleCorners.bubbleMode, toggle: { [weak self] value in
                     if let strongSelf = self, let item = strongSelf.item {
                         item.controllerInteraction.toggleMessagesSelection([item.message.id], value)
                     }
                 })
                 let selectionFrame = CGRect(origin: CGPoint(x: -offset, y: 0.0), size: CGSize(width: self.contentBounds.size.width, height: self.contentBounds.size.height))
                 selectionNode.frame = selectionFrame
-                selectionNode.updateLayout(size: selectionFrame.size, leftInset: self.safeInsets.left)
+                self.updateSelectionNodeLayout(selectionNode, size: selectionFrame.size, leftInset: self.safeInsets.left)
                 self.addSubnode(selectionNode)
                 self.selectionNode = selectionNode
                 selectionNode.updateSelected(selected, animated: false)
@@ -1903,6 +2036,10 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
                     self.replyBackgroundContent?.layer.animateAlpha(from: previousAlpha, to: alpha, duration: 0.3)
                 }
             }
+        }
+        
+        if self.bubblelessRowBandInputs != nil || !item.presentationData.chatBubbleCorners.bubbleMode {
+            self.updateBubblelessSelectionBand(isSelected: self.selectionNode?.selected ?? false, contentShift: self.subnodeTransform.m41, previousContentShift: previousContentShift, animated: animated)
         }
     }
     
@@ -2160,18 +2297,18 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
     }
     
     public final class AnimationTransitionReplyPanel {
-        public let titleNode: ASDisplayNode
-        public let textNode: ASDisplayNode
-        public let lineNode: ASDisplayNode
-        public let imageNode: ASDisplayNode
+        public let titleView: UIView
+        public let textView: UIView
+        public let lineView: UIView
+        public let imageView: UIView?
         public let relativeSourceRect: CGRect
         public let relativeTargetRect: CGRect
 
-        public init(titleNode: ASDisplayNode, textNode: ASDisplayNode, lineNode: ASDisplayNode, imageNode: ASDisplayNode, relativeSourceRect: CGRect, relativeTargetRect: CGRect) {
-            self.titleNode = titleNode
-            self.textNode = textNode
-            self.lineNode = lineNode
-            self.imageNode = imageNode
+        public init(titleView: UIView, textView: UIView, lineView: UIView, imageView: UIView?, relativeSourceRect: CGRect, relativeTargetRect: CGRect) {
+            self.titleView = titleView
+            self.textView = textView
+            self.lineView = lineView
+            self.imageView = imageView
             self.relativeSourceRect = relativeSourceRect
             self.relativeTargetRect = relativeTargetRect
         }
@@ -2181,10 +2318,10 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         if let replyInfoNode = self.replyInfoNode {
             let localRect = self.contextSourceNode.contentNode.view.convert(sourceReplyPanel.relativeSourceRect, to: replyInfoNode.view)
             let mappedPanel = ChatMessageReplyInfoNode.TransitionReplyPanel(
-                titleNode: sourceReplyPanel.titleNode,
-                textNode: sourceReplyPanel.textNode,
-                lineNode: sourceReplyPanel.lineNode,
-                imageNode: sourceReplyPanel.imageNode,
+                titleView: sourceReplyPanel.titleView,
+                textView: sourceReplyPanel.textView,
+                lineView: sourceReplyPanel.lineView,
+                imageView: sourceReplyPanel.imageView,
                 relativeSourceRect: sourceReplyPanel.relativeSourceRect,
                 relativeTargetRect: sourceReplyPanel.relativeTargetRect
             )
@@ -2197,6 +2334,13 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
             if let forwardBackgroundContent = self.forwardBackgroundContent {
                 transition.animatePositionAdditive(layer: forwardBackgroundContent.layer, offset: offset)
                 forwardBackgroundContent.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
+            }
+            // Bubble mode off: the glass plates stand in for the backgrounds above.
+            for glassView in [self.replyGlassView, self.forwardGlassView] {
+                if let glassView {
+                    transition.animatePositionAdditive(layer: glassView.layer, offset: offset)
+                    glassView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
+                }
             }
         }
     }
@@ -2218,7 +2362,7 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         item.controllerInteraction.openMessageContextMenu(item.message, false, self, self.imageNode.frame, nil, nil)
     }
     
-    override public func targetForStoryTransition(id: StoryId) -> UIView? {
+    override public func targetForStoryTransition(id: EngineStoryId) -> UIView? {
         guard let item = self.item else {
             return nil
         }
@@ -2323,5 +2467,13 @@ public class ChatMessageStickerItemNode: ChatMessageItemView {
         }
         
         return nil
+    }
+}
+
+extension ChatMessageStickerItemNode: ChatMessageBubblelessStickySelectionCheck {
+    public func updateBubblelessSelectionVisibleTop(_ visibleTop: CGFloat) {
+        if let selectionNode = self.selectionNode {
+            selectionNode.updateVisibleTop(visibleTop - selectionNode.frame.minY)
+        }
     }
 }

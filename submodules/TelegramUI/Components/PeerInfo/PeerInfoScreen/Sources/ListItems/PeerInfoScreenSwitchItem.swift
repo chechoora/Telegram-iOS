@@ -86,6 +86,11 @@ private final class PeerInfoScreenSwitchItemNode: PeerInfoScreenItemNode {
             guard let strongSelf = self, let item = strongSelf.item else {
                 return false
             }
+            if strongSelf.lockedButtonNode != nil {
+                // A locked switch: the same path as tapping it (the lock's explanation), never a toggle.
+                strongSelf.lockedButtonPressed()
+                return true
+            }
             let value = !strongSelf.switchNode.isOn
             item.toggled?(value)
             return true
@@ -120,6 +125,9 @@ private final class PeerInfoScreenSwitchItemNode: PeerInfoScreenItemNode {
             self.switchNode.isUserInteractionEnabled = false
             if self.lockedButtonNode == nil {
                 let lockedButtonNode = HighlightableButtonNode()
+                // The row's element speaks for the locked switch (and activates as this button does).
+                lockedButtonNode.accessibilityElementsHidden = true
+                lockedButtonNode.isAccessibilityElement = false
                 self.lockedButtonNode = lockedButtonNode
                 self.insertSubnode(lockedButtonNode, aboveSubnode: self.switchNode)
                 lockedButtonNode.addTarget(self, action: #selector(self.lockedButtonPressed), forControlEvents: .touchUpInside)
@@ -164,11 +172,15 @@ private final class PeerInfoScreenSwitchItemNode: PeerInfoScreenItemNode {
         self.activateArea.accessibilityLabel = item.text
         self.activateArea.accessibilityValue = item.value ? presentationData.strings.VoiceOver_Common_On : presentationData.strings.VoiceOver_Common_Off
         self.activateArea.accessibilityHint = presentationData.strings.VoiceOver_Common_SwitchHint
+        self.activateArea.accessibilityTraits = .button
+        // The row's element toggles; the switch itself would be a second, unlabelled element.
+        self.switchNode.view.accessibilityElementsHidden = true
+        self.switchNode.view.isAccessibilityElement = false
         
         let textSize = self.textNode.updateLayout(CGSize(width: width - leftInset - rightInset, height: .greatestFiniteMagnitude))
-        let textFrame = CGRect(origin: CGPoint(x: leftInset, y: 12.0), size: textSize)
+        let textFrame = CGRect(origin: CGPoint(x: leftInset, y: 16.0), size: textSize)
         
-        let height = textSize.height + 24.0
+        let height = textSize.height + 32.0
         
         if let icon = item.icon {
             if self.iconNode.supernode == nil {
@@ -199,7 +211,7 @@ private final class PeerInfoScreenSwitchItemNode: PeerInfoScreenItemNode {
             self.lockedButtonNode?.frame = switchFrame
             
             if let lockedIconNode = self.lockedIconNode, let icon = lockedIconNode.image {
-                lockedIconNode.frame = CGRect(origin: CGPoint(x: switchFrame.minX + 10.0 + UIScreenPixel, y: switchFrame.minY + 9.0), size: icon.size)
+                lockedIconNode.frame = CGRect(origin: CGPoint(x: switchFrame.minX + 16.0 - UIScreenPixel, y: switchFrame.minY + 8.0), size: icon.size)
             }
         }
         
@@ -207,7 +219,7 @@ private final class PeerInfoScreenSwitchItemNode: PeerInfoScreenItemNode {
         let hasTopCorners = hasCorners && topItem == nil
         let hasBottomCorners = hasCorners && bottomItem == nil
         
-        self.maskNode.image = hasCorners ? PresentationResourcesItemList.cornersImage(presentationData.theme, top: hasTopCorners, bottom: hasBottomCorners) : nil
+        self.maskNode.image = hasCorners ? PresentationResourcesItemList.cornersImage(presentationData.theme, top: hasTopCorners, bottom: hasBottomCorners, glass: true) : nil
         self.maskNode.frame = CGRect(origin: CGPoint(x: safeInsets.left, y: 0.0), size: CGSize(width: width - safeInsets.left - safeInsets.right, height: height))
         self.bottomSeparatorNode.isHidden = hasBottomCorners
         
@@ -215,7 +227,9 @@ private final class PeerInfoScreenSwitchItemNode: PeerInfoScreenItemNode {
         self.selectionNode.update(size: CGSize(width: width, height: height + highlightNodeOffset), theme: presentationData.theme, transition: transition)
         transition.updateFrame(node: self.selectionNode, frame: CGRect(origin: CGPoint(x: 0.0, y: -highlightNodeOffset), size: CGSize(width: width, height: height + highlightNodeOffset)))
         
-        transition.updateFrame(node: self.bottomSeparatorNode, frame: CGRect(origin: CGPoint(x: sideInset, y: height - UIScreenPixel), size: CGSize(width: width - sideInset, height: UIScreenPixel)))
+        let separatorRightInset: CGFloat = 16.0
+        
+        transition.updateFrame(node: self.bottomSeparatorNode, frame: CGRect(origin: CGPoint(x: sideInset, y: height - UIScreenPixel), size: CGSize(width: width - sideInset - separatorRightInset, height: UIScreenPixel)))
         transition.updateAlpha(node: self.bottomSeparatorNode, alpha: bottomItem == nil ? 0.0 : 1.0)
         
         self.activateArea.frame = CGRect(origin: CGPoint(x: safeInsets.left, y: 0.0), size: CGSize(width: width - safeInsets.left - safeInsets.right, height: height))

@@ -23,9 +23,8 @@ import PhoneNumberFormat
 import UndoUI
 import GalleryUI
 import PeerAvatarGalleryUI
-import Postbox
-import ShareController
 import ContextUI
+import AlertComponent
 
 private enum DeviceContactInfoAction {
     case sendMessage
@@ -84,6 +83,7 @@ private enum DeviceContactInfoEntryTag: Equatable, ItemListItemTag {
     case birthday
     case editingPhone(Int64)
     case note
+    case invite
     
     func isEqual(to other: ItemListItemTag) -> Bool {
         return self == (other as? DeviceContactInfoEntryTag)
@@ -410,7 +410,7 @@ private enum DeviceContactInfoEntry: ItemListNodeEntry {
                 if let context = arguments.context as? ShareControllerAppAccountContext {
                     itemContext = .accountContext(context.context)
                 } else {
-                    itemContext = .other(accountPeerId: arguments.context.accountPeerId, postbox: arguments.context.stateManager.postbox, network: arguments.context.stateManager.network)
+                    itemContext = .other(accountPeerId: arguments.context.accountPeerId, stateManager: arguments.context.stateManager)
                 }
                 return ItemListAvatarAndNameInfoItem(itemContext: itemContext, presentationData: presentationData, dateTimeFormat: dateTimeFormat, mode: .contact, peer: peer, presence: nil, label: jobSummary, memberCount: nil, state: state, sectionId: self.section, style: arguments.isPlain ? .plain : .blocks(withTopInset: false, withExtendedBottomInset: true), editingNameUpdated: { editingName in
                     arguments.updateEditingName(editingName)
@@ -426,7 +426,7 @@ private enum DeviceContactInfoEntry: ItemListNodeEntry {
             case let .invite(_, _, title):
                 return ItemListActionItem(presentationData: presentationData, title: title, kind: .generic, alignment: .natural, sectionId: self.section, style: arguments.isPlain ? .plain : .blocks, action: {
                     arguments.performAction(.invite)
-                })
+                }, tag: DeviceContactInfoEntryTag.invite)
             case let .createContact(_, _, title):
                 return ItemListActionItem(presentationData: presentationData, title: title, kind: .generic, alignment: .natural, sectionId: self.section, style: arguments.isPlain ? .plain : .blocks, action: {
                     arguments.performAction(.createContact)
@@ -846,7 +846,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
         var peerPhoneNumber: String?
         var firstName = contactData.basicData.firstName
         var lastName = contactData.basicData.lastName
-        if let peer = peer as? TelegramUser {
+        if case let .user(peer) = peer {
             firstName = peer.firstName ?? ""
             lastName = peer.lastName ?? ""
             if let phone = peer.phone {
@@ -887,6 +887,8 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
     actionsDisposable.add(addContactDisposable)
     
     var displayCopyContextMenuImpl: ((DeviceContactInfoEntryTag, String) -> Void)?
+    var presentInGlobalOverlayImpl: ((ViewController) -> Void)?
+    var findItemNodeImpl: (((ListViewItemNode) -> Bool) -> ListViewItemNode?)?
     
     let presentationData = environment.presentationData
     let callImpl: (String) -> Void = { number in
@@ -910,24 +912,54 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
         let _ = (user
         |> deliverOnMainQueue).start(next: { user in
             if let user = user, let phone = user.phone, formatPhoneNumber(phone) == formatPhoneNumber(number) {
-                let controller = ActionSheetController(presentationData: presentationData)
-                let dismissAction: () -> Void = { [weak controller] in
-                    controller?.dismissAnimated()
+                let telegramCall: () -> Void = {
+                    context.requestCall(peerId: user.id, isVideo: false, completion: {})
                 }
-                controller.setItemGroups([
-                    ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: presentationData.strings.UserInfo_TelegramCall, action: {
-                            dismissAction()
-                            context.requestCall(peerId: user.id, isVideo: false, completion: {})
-                        }),
-                        ActionSheetButtonItem(title: presentationData.strings.UserInfo_PhoneCall, action: {
-                            dismissAction()
-                            context.sharedContext.applicationBindings.openUrl("tel:\(formatPhoneNumber(number).replacingOccurrences(of: " ", with: ""))")
-                        }),
-                    ]),
-                    ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-                ])
-                presentControllerImpl?(controller, ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
+                let phoneCall: () -> Void = {
+                    context.sharedContext.applicationBindings.openUrl("tel:\(formatPhoneNumber(number).replacingOccurrences(of: " ", with: ""))")
+                }
+                
+                let sourceNode = findItemNodeImpl?({ itemNode in
+                    if let itemNode = itemNode as? ItemListTextWithLabelItemNode, let itemTag = itemNode.tag as? DeviceContactInfoEntryTag, case .info = itemTag, itemNode.item?.text == number {
+                        return true
+                    }
+                    return false
+                })
+                guard let sourceNode else {
+                    let alertController = AlertScreen(
+                        configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+                        text: formatPhoneNumber(number),
+                        actions: [
+                            AlertScreen.Action(title: presentationData.strings.UserInfo_TelegramCall, type: .default, action: telegramCall),
+                            AlertScreen.Action(title: presentationData.strings.UserInfo_PhoneCall, type: .default, action: phoneCall),
+                            AlertScreen.Action(title: presentationData.strings.Common_Cancel)
+                        ],
+                        updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                    )
+                    presentControllerImpl?(alertController, nil)
+                    return
+                }
+                
+                var items: [ContextMenuItem] = []
+                items.append(.action(ContextMenuActionItem(text: presentationData.strings.UserInfo_TelegramCall, icon: { theme in
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Call"), color: theme.contextMenu.primaryColor)
+                }, action: { _, f in
+                    f(.default)
+                    telegramCall()
+                })))
+                items.append(.action(ContextMenuActionItem(text: presentationData.strings.UserInfo_PhoneCall, icon: { theme in
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/PhoneCall"), color: theme.contextMenu.primaryColor)
+                }, action: { _, f in
+                    f(.default)
+                    phoneCall()
+                })))
+                let contextController = makeContextController(
+                    presentationData: presentationData,
+                    source: .reference(DeviceContactInfoContextReferenceContentSource(sourceView: sourceNode.view)),
+                    items: .single(ContextController.Items(content: .list(items))),
+                    gesture: nil
+                )
+                presentInGlobalOverlayImpl?(contextController)
             } else {
                 context.sharedContext.applicationBindings.openUrl("tel:\(formatPhoneNumber(number).replacingOccurrences(of: " ", with: ""))")
             }
@@ -939,11 +971,11 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
     var shareViaException = false
     switch subject {
     case let .vcard(peer, id, data):
-        contactData = .single((peer.flatMap(EnginePeer.init), id, data))
+        contactData = .single((peer, id, data))
     case let .filter(peer, id, data, _):
-        contactData = .single((peer.flatMap(EnginePeer.init), id, data))
+        contactData = .single((peer, id, data))
     case let .create(peer, data, share, shareViaExceptionValue, _):
-        contactData = .single((peer.flatMap(EnginePeer.init), nil, data))
+        contactData = .single((peer, nil, data))
         isShare = share
         shareViaException = shareViaExceptionValue
     }
@@ -1019,28 +1051,54 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
                 if subject.contactData.basicData.phoneNumbers.count == 1 {
                     inviteAction(subject.contactData.basicData.phoneNumbers[0].value)
                 } else {
-                    let controller = ActionSheetController(presentationData: presentationData)
-                    let dismissAction: () -> Void = { [weak controller] in
-                        controller?.dismissAnimated()
+                    let sourceNode = findItemNodeImpl?({ itemNode in
+                        if let itemNode = itemNode as? ItemListItemNode, let itemTag = itemNode.tag as? DeviceContactInfoEntryTag, itemTag == .invite {
+                            return true
+                        }
+                        return false
+                    })
+                    if let sourceNode {
+                        var items: [ContextMenuItem] = []
+                        for phoneNumber in subject.contactData.basicData.phoneNumbers {
+                            items.append(.action(ContextMenuActionItem(text: formatPhoneNumber(phoneNumber.value), icon: { theme in
+                                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/PhoneCall"), color: theme.contextMenu.primaryColor)
+                            }, action: { _, f in
+                                f(.default)
+                                inviteAction(phoneNumber.value)
+                            })))
+                        }
+                        let contextController = makeContextController(
+                            presentationData: presentationData,
+                            source: .reference(DeviceContactInfoContextReferenceContentSource(sourceView: sourceNode.view)),
+                            items: .single(ContextController.Items(content: .list(items))),
+                            gesture: nil
+                        )
+                        presentInGlobalOverlayImpl?(contextController)
+                    } else {
+                        var actions: [AlertScreen.Action] = []
+                        for phoneNumber in subject.contactData.basicData.phoneNumbers {
+                            actions.append(AlertScreen.Action(id: phoneNumber.value, title: formatPhoneNumber(phoneNumber.value), type: .default, action: {
+                                inviteAction(phoneNumber.value)
+                            }))
+                        }
+                        actions.append(AlertScreen.Action(title: presentationData.strings.Common_Cancel))
+                        let alertController = AlertScreen(
+                            configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+                            title: presentationData.strings.Contacts_InviteToTelegram,
+                            text: "",
+                            actions: actions,
+                            updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                        )
+                        presentControllerImpl?(alertController, nil)
                     }
-                    var items: [ActionSheetItem] = []
-                    for phoneNumber in subject.contactData.basicData.phoneNumbers {
-                        items.append(ActionSheetButtonItem(title: formatPhoneNumber(phoneNumber.value), action: {
-                            dismissAction()
-                            inviteAction(phoneNumber.value)
-                        }))
-                    }
-                    
-                    controller.setItemGroups([
-                        ActionSheetItemGroup(items: items),
-                        ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-                    ])
-                    presentControllerImpl?(controller, ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
                 }
             case .createContact:
-                pushControllerImpl?(deviceContactInfoController(context: context, environment: environment, subject: .create(peer: subject.peer, contactData: subject.contactData, isSharing: false, shareViaException: false, completion: { peer, stableId, contactData in
+                guard let accountContext = (context as? ShareControllerAppAccountContext)?.context else {
+                    return
+                }
+                pushControllerImpl?(accountContext.sharedContext.makeNewContactScreen(context: accountContext, peer: subject.peer, firstName: subject.contactData.basicData.firstName, lastName: subject.contactData.basicData.lastName, phoneNumber: subject.contactData.basicData.phoneNumbers.first?.value, shareViaException: false, contactData: subject.contactData, completion: { _, _, _ in
                     dismissImpl?(false)
-                }), completed: nil, cancelled: nil))
+                }))
             case .addToExisting:
                 addToExistingImpl?()
             case .sendMessage:
@@ -1090,7 +1148,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
             case .vcard:
                 break
             case .filter, .create:
-                leftNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Cancel), style: .regular, enabled: true, action: {
+                leftNavigationButton = ItemListNavigationButton(content: .icon(.close), style: .regular, enabled: true, action: {
                     dismissImpl?(true)
                     cancelled?()
                 })
@@ -1102,7 +1160,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
         } else if case let .filter(_, _, _, completion) = subject {
             let filteredData = filteredContactData(contactData: peerAndContactData.2, excludedComponents: state.excludedComponents)
             rightNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.ShareMenu_Send), style: .bold, enabled: !filteredData.basicData.phoneNumbers.isEmpty, action: {
-                completion(peerAndContactData.0?._asPeer(), filteredData)
+                completion(peerAndContactData.0, filteredData)
                 dismissImpl?(true)
             })
         } else if case let .create(createForPeer, _, _, _, completion) = subject {
@@ -1132,7 +1190,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
                 composedContactData = DeviceContactExtendedData(basicData: DeviceContactBasicData(firstName: firstName, lastName: lastName, phoneNumbers: filteredPhoneNumbers), middleName: filteredData.middleName, prefix: filteredData.prefix, suffix: filteredData.suffix, organization: filteredData.organization, jobTitle: filteredData.jobTitle, department: filteredData.department, emailAddresses: filteredData.emailAddresses, urls: urls, addresses: filteredData.addresses, birthdayDate: filteredData.birthdayDate, socialProfiles: filteredData.socialProfiles, instantMessagingProfiles: filteredData.instantMessagingProfiles, note: filteredData.note)
             }
             
-            rightNavigationButton = ItemListNavigationButton(content: .text(isShare ? presentationData.strings.Common_Done : presentationData.strings.Compose_Create), style: .bold, enabled: (isShare || !filteredPhoneNumbers.isEmpty) && composedContactData != nil, action: {
+            rightNavigationButton = ItemListNavigationButton(content: isShare ? .icon(.done) : .text(presentationData.strings.Compose_Create), style: .bold, enabled: (isShare || !filteredPhoneNumbers.isEmpty) && composedContactData != nil, action: {
                 if let composedContactData = composedContactData {
                     guard let context = (context as? ShareControllerAppAccountContext)?.context else {
                         return
@@ -1148,7 +1206,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
                         switch subject {
                             case let .create(peer, _, share, shareViaException, _):
                                 if share, filteredPhoneNumbers.count <= 1, let peer = peer {
-                                    addContactDisposable.set((context.engine.contacts.addContactInteractively(peerId: peer.id, firstName: composedContactData.basicData.firstName, lastName: composedContactData.basicData.lastName, phoneNumber: filteredPhoneNumbers.first?.value ?? "", addToPrivacyExceptions: shareViaException && addToPrivacyExceptions)
+                                    addContactDisposable.set((context.engine.contacts.addContactInteractively(peerId: peer.id, firstName: composedContactData.basicData.firstName, lastName: composedContactData.basicData.lastName, phoneNumber: filteredPhoneNumbers.first?.value ?? "", noteText: "", noteEntities: [], addToPrivacyExceptions: shareViaException && addToPrivacyExceptions)
                                     |> deliverOnMainQueue).start(error: { _ in
                                         presentControllerImpl?(textAlertController(context: context, updatedPresentationData: (environment.presentationData, updatedPresentationData), title: nil, text: presentationData.strings.Login_UnknownError, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), nil)
                                     }, completed: {
@@ -1182,7 +1240,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
                                 switch subject {
                                     case let .create(peer, _, share, shareViaException, _):
                                         if share, let peer = peer {
-                                            return context.engine.contacts.addContactInteractively(peerId: peer.id, firstName: composedContactData.basicData.firstName, lastName: composedContactData.basicData.lastName, phoneNumber: filteredPhoneNumbers.first?.value ?? "", addToPrivacyExceptions: shareViaException && addToPrivacyExceptions)
+                                            return context.engine.contacts.addContactInteractively(peerId: peer.id, firstName: composedContactData.basicData.firstName, lastName: composedContactData.basicData.lastName, phoneNumber: filteredPhoneNumbers.first?.value ?? "", noteText: "", noteEntities: [], addToPrivacyExceptions: shareViaException && addToPrivacyExceptions)
                                             |> mapToSignal { _ -> Signal<(DeviceContactStableId, DeviceContactExtendedData, EnginePeer?)?, AddContactError> in
                                             }
                                             |> then(
@@ -1197,7 +1255,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
                                         break
                                 }
                                 
-                                return context.engine.contacts.importContact(firstName: composedContactData.basicData.firstName, lastName: composedContactData.basicData.lastName, phoneNumber: filteredPhoneNumbers[0].value)
+                                return context.engine.contacts.importContact(firstName: composedContactData.basicData.firstName, lastName: composedContactData.basicData.lastName, phoneNumber: filteredPhoneNumbers[0].value, noteText: "", noteEntities: [])
                                 |> castError(AddContactError.self)
                                 |> mapToSignal { peerId -> Signal<(DeviceContactStableId, DeviceContactExtendedData, EnginePeer?)?, AddContactError> in
                                     if let peerId = peerId {
@@ -1221,7 +1279,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
                                 return state
                             }
                             if let contactIdAndData = contactIdAndData {
-                                completion(contactIdAndData.2?._asPeer(), contactIdAndData.0, contactIdAndData.1)
+                                completion(contactIdAndData.2, contactIdAndData.0, contactIdAndData.1)
                             }
                             completed?()
                             dismissImpl?(true)
@@ -1286,7 +1344,7 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
             return
         }
         addContactToExisting(context: accountContext, parentController: controller, contactData: subject.contactData, completion: { peer, contactId, contactData in
-            replaceControllerImpl?(deviceContactInfoController(context: context, environment: environment, subject: .vcard(peer?._asPeer(), contactId, contactData), completed: nil, cancelled: nil))
+            replaceControllerImpl?(deviceContactInfoController(context: context, environment: environment, subject: .vcard(peer, contactId, contactData), completed: nil, cancelled: nil))
         })
     }
     openChatImpl = { [weak controller] peerId in
@@ -1312,6 +1370,23 @@ public func deviceContactInfoController(context: ShareControllerAccountContext, 
     }
     presentControllerImpl = { [weak controller] value, presentationArguments in
         controller?.present(value, in: .window(.root), with: presentationArguments)
+    }
+    presentInGlobalOverlayImpl = { [weak controller] value in
+        controller?.presentInGlobalOverlay(value)
+    }
+    findItemNodeImpl = { [weak controller] predicate in
+        guard let controller else {
+            return nil
+        }
+        var resultItemNode: ListViewItemNode?
+        let _ = controller.frameForItemNode({ itemNode in
+            if predicate(itemNode) {
+                resultItemNode = itemNode
+                return true
+            }
+            return false
+        })
+        return resultItemNode
     }
     dismissImpl = { [weak controller] animated in
         guard let controller = controller else {
@@ -1416,7 +1491,7 @@ private func addContactToExisting(context: AccountContext, parentController: Vie
             let dataSignal: Signal<(EnginePeer?, DeviceContactStableId?), NoError>
             switch peer {
                 case let .peer(contact, _, _):
-                    guard let contact = contact as? TelegramUser, let phoneNumber = contact.phone else {
+                    guard case let .user(contact) = contact, let phoneNumber = contact.phone else {
                         return
                     }
                     dataSignal = (context.sharedContext.contactDataManager?.basicData() ?? .single([:]))
@@ -1440,8 +1515,8 @@ private func addContactToExisting(context: AccountContext, parentController: Vie
             let _ = (dataSignal
             |> deliverOnMainQueue).start(next: { peer, stableId in
                 guard let stableId = stableId else {
-                    parentController.present(deviceContactInfoController(context: ShareControllerAppAccountContext(context: context), environment: ShareControllerAppEnvironment(sharedContext: context.sharedContext), subject: .create(peer: peer?._asPeer(), contactData: contactData, isSharing: false, shareViaException: false, completion: { peer, stableId, contactData in
-                    }), completed: nil, cancelled: nil), in: .window(.root))
+                    parentController.present(context.sharedContext.makeNewContactScreen(context: context, peer: peer, firstName: contactData.basicData.firstName, lastName: contactData.basicData.lastName, phoneNumber: contactData.basicData.phoneNumbers.first?.value, shareViaException: false, contactData: contactData, completion: { _, _, _ in
+                    }), in: .window(.root))
                     return
                 }
                 if let contactDataManager = context.sharedContext.contactDataManager {
@@ -1476,34 +1551,6 @@ private func addContactToExisting(context: AccountContext, parentController: Vie
     })
 }
 
-func addContactOptionsController(context: AccountContext, peer: EnginePeer?, contactData: DeviceContactExtendedData) -> ActionSheetController {
-    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-    let controller = ActionSheetController(presentationData: presentationData)
-    let dismissAction: () -> Void = { [weak controller] in
-        controller?.dismissAnimated()
-    }
-    
-    controller.setItemGroups([
-        ActionSheetItemGroup(items: [
-            ActionSheetButtonItem(title: presentationData.strings.Profile_CreateNewContact, action: { [weak controller] in
-                controller?.present(context.sharedContext.makeDeviceContactInfoController(context: ShareControllerAppAccountContext(context: context), environment: ShareControllerAppEnvironment(sharedContext: context.sharedContext), subject: .create(peer: peer?._asPeer(), contactData: contactData, isSharing: peer != nil, shareViaException: false, completion: { _, _, _ in
-                }), completed: nil, cancelled: nil), in: .window(.root), with: ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
-                dismissAction()
-            }),
-            ActionSheetButtonItem(title: presentationData.strings.Profile_AddToExisting, action: { [weak controller] in
-                guard let controller = controller else {
-                    return
-                }
-                addContactToExisting(context: context, parentController: controller, contactData: contactData, completion: { peer, contactId, contactData in
-                })
-                dismissAction()
-            })
-        ]),
-        ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-    ])
-    return controller
-}
-
 public func pushContactContextOptionsController(context: AccountContext, contextController: ContextControllerProtocol, presentationData: PresentationData, peer: EnginePeer?, contactData: DeviceContactExtendedData, parentController: ViewController, push: @escaping (ViewController) -> Void) {
     var items: [ContextMenuItem] = []
     items.append(
@@ -1513,11 +1560,25 @@ public func pushContactContextOptionsController(context: AccountContext, context
     )
     items.append(.separator)
     items.append(
-        .action(ContextMenuActionItem(text: presentationData.strings.Chat_Context_Phone_CreateNewContact, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/AddUser"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+        .action(ContextMenuActionItem(text: presentationData.strings.Chat_Context_Phone_CreateNewContact, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/AddUser"), color: theme.contextMenu.primaryColor) }, action: { [parentController] _, f in
             f(.default)
             
-            push(context.sharedContext.makeDeviceContactInfoController(context: ShareControllerAppAccountContext(context: context), environment: ShareControllerAppEnvironment(sharedContext: context.sharedContext), subject: .create(peer: peer?._asPeer(), contactData: contactData, isSharing: peer != nil, shareViaException: false, completion: { _, _, _ in
-            }), completed: nil, cancelled: nil))
+            context.sharedContext.openAddContact(
+                context: context,
+                peer: peer,
+                firstName: contactData.basicData.firstName,
+                lastName: contactData.basicData.lastName,
+                phoneNumber: contactData.basicData.phoneNumbers.first?.value ?? "",
+                label: contactData.basicData.phoneNumbers.first?.label ?? "mobile",
+                present: { [weak parentController] c, a in
+                    parentController?.present(c, in: .window(.root), with: a)
+                },
+                pushController: { c in
+                    push(c)
+                },
+                completed: {
+                }
+            )
         }))
     )
     items.append(
@@ -1531,4 +1592,16 @@ public func pushContactContextOptionsController(context: AccountContext, context
         }))
     )
     contextController.pushItems(items: .single(ContextController.Items(content: .list(items))))
+}
+
+private final class DeviceContactInfoContextReferenceContentSource: ContextReferenceContentSource {
+    private let sourceView: UIView
+    
+    init(sourceView: UIView) {
+        self.sourceView = sourceView
+    }
+    
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
+    }
 }

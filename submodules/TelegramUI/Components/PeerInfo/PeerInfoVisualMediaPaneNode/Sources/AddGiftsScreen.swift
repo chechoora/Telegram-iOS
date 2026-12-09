@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
@@ -12,9 +11,7 @@ import AccountContext
 import ComponentFlow
 import ViewControllerComponent
 import BundleIconComponent
-import MultilineTextComponent
-import ButtonComponent
-import BlurredBackgroundComponent
+import BottomButtonPanelComponent
 import ContextUI
 
 final class AddGiftsScreenComponent: Component {
@@ -56,9 +53,8 @@ final class AddGiftsScreenComponent: Component {
         
         private var giftsListView: GiftsListView?
         
-        private let buttonBackground = ComponentView<Empty>()
-        private let buttonSeparator = SimpleLayer()
-        private let button = ComponentView<Empty>()
+        private let buttonPanel = ComponentView<Empty>()
+        private var bottomPanelHeight: CGFloat = 68.0
         
         private var isUpdating: Bool = false
         
@@ -114,7 +110,7 @@ final class AddGiftsScreenComponent: Component {
             var contentSize = CGSize(width: self.scrollView.bounds.width, height: contentHeight)
             contentSize.height += environment.safeInsets.bottom
             contentSize.height = max(contentSize.height, self.scrollView.bounds.size.height)
-            contentSize.height += 50.0 + 24.0
+            contentSize.height += self.bottomPanelHeight
             transition.setFrame(view: giftsListView, frame: CGRect(origin: CGPoint(), size: contentSize))
             
             if self.scrollView.contentSize != contentSize {
@@ -160,48 +156,19 @@ final class AddGiftsScreenComponent: Component {
             self.component = component
             self.state = state
             
-            let sideInset: CGFloat = 16.0 + environment.safeInsets.left
-            let buttonHeight: CGFloat = 50.0
-            let bottomPanelPadding: CGFloat = 12.0
-            let bottomInset: CGFloat = environment.safeInsets.bottom > 0.0 ? environment.safeInsets.bottom + 5.0 : bottomPanelPadding
-            let bottomPanelHeight = bottomPanelPadding + buttonHeight + bottomInset
-                      
-            let bottomPanelOffset: CGFloat = giftsListView.selectedItems.count > 0 ? 0.0 : bottomPanelHeight
-            
-            let buttonString = environment.strings.AddGifts_AddGifts(Int32(giftsListView.selectedItems.count))
-            let bottomPanelSize = self.buttonBackground.update(
+            // The bottom panel spans iPhone Duo's side strip; it keeps clear only of a corner block at the bottom.
+            let bottomInsets = environment.bottomEdgeSideInsets()
+            let sideInset: CGFloat = 16.0 + bottomInsets.left
+            let rightSideInset: CGFloat = 16.0 + bottomInsets.right
+            let buttonString = environment.strings.AddGifts_AddGifts(Int32(max(1, giftsListView.selectedItems.count)))
+            let bottomPanelSize = self.buttonPanel.update(
                 transition: transition,
-                component: AnyComponent(BlurredBackgroundComponent(
-                    color: environment.theme.rootController.tabBar.backgroundColor
-                )),
-                environment: {},
-                containerSize: CGSize(width: availableSize.width, height: bottomPanelHeight)
-            )
-            self.buttonSeparator.backgroundColor = environment.theme.rootController.tabBar.separatorColor.cgColor
-            
-            if let view = self.buttonBackground.view {
-                if view.superview == nil {
-                    self.addSubview(view)
-                    self.layer.addSublayer(self.buttonSeparator)
-                }
-                transition.setFrame(view: view, frame: CGRect(origin: CGPoint(x: 0.0, y: availableSize.height - bottomPanelSize.height + bottomPanelOffset), size: bottomPanelSize))
-                transition.setFrame(layer: self.buttonSeparator, frame: CGRect(origin: CGPoint(x: 0.0, y: availableSize.height - bottomPanelSize.height + bottomPanelOffset), size: CGSize(width: availableSize.width, height: UIScreenPixel)))
-            }
-            
-            let buttonAttributedString = NSMutableAttributedString(string: buttonString, font: Font.semibold(17.0), textColor: environment.theme.list.itemCheckColors.foregroundColor, paragraphAlignment: .center)
-            let buttonSize = self.button.update(
-                transition: transition,
-                component: AnyComponent(ButtonComponent(
-                    background: ButtonComponent.Background(
-                        color: environment.theme.list.itemCheckColors.fillColor,
-                        foreground: environment.theme.list.itemCheckColors.foregroundColor,
-                        pressedColor: environment.theme.list.itemCheckColors.fillColor.withMultipliedAlpha(0.9),
-                        cornerRadius: 10.0
-                    ),
-                    content: AnyComponentWithIdentity(
-                        id: AnyHashable(buttonAttributedString.string),
-                        component: AnyComponent(MultilineTextComponent(text: .plain(buttonAttributedString)))
-                    ),
+                component: AnyComponent(BottomButtonPanelComponent(
+                    theme: environment.theme,
+                    title: buttonString,
+                    label: nil,
+                    isEnabled: true,
+                    insets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: environment.safeInsets.bottom, right: rightSideInset),
                     action: { [weak self] in
                         guard let self, let controller = self.environment?.controller() as? AddGiftsScreen, let giftsListView = self.giftsListView else {
                             return
@@ -211,23 +178,31 @@ final class AddGiftsScreenComponent: Component {
                     }
                 )),
                 environment: {},
-                containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: buttonHeight)
+                containerSize: availableSize
             )
-            if let buttonView = self.button.view {
-                if buttonView.superview == nil {
-                    self.addSubview(buttonView)
+            self.bottomPanelHeight = bottomPanelSize.height
+
+            let bottomPanelOffset: CGFloat = giftsListView.selectedItems.count > 0 ? 0.0 : bottomPanelSize.height
+            if let buttonPanelView = self.buttonPanel.view {
+                if buttonPanelView.superview == nil {
+                    self.addSubview(buttonPanelView)
                 }
-                transition.setFrame(view: buttonView, frame: CGRect(origin: CGPoint(x: floor((availableSize.width - buttonSize.width) / 2.0), y: availableSize.height - bottomPanelHeight + bottomPanelPadding + bottomPanelOffset), size: buttonSize))
+                transition.setFrame(view: buttonPanelView, frame: CGRect(origin: CGPoint(x: 0.0, y: availableSize.height - bottomPanelSize.height + bottomPanelOffset), size: bottomPanelSize))
             }
             
+            // iPhone Duo: when the side insets differ (one is the side strip, whose top holds the status corner), the grid
+            // scrolls in the band between them, as PeerInfoStoryGridScreen's does; equal insets keep the full-width grid.
+            let insetsDiffer = environment.safeInsets.left != environment.safeInsets.right
+            let listFrame = insetsDiffer ? CGRect(x: environment.safeInsets.left, y: 0.0, width: availableSize.width - environment.safeInsets.left - environment.safeInsets.right, height: availableSize.height) : CGRect(origin: CGPoint(), size: availableSize)
+
             let visibleBounds = self.scrollView.bounds.insetBy(dx: 0.0, dy: -10.0)
             let presentationData = component.context.sharedContext.currentPresentationData.with({ $0 })
-            let _ = giftsListView.update(size: availableSize, sideInset: 0.0, bottomInset: max(environment.safeInsets.bottom, bottomPanelHeight), deviceMetrics: environment.deviceMetrics, visibleHeight: availableSize.height, isScrollingLockedAtTop: false, expandProgress: 0.0, presentationData: presentationData, synchronous: false, visibleBounds: visibleBounds, transition: transition.containedViewLayoutTransition)
-            
+            let _ = giftsListView.update(size: listFrame.size, sideInset: 0.0, bottomInset: max(environment.safeInsets.bottom, bottomPanelSize.height), deviceMetrics: environment.deviceMetrics, visibleHeight: availableSize.height, isScrollingLockedAtTop: false, expandProgress: 0.0, presentationData: presentationData, synchronous: false, visibleBounds: visibleBounds, transition: transition.containedViewLayoutTransition)
+
             transition.setFrame(view: self.backgroundView, frame: CGRect(origin: .zero, size: availableSize))
             self.backgroundView.backgroundColor = environment.theme.list.blocksBackgroundColor
-            
-            transition.setFrame(view: self.scrollView, frame: CGRect(origin: .zero, size: availableSize))
+
+            transition.setFrame(view: self.scrollView, frame: listFrame)
             
             self.updateScrolling(transition: transition)
             
@@ -299,7 +274,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
         }
         self.filterButton.addTarget(self, action: #selector(self.filterPressed), forControlEvents: .touchUpInside)
         
-        self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: presentationData.strings.Common_Cancel, style: .plain, target: self, action: #selector(self.cancelPressed))
+        self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: "___close", style: .plain, target: self, action: #selector(self.cancelPressed))
         self.navigationItem.rightBarButtonItem = UIBarButtonItem(customDisplayNode: self.filterButton)
     }
     
@@ -349,7 +324,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
                 } else {
                     updatedFilter.insert(value)
                 }
-                if !updatedFilter.contains(.unlimited) && !updatedFilter.contains(.limited) && !updatedFilter.contains(.unique) {
+                if !updatedFilter.contains(.unlimited) && !updatedFilter.contains(.limitedUpgradable) && !updatedFilter.contains(.limitedNonUpgradable) && !updatedFilter.contains(.unique) {
                     updatedFilter.insert(.unlimited)
                 }
                 if !updatedFilter.contains(.displayed) && !updatedFilter.contains(.hidden) {
@@ -365,7 +340,8 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
             let switchToFilter: (ProfileGiftsContext.Filters) -> Void = { [weak giftsContext] value in
                 var updatedFilter = filter
                 updatedFilter.remove(.unlimited)
-                updatedFilter.remove(.limited)
+                updatedFilter.remove(.limitedUpgradable)
+                updatedFilter.remove(.limitedNonUpgradable)
                 updatedFilter.remove(.unique)
                 updatedFilter.insert(value)
                 giftsContext?.updateFilter(updatedFilter)
@@ -380,21 +356,28 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
             }
             
             items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Unlimited, icon: { theme in
-                return filter.contains(.unlimited) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
+                return filter.contains(.unlimited) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
             }, action: { _, f in
                 toggleFilter(.unlimited)
             }, longPressAction: { _, f in
                 switchToFilter(.unlimited)
             })))
             items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Limited, icon: { theme in
-                return filter.contains(.limited) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
+                return filter.contains(.limitedNonUpgradable) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
             }, action: { _, f in
-                toggleFilter(.limited)
+                toggleFilter(.limitedNonUpgradable)
             }, longPressAction: { _, f in
-                switchToFilter(.limited)
+                switchToFilter(.limitedNonUpgradable)
+            })))
+            items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Upgradable, icon: { theme in
+                return filter.contains(.limitedUpgradable) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
+            }, action: { _, f in
+                toggleFilter(.limitedUpgradable)
+            }, longPressAction: { _, f in
+                switchToFilter(.limitedUpgradable)
             })))
             items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Unique, icon: { theme in
-                return filter.contains(.unique) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
+                return filter.contains(.unique) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
             }, action: { _, f in
                 toggleFilter(.unique)
             }, longPressAction: { _, f in
@@ -404,14 +387,14 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
             items.append(.separator)
             
             items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Displayed, icon: { theme in
-                return filter.contains(.displayed) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
+                return filter.contains(.displayed) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
             }, action: { _, f in
                 toggleFilter(.displayed)
             }, longPressAction: { _, f in
                 switchToVisiblityFilter(.displayed)
             })))
             items.append(.action(ContextMenuActionItem(text: strings.PeerInfo_Gifts_Hidden, icon: { theme in
-                return filter.contains(.hidden) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : nil
+                return filter.contains(.hidden) ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
             }, action: { _, f in
                 toggleFilter(.hidden)
             }, longPressAction: { _, f in
@@ -421,7 +404,7 @@ public final class AddGiftsScreen: ViewControllerComponentContainer {
             return ContextController.Items(content: .list(items))
         }
         
-        let contextController = ContextController(presentationData: presentationData, source: .reference(HeaderContextReferenceContentSource(controller: self, sourceView: sourceView)), items: items, gesture: gesture)
+        let contextController = makeContextController(presentationData: presentationData, source: .reference(HeaderContextReferenceContentSource(controller: self, sourceView: self.navigationBar?.navigationButtonContextContainer(sourceView: sourceView) ?? sourceView)), items: items, gesture: gesture)
         self.presentInGlobalOverlay(contextController)
     }
     
@@ -476,18 +459,18 @@ private final class FilterHeaderButton: HighlightableButtonNode {
             component: AnyComponent(
                 BundleIconComponent(
                     name: "Peer Info/SortIcon",
-                    tintColor: theme.rootController.navigationBar.accentTextColor
+                    tintColor: theme.chat.inputPanel.panelControlColor
                 )
             ),
             environment: {},
-            containerSize: CGSize(width: 30.0, height: 30.0)
+            containerSize: CGSize(width: 44.0, height: 44.0)
         )
         if let view = self.icon.view {
             if view.superview == nil {
                 view.isUserInteractionEnabled = false
                 self.referenceNode.view.addSubview(view)
             }
-            view.frame = CGRect(origin: CGPoint(x: 14.0, y: 7.0), size: iconSize)
+            view.frame = CGRect(origin: CGPoint(x: 7.0, y: 7.0), size: iconSize)
         }
         
         self.containerNode.frame = CGRect(origin: CGPoint(), size: CGSize(width: 44.0, height: 44.0))
@@ -512,6 +495,6 @@ private final class HeaderContextReferenceContentSource: ContextReferenceContent
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

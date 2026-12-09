@@ -1,7 +1,8 @@
 import Foundation
-import TelegramApi
+internal import TelegramApi
 import Postbox
 import SwiftSignalKit
+import MtProtoKit
 
 public final class AttachMenuBots: Equatable, Codable {
     public final class Bot: Equatable, Codable {
@@ -262,7 +263,7 @@ private func cachedAttachMenuBots(transaction: Transaction) -> AttachMenuBots? {
     }
 }
 
-private func setCachedAttachMenuBots(transaction: Transaction, attachMenuBots: AttachMenuBots) {
+func setCachedAttachMenuBots(transaction: Transaction, attachMenuBots: AttachMenuBots) {
     let key = ValueBoxKey(length: 8)
     key.setInt64(0, value: 0)
     
@@ -283,92 +284,103 @@ private func removeCachedAttachMenuBot(postbox: Postbox, botId: PeerId) -> Signa
     }
 }
 
-func managedSynchronizeAttachMenuBots(accountPeerId: PeerId, postbox: Postbox, network: Network, force: Bool = false) -> Signal<Void, NoError> {
-    let poll = Signal<Void, NoError> { subscriber in
-        let signal: Signal<Void, NoError> = cachedAttachMenuBots(postbox: postbox)
-        |> mapToSignal { current in
-            return (network.request(Api.functions.messages.getAttachMenuBots(hash: force ? 0 : (current?.hash ?? 0)))
-            |> map(Optional.init)
-            |> `catch` { _ -> Signal<Api.AttachMenuBots?, NoError> in
-                return .single(nil)
-            }
-            |> mapToSignal { result -> Signal<Void, NoError> in
-                guard let result = result else {
-                    return .complete()
-                }
-                return postbox.transaction { transaction -> Void in
-                    switch result {
-                        case let .attachMenuBots(hash, bots, users):
-                        updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: AccumulatedPeers(users: users))
+/// Stores `result` (a list replaces the stored one with its hash; not modified keeps it).
+private func storeAttachMenuBots(transaction: Transaction, accountPeerId: PeerId, result: Api.AttachMenuBots) {
+    switch result {
+        case let .attachMenuBots(attachMenuBotsData):
+            let (hash, bots, users) = (attachMenuBotsData.hash, attachMenuBotsData.bots, attachMenuBotsData.users)
+        updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: AccumulatedPeers(users: users))
 
-                            var resultBots: [AttachMenuBots.Bot] = []
-                            for bot in bots {
-                                switch bot {
-                                    case let .attachMenuBot(apiFlags, botId, name, apiPeerTypes, botIcons):
-                                        var icons: [AttachMenuBots.Bot.IconName: TelegramMediaFile] = [:]
-                                        for icon in botIcons {
-                                            switch icon {
-                                                case let .attachMenuBotIcon(_, name, icon, _):
-                                                    if let iconName = AttachMenuBots.Bot.IconName(string: name), let icon = telegramMediaFileFromApiDocument(icon, altDocuments: []) {
-                                                        icons[iconName] = icon
-                                                    }
-                                            }
-                                        }
-                                        if !icons.isEmpty {
-                                            var peerTypes: AttachMenuBots.Bot.PeerFlags = []
-                                            for apiType in apiPeerTypes ?? [] {
-                                                switch apiType {
-                                                    case .attachMenuPeerTypeSameBotPM:
-                                                        peerTypes.insert(.sameBot)
-                                                    case .attachMenuPeerTypeBotPM:
-                                                        peerTypes.insert(.bot)
-                                                    case .attachMenuPeerTypePM:
-                                                        peerTypes.insert(.user)
-                                                    case .attachMenuPeerTypeChat:
-                                                        peerTypes.insert(.group)
-                                                    case .attachMenuPeerTypeBroadcast:
-                                                        peerTypes.insert(.channel)
-                                                }
-                                            }
-                                            var flags: AttachMenuBots.Bot.Flags = []
-                                            if (apiFlags & (1 << 0)) != 0 {
-                                                flags.insert(.notActivated)
-                                            }
-                                            if (apiFlags & (1 << 1)) != 0 {
-                                                flags.insert(.hasSettings)
-                                            }
-                                            if (apiFlags & (1 << 2)) != 0 {
-                                                flags.insert(.requiresWriteAccess)
-                                            }
-                                            if (apiFlags & (1 << 3)) != 0 {
-                                                flags.insert(.showInAttachMenu)
-                                            }
-                                            if (apiFlags & (1 << 4)) != 0 {
-                                                flags.insert(.showInSettings)
-                                            }
-                                            if (apiFlags & (1 << 5)) != 0 {
-                                                flags.insert(.showInSettingsDisclaimer)
-                                            }
-                                            resultBots.append(AttachMenuBots.Bot(peerId: PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(botId)), name: name, icons: icons, peerTypes: peerTypes, flags: flags))
-                                        }
+            var resultBots: [AttachMenuBots.Bot] = []
+            for bot in bots {
+                switch bot {
+                    case let .attachMenuBot(attachMenuBotData):
+                        let (apiFlags, botId, name, apiPeerTypes, botIcons) = (attachMenuBotData.flags, attachMenuBotData.botId, attachMenuBotData.shortName, attachMenuBotData.peerTypes, attachMenuBotData.icons)
+                        var icons: [AttachMenuBots.Bot.IconName: TelegramMediaFile] = [:]
+                        for icon in botIcons {
+                            switch icon {
+                                case let .attachMenuBotIcon(attachMenuBotIconData):
+                                    let (_, name, icon, _) = (attachMenuBotIconData.flags, attachMenuBotIconData.name, attachMenuBotIconData.icon, attachMenuBotIconData.colors)
+                                    if let iconName = AttachMenuBots.Bot.IconName(string: name), let icon = telegramMediaFileFromApiDocument(icon, altDocuments: []) {
+                                        icons[iconName] = icon
+                                    }
+                            }
+                        }
+                        if !icons.isEmpty {
+                            var peerTypes: AttachMenuBots.Bot.PeerFlags = []
+                            for apiType in apiPeerTypes ?? [] {
+                                switch apiType {
+                                    case .attachMenuPeerTypeSameBotPM:
+                                        peerTypes.insert(.sameBot)
+                                    case .attachMenuPeerTypeBotPM:
+                                        peerTypes.insert(.bot)
+                                    case .attachMenuPeerTypePM:
+                                        peerTypes.insert(.user)
+                                    case .attachMenuPeerTypeChat:
+                                        peerTypes.insert(.group)
+                                    case .attachMenuPeerTypeBroadcast:
+                                        peerTypes.insert(.channel)
                                 }
                             }
-                            
-                            let attachMenuBots = AttachMenuBots(hash: hash, bots: resultBots)
-                            setCachedAttachMenuBots(transaction: transaction, attachMenuBots: attachMenuBots)
-                        case .attachMenuBotsNotModified:
-                            break
-                    }
-                    return Void()
+                            var flags: AttachMenuBots.Bot.Flags = []
+                            if (apiFlags & (1 << 0)) != 0 {
+                                flags.insert(.notActivated)
+                            }
+                            if (apiFlags & (1 << 1)) != 0 {
+                                flags.insert(.hasSettings)
+                            }
+                            if (apiFlags & (1 << 2)) != 0 {
+                                flags.insert(.requiresWriteAccess)
+                            }
+                            if (apiFlags & (1 << 3)) != 0 {
+                                flags.insert(.showInAttachMenu)
+                            }
+                            if (apiFlags & (1 << 4)) != 0 {
+                                flags.insert(.showInSettings)
+                            }
+                            if (apiFlags & (1 << 5)) != 0 {
+                                flags.insert(.showInSettingsDisclaimer)
+                            }
+                            resultBots.append(AttachMenuBots.Bot(peerId: PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(botId)), name: name, icons: icons, peerTypes: peerTypes, flags: flags))
+                        }
                 }
-            })
+            }
+            
+            let attachMenuBots = AttachMenuBots(hash: hash, bots: resultBots)
+            setCachedAttachMenuBots(transaction: transaction, attachMenuBots: attachMenuBots)
+        case .attachMenuBotsNotModified:
+            break
+    }
+}
+
+/// One refresh of the attach-menu bots: `messages.getAttachMenuBots` (hash 0 when `force`), stored.
+func synchronizeAttachMenuBotsOnce(accountPeerId: PeerId, postbox: Postbox, network: Network, force: Bool) -> Signal<RefreshOutcome, NoError> {
+    return cachedAttachMenuBots(postbox: postbox)
+    |> mapToSignal { current -> Signal<RefreshOutcome, NoError> in
+        return refreshAnswer(network.request(Api.functions.messages.getAttachMenuBots(hash: force ? 0 : (current?.hash ?? 0))))
+        |> mapToSignal { result -> Signal<RefreshOutcome, NoError> in
+            switch result {
+            case let .error(error):
+                return .single(refreshOutcome(failure: error))
+            case let .value(answer):
+                return postbox.transaction { transaction -> RefreshOutcome in
+                    storeAttachMenuBots(transaction: transaction, accountPeerId: accountPeerId, result: answer)
+                    return .answered(nextMillis: nil)
+                }
+            }
         }
-                
-        return signal.start(next: { value in
-            subscriber.putNext(value)
-        }, completed: {
-            subscriber.putCompletion()
-        })
+    }
+}
+
+func managedSynchronizeAttachMenuBots(accountPeerId: PeerId, postbox: Postbox, network: Network, force: Bool = false) -> Signal<Void, NoError> {
+    // A value after each store, as before: callers take the first one (a bot just added or removed).
+    let poll = synchronizeAttachMenuBotsOnce(accountPeerId: accountPeerId, postbox: postbox, network: network, force: force)
+    |> mapToSignal { outcome -> Signal<Void, NoError> in
+        if case .answered = outcome {
+            return .single(Void())
+        } else {
+            return .complete()
+        }
     }
     
     return (
@@ -502,6 +514,28 @@ func _internal_attachMenuBots(postbox: Postbox) -> Signal<[AttachMenuBot], NoErr
     }
 }
 
+func _internal_attachMenuBotsUpdates(postbox: Postbox) -> Signal<[AttachMenuBot], NoError> {
+    let key = ValueBoxKey(length: 8)
+    key.setInt64(0, value: 0)
+    let cacheKey: PostboxViewKey = .cachedItem(ItemCacheEntryId(collectionId: Namespaces.CachedItemCollection.attachMenuBots, key: key))
+    return postbox.combinedView(keys: [cacheKey])
+    |> mapToSignal { _ -> Signal<[AttachMenuBot], NoError> in
+        return postbox.transaction { transaction -> [PeerId] in
+            return cachedAttachMenuBots(transaction: transaction)?.bots.map(\.peerId) ?? []
+        }
+        |> mapToSignal { peerIds -> Signal<[AttachMenuBot], NoError> in
+            if peerIds.isEmpty {
+                return _internal_attachMenuBots(postbox: postbox)
+            }
+            return postbox.combinedView(keys: peerIds.map { PostboxViewKey.basicPeer($0) })
+            |> mapToSignal { _ -> Signal<[AttachMenuBot], NoError> in
+                return _internal_attachMenuBots(postbox: postbox)
+            }
+        }
+    }
+    |> distinctUntilChanged
+}
+
 public enum GetAttachMenuBotError {
     case generic
 }
@@ -524,7 +558,8 @@ func _internal_getAttachMenuBot(accountPeerId: PeerId, postbox: Postbox, network
         |> mapToSignal { result -> Signal<AttachMenuBot, GetAttachMenuBotError> in
             return postbox.transaction { transaction -> Signal<AttachMenuBot, GetAttachMenuBotError> in
                 switch result {
-                    case let .attachMenuBotsBot(bot, users):
+                    case let .attachMenuBotsBot(attachMenuBotsBotData):
+                        let (bot, users) = (attachMenuBotsBotData.bot, attachMenuBotsBotData.users)
                         var peer: Peer?
                         for user in users {
                             let telegramUser = TelegramUser(user: user)
@@ -539,11 +574,13 @@ func _internal_getAttachMenuBot(accountPeerId: PeerId, postbox: Postbox, network
                         }
                     
                         switch bot {
-                            case let .attachMenuBot(apiFlags, _, name, apiPeerTypes, botIcons):
+                            case let .attachMenuBot(attachMenuBotData):
+                                let (apiFlags, _, name, apiPeerTypes, botIcons) = (attachMenuBotData.flags, attachMenuBotData.botId, attachMenuBotData.shortName, attachMenuBotData.peerTypes, attachMenuBotData.icons)
                                 var icons: [AttachMenuBots.Bot.IconName: TelegramMediaFile] = [:]
                                 for icon in botIcons {
                                     switch icon {
-                                        case let .attachMenuBotIcon(_, name, icon, _):
+                                        case let .attachMenuBotIcon(attachMenuBotIconData):
+                                            let (_, name, icon, _) = (attachMenuBotIconData.flags, attachMenuBotIconData.name, attachMenuBotIconData.icon, attachMenuBotIconData.colors)
                                             if let iconName = AttachMenuBots.Bot.IconName(string: name), let icon = telegramMediaFileFromApiDocument(icon, altDocuments: []) {
                                                 icons[iconName] = icon
                                             }
@@ -727,12 +764,12 @@ func _internal_getBotApp(account: Account, reference: BotAppReference) -> Signal
         let app: Api.InputBotApp
         switch reference {
         case let .id(id, accessHash):
-            app = .inputBotAppID(id: id, accessHash: accessHash)
+            app = .inputBotAppID(.init(id: id, accessHash: accessHash))
         case let .shortName(peerId, shortName):
             guard let bot = transaction.getPeer(peerId), let inputBot = apiInputUser(bot) else {
                 return .fail(.generic)
             }
-            app = .inputBotAppShortName(botId: inputBot, shortName: shortName)
+            app = .inputBotAppShortName(.init(botId: inputBot, shortName: shortName))
         }
         
         return account.network.request(Api.functions.messages.getBotApp(app: app, hash: 0))
@@ -741,9 +778,11 @@ func _internal_getBotApp(account: Account, reference: BotAppReference) -> Signal
         }
         |> mapToSignal { result -> Signal<BotApp, GetBotAppError> in
             switch result {
-            case let .botApp(botAppFlags, app):
+            case let .botApp(botAppData):
+                let (botAppFlags, app) = (botAppData.flags, botAppData.app)
                 switch app {
-                case let .botApp(flags, id, accessHash, shortName, title, description, photo, document, hash):
+                case let .botApp(botAppData):
+                    let (flags, id, accessHash, shortName, title, description, photo, document, hash) = (botAppData.flags, botAppData.id, botAppData.accessHash, botAppData.shortName, botAppData.title, botAppData.description, botAppData.photo, botAppData.document, botAppData.hash)
                     let _ = flags
                     var appFlags = BotApp.Flags()
                     if (botAppFlags & (1 << 0)) != 0 {
@@ -769,7 +808,8 @@ func _internal_getBotApp(account: Account, reference: BotAppReference) -> Signal
 extension BotApp {
     convenience init?(apiBotApp: Api.BotApp) {
         switch apiBotApp {
-        case let .botApp(_, id, accessHash, shortName, title, description, photo, document, hash):
+        case let .botApp(botAppData):
+            let (id, accessHash, shortName, title, description, photo, document, hash) = (botAppData.id, botAppData.accessHash, botAppData.shortName, botAppData.title, botAppData.description, botAppData.photo, botAppData.document, botAppData.hash)
             self.init(id: id, accessHash: accessHash, shortName: shortName, title: title, description: description, photo: telegramMediaImageFromApiPhoto(photo), document: document.flatMap { telegramMediaFileFromApiDocument($0, altDocuments: []) }, hash: hash, flags: [])
         case .botAppNotModified:
             return nil

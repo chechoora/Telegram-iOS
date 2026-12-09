@@ -1,19 +1,19 @@
 import Foundation
 import UIKit
 import Display
-import Postbox
 import SwiftSignalKit
 import AsyncDisplayKit
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
 import AccountContext
+import ItemListUI
 import PresentationDataUtils
 import MediaResources
 import WallpaperGalleryScreen
 import GenerateThemeName
 
-private let randomBackgroundColors: [Int32] = [0x007aff, 0x00c2ed, 0x29b327, 0xeb6ca4, 0xf08200, 0x9472ee, 0xd33213, 0xedb400, 0x6d839e]
+private let randomBackgroundColors: [Int32] = [0x0088ff, 0x00c2ed, 0x29b327, 0xeb6ca4, 0xf08200, 0x9472ee, 0xd33213, 0xedb400, 0x6d839e]
 
 public extension TelegramThemeSettings {
     convenience init(baseTheme: TelegramBaseTheme, accentColor: UIColor, outgoingAccentColor: UIColor?, messageColors: [UInt32], animateMessageColors: Bool, wallpaper: TelegramWallpaper?) {
@@ -45,6 +45,7 @@ public final class ThemeAccentColorController: ViewController {
     private let mode: ThemeAccentColorControllerMode
     private let resultMode: ResultMode
     private let section: ThemeColorSection
+    private let sections: [ThemeColorSection]
     private let initialBackgroundColor: UIColor?
     private var presentationData: PresentationData
     private var initialAccentColor: PresentationThemeAccentColor?
@@ -58,7 +59,7 @@ public final class ThemeAccentColorController: ViewController {
         return self._ready
     }
 
-    private let segmentedTitleView: ThemeColorSegmentedTitleView
+    private let segmentedTitleView: ItemListControllerSegmentedTitleView
     
     private var applyDisposable = MetaDisposable()
     
@@ -70,10 +71,32 @@ public final class ThemeAccentColorController: ViewController {
         self.resultMode = resultMode
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
-        let section: ThemeColorSection = .background
+        // Without bubbles chats have no wallpaper, so a theme's colours are only its accent and its outgoing bubbles. A
+        // chat's own background (`.background`) keeps its tab.
+        var sections: [ThemeColorSection] = [.background, .accent, .messages]
+        if !self.presentationData.chatBubbleCorners.bubbleMode {
+            switch mode {
+            case .colors, .edit:
+                sections = [.accent, .messages]
+            case .background:
+                break
+            }
+        }
+        self.sections = sections
+        let section: ThemeColorSection = sections[0]
         self.section = section
         
-        self.segmentedTitleView = ThemeColorSegmentedTitleView(theme: self.presentationData.theme, strings: self.presentationData.strings, selectedSection: section)
+        let strings = self.presentationData.strings
+        self.segmentedTitleView = ItemListControllerSegmentedTitleView(theme: self.presentationData.theme, segments: sections.map { section -> String in
+            switch section {
+            case .background:
+                return strings.Theme_Colors_Background
+            case .accent:
+                return strings.Theme_Colors_Accent
+            case .messages:
+                return strings.Theme_Colors_Messages
+            }
+        }, selectedIndex: 0)
         
         if case .background = mode {
             self.initialBackgroundColor = randomBackgroundColors.randomElement().flatMap { UIColor(rgb: UInt32(bitPattern: $0)) }
@@ -81,38 +104,44 @@ public final class ThemeAccentColorController: ViewController {
             self.initialBackgroundColor = nil
         }
         
-        super.init(navigationBarPresentationData: NavigationBarPresentationData(presentationTheme: self.presentationData.theme, presentationStrings: self.presentationData.strings))
+        super.init(navigationBarPresentationData: nil) //NavigationBarPresentationData(presentationData: self.presentationData))
         
         self.navigationPresentation = .modal
+        self._hasGlassStyle = true
                 
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
         self.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .portrait)
         
-        self.segmentedTitleView.sectionUpdated = { [weak self] section in
-            if let strongSelf = self {
-                strongSelf.controllerNode.updateSection(section)
-            }
-        }
-        
-        self.segmentedTitleView.shouldUpdateSection = { [weak self] section, f in
-            guard let strongSelf = self else {
-                f(false)
+        self.segmentedTitleView.indexUpdated = { [weak self] index in
+            guard let strongSelf = self, index >= 0 && index < strongSelf.sections.count else {
                 return
             }
+            let section = strongSelf.sections[index]
+            if strongSelf.segmentedTitleView.index == index {
+                return
+            }
+
+            let updateSection: () -> Void = { [weak self] in
+                guard let strongSelf = self else {
+                    return
+                }
+                strongSelf.segmentedTitleView.index = index
+                strongSelf.controllerNode.updateSection(section)
+            }
+
             guard section == .background else {
-                f(true)
+                updateSection()
                 return
             }
                         
             if strongSelf.controllerNode.requiresWallpaperChange {
                 let controller = textAlertController(context: strongSelf.context, title: nil, text: strongSelf.presentationData.strings.Theme_Colors_ColorWallpaperWarning, actions: [TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_Cancel, action: {
-                    f(false)
                 }), TextAlertAction(type: .defaultAction, title: strongSelf.presentationData.strings.Theme_Colors_ColorWallpaperWarningProceed, action: {
-                    f(true)
+                    updateSection()
                 })])
                 strongSelf.present(controller, in: .window(.root))
             } else {
-                f(true)
+                updateSection()
             }
         }
         
@@ -120,8 +149,7 @@ public final class ThemeAccentColorController: ViewController {
             self.title = self.presentationData.strings.Wallpaper_Title
             self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Cancel, style: .plain, target: self, action: #selector(self.cancelPressed))
         } else {
-            self.navigationItem.titleView = self.segmentedTitleView
-            self.navigationItem.leftBarButtonItem = UIBarButtonItem(customView: UIView())
+            //self.navigationItem.leftBarButtonItem = UIBarButtonItem(customView: UIView())
         }
     }
     
@@ -187,14 +215,14 @@ public final class ThemeAccentColorController: ViewController {
                     let resource = file.file.resource
 
                     var data: Data?
-                    if let path = strongSelf.context.account.postbox.mediaBox.completedResourcePath(resource), let maybeData = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedRead) {
+                    if let path = strongSelf.context.engine.resources.completedResourcePath(id: EngineMediaResource.Id(resource.id)), let maybeData = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedRead) {
                         data = maybeData
-                    } else if let path = strongSelf.context.sharedContext.accountManager.mediaBox.completedResourcePath(resource), let maybeData = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedRead) {
+                    } else if let path = strongSelf.context.sharedContext.accountManager.resources.completedResourcePath(resource: EngineMediaResource(resource)), let maybeData = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedRead) {
                         data = maybeData
                     }
-                    
+
                     if let data = data {
-                        strongSelf.context.sharedContext.accountManager.mediaBox.storeResourceData(resource.id, data: data, synchronous: true)
+                        strongSelf.context.sharedContext.accountManager.resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: data, synchronous: true)
                         prepareWallpaper = .complete()
                     } else {
                         prepareWallpaper = .complete()
@@ -260,22 +288,25 @@ public final class ThemeAccentColorController: ViewController {
                                 return updatePresentationThemeSettingsInteractively(accountManager: context.sharedContext.accountManager, { current in
                                     let themeReference: PresentationThemeReference = .cloud(PresentationCloudTheme(theme: resultTheme, resolvedWallpaper: wallpaper, creatorAccountId: context.account.id))
                                     
-                                    var updatedTheme = current.theme
-                                    var updatedAutomaticThemeSwitchSetting = current.automaticThemeSwitchSetting
+                                    var updatedTheme = current.currentModeTheme
+                                    var updatedAutomaticThemeSwitchSetting = current.currentModeAutomaticThemeSwitchSetting
                                     if autoNightModeTriggered {
                                         updatedAutomaticThemeSwitchSetting.theme = themeReference
                                     } else {
                                         updatedTheme = themeReference
                                     }
                                     
-                                    let themePreferredBaseTheme = current.themePreferredBaseTheme
                                     var themeSpecificChatWallpapers = current.themeSpecificChatWallpapers
                                     themeSpecificChatWallpapers[themeReference.index] = nil
                                     
-                                    var themeSpecificAccentColors = current.themeSpecificAccentColors
-                                    themeSpecificAccentColors[baseThemeReference.index] = PresentationThemeAccentColor(themeIndex: themeReference.index)
+                                    let themeSpecificAccentColors = current.accentColors(afterApplyingCloudTheme: themeReference.index, basedOn: baseThemeReference)
                                     
-                                    return PresentationThemeSettings(theme: updatedTheme, themePreferredBaseTheme: themePreferredBaseTheme, themeSpecificAccentColors: themeSpecificAccentColors, themeSpecificChatWallpapers: themeSpecificChatWallpapers, useSystemFont: current.useSystemFont, fontSize: current.fontSize, listsFontSize: current.listsFontSize, chatBubbleSettings: current.chatBubbleSettings, automaticThemeSwitchSetting: updatedAutomaticThemeSwitchSetting, largeEmoji: current.largeEmoji, reduceMotion: current.reduceMotion)
+                                    var updated = current
+                                    updated.currentModeTheme = updatedTheme
+                                    updated.currentModeAutomaticThemeSwitchSetting = updatedAutomaticThemeSwitchSetting
+                                    updated.themeSpecificAccentColors = themeSpecificAccentColors
+                                    updated.themeSpecificChatWallpapers = themeSpecificChatWallpapers
+                                    return updated
                                 })
                                 |> castError(CreateThemeError.self)
                             } else {
@@ -290,22 +321,25 @@ public final class ThemeAccentColorController: ViewController {
                                 return updatePresentationThemeSettingsInteractively(accountManager: context.sharedContext.accountManager, { current in
                                     let themeReference: PresentationThemeReference = .cloud(PresentationCloudTheme(theme: resultTheme, resolvedWallpaper: wallpaper, creatorAccountId: context.account.id))
                                     
-                                    var updatedTheme = current.theme
-                                    var updatedAutomaticThemeSwitchSetting = current.automaticThemeSwitchSetting
+                                    var updatedTheme = current.currentModeTheme
+                                    var updatedAutomaticThemeSwitchSetting = current.currentModeAutomaticThemeSwitchSetting
                                     if autoNightModeTriggered {
                                         updatedAutomaticThemeSwitchSetting.theme = themeReference
                                     } else {
                                         updatedTheme = themeReference
                                     }
                                     
-                                    let themePreferredBaseTheme = current.themePreferredBaseTheme
                                     var themeSpecificChatWallpapers = current.themeSpecificChatWallpapers
                                     themeSpecificChatWallpapers[themeReference.index] = nil
                                     
-                                    var themeSpecificAccentColors = current.themeSpecificAccentColors
-                                    themeSpecificAccentColors[baseThemeReference.index] = PresentationThemeAccentColor(themeIndex: themeReference.index)
+                                    let themeSpecificAccentColors = current.accentColors(afterApplyingCloudTheme: themeReference.index, basedOn: baseThemeReference)
                                     
-                                    return PresentationThemeSettings(theme: updatedTheme, themePreferredBaseTheme: themePreferredBaseTheme, themeSpecificAccentColors: themeSpecificAccentColors, themeSpecificChatWallpapers: themeSpecificChatWallpapers, useSystemFont: current.useSystemFont, fontSize: current.fontSize, listsFontSize: current.listsFontSize, chatBubbleSettings: current.chatBubbleSettings, automaticThemeSwitchSetting: updatedAutomaticThemeSwitchSetting, largeEmoji: current.largeEmoji, reduceMotion: current.reduceMotion)
+                                    var updated = current
+                                    updated.currentModeTheme = updatedTheme
+                                    updated.currentModeAutomaticThemeSwitchSetting = updatedAutomaticThemeSwitchSetting
+                                    updated.themeSpecificAccentColors = themeSpecificAccentColors
+                                    updated.themeSpecificChatWallpapers = themeSpecificChatWallpapers
+                                    return updated
                                 })
                                 |> castError(CreateThemeError.self)
                             } else {
@@ -374,19 +408,18 @@ public final class ThemeAccentColorController: ViewController {
         }, ready: self._ready)
         self.controllerNode.themeUpdated = { [weak self] theme in
             if let strongSelf = self {
-                strongSelf.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationTheme: theme, presentationStrings: strongSelf.presentationData.strings))
                 strongSelf.segmentedTitleView.theme = theme
             }
         }
         self.controllerNode.requestSectionUpdate = { [weak self] section in
             if let strongSelf = self {
-                strongSelf.segmentedTitleView.setIndex(section.rawValue, animated: true)
+                strongSelf.segmentedTitleView.index = strongSelf.sections.firstIndex(of: section) ?? 0
             }
         }
         
         let _ = (combineLatest(
             self.context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.presentationThemeSettings]) |> take(1),
-            telegramWallpapers(postbox: context.account.postbox, network: context.account.network) |> take(1)
+            context.engine.themes.wallpapers() |> take(1)
         )
         |> deliverOnMainQueue).start(next: { [weak self] sharedData, wallpapers in
             guard let strongSelf = self else {
@@ -635,6 +668,25 @@ public final class ThemeAccentColorController: ViewController {
     public override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
         
-        self.controllerNode.containerLayoutUpdated(layout, navigationBarHeight: self.navigationLayout(layout: layout).navigationFrame.maxY, transition: transition)
+        let navigationLayout = self.navigationLayout(layout: layout)
+        self.controllerNode.containerLayoutUpdated(layout, navigationBarHeight: navigationLayout.navigationFrame.maxY, transition: transition)
+
+        if case .background = self.mode {
+            if self.segmentedTitleView.superview != nil {
+                self.segmentedTitleView.removeFromSuperview()
+            }
+        } else {
+            if self.segmentedTitleView.superview == nil {
+                self.view.addSubview(self.segmentedTitleView)
+            }
+
+            let segmentedTitleFrame = CGRect(
+                x: layout.safeInsets.left,
+                y: navigationLayout.navigationFrame.maxY - navigationLayout.defaultContentHeight,
+                width: layout.size.width - layout.safeInsets.left - layout.safeInsets.right,
+                height: navigationLayout.defaultContentHeight
+            )
+            transition.updateFrame(view: self.segmentedTitleView, frame: segmentedTitleFrame)
+        }
     }
 }

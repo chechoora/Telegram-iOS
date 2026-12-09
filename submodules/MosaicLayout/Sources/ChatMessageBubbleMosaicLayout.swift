@@ -1,6 +1,26 @@
 import Foundation
+import CoreGraphics
+#if canImport(UIKit)
 import UIKit
-import Display
+#endif
+
+/// Screen-pixel snapping, vendored so this module has no `Display`/`UIKit` link dependency (it must
+/// compile under SwiftPM on macOS for the RichText editor's `swift test`). On device the UIKit path is
+/// always taken; the macOS fallback (scale 2.0) is only exercised by `swift test`.
+///
+/// The scale is cached at module load, mirroring `Display`'s module-level `UIScreenScale` global —
+/// this function runs during off-main-thread async layout for all 5 shared callers (chat bubbles,
+/// InstantPage V1/V2 collage, media picker, audio preview), and reading `UIScreen.main` off-main on
+/// every call is both a Main Thread Checker violation and unnecessary per-call cost.
+#if canImport(UIKit)
+private let mosaicScreenScale: CGFloat = UIScreen.main.scale
+#else
+private let mosaicScreenScale: CGFloat = 2.0
+#endif
+
+private func floorToScreenPixels(_ value: CGFloat) -> CGFloat {
+    return floor(value * mosaicScreenScale) / mosaicScreenScale
+}
 
 public struct MosaicItemPosition: OptionSet {
     public var rawValue: Int32
@@ -65,7 +85,15 @@ public func chatMessageBubbleMosaicLayout(maxSize: CGSize, itemSizes: [CGSize], 
         averageAspectRatio = averageAspectRatio / CGFloat(itemInfos.count)
     }
     
-    if !forceCalc {
+    if itemInfos.count == 1 {
+        // A single item (an InstantPage collage can hold one) fills the width like any album row; the line packing
+        // below needs at least two items.
+        let width = maxSize.width
+        let aspectRatio = itemInfos[0].aspectRatio
+        let height = aspectRatio > 0.0 && aspectRatio.isFinite ? floor(min(width / aspectRatio, maxSize.height)) : maxSize.height
+        itemInfos[0].layoutFrame = CGRect(x: 0.0, y: 0.0, width: width, height: height)
+        itemInfos[0].position = [.top, .left, .right, .bottom]
+    } else if !forceCalc {
         if itemInfos.count == 2 {
             if proportions == "ww" && averageAspectRatio > 1.4 * maxAspectRatio && itemInfos[1].aspectRatio - itemInfos[0].aspectRatio < 0.2 {
                 let width = maxSize.width
@@ -175,7 +203,7 @@ public func chatMessageBubbleMosaicLayout(maxSize: CGSize, itemSizes: [CGSize], 
         }
     }
     
-    if forceCalc || itemInfos.count >= 5 {
+    if itemInfos.count >= 2 && (forceCalc || itemInfos.count >= 5) {
         var croppedRatios: [CGFloat] = []
         for itemInfo in itemInfos {
             let aspectRatio = itemInfo.aspectRatio

@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
@@ -15,6 +14,7 @@ import ChatMessageTextBubbleContentNode
 import TextFormat
 import ChatMessageItemView
 import ChatMessageBubbleItemNode
+import ChatMessageBubbleContentNode
 import TelegramNotices
 import ChatMessageWebpageBubbleContentNode
 import PremiumUI
@@ -27,28 +27,87 @@ private enum OptionsId: Hashable {
     case link
 }
 
-private func presentChatInputOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode, initialId: OptionsId) {
+private func maybePresentForwardRichTextPremiumToast(selfController: ChatControllerImpl, chatController: ChatController, contextController: ContextController, messageIds: [EngineMessage.Id]) -> Disposable? {
+    guard !selfController.context.isPremium, !messageIds.isEmpty else {
+        return nil
+    }
+
+    let disposable = DisposableSet()
+    var overlayController: UndoOverlayController?
+    disposable.add(ActionDisposable {
+        overlayController?.dismiss()
+    })
+    disposable.add((selfController.context.account.postbox.messagesAtIds(messageIds)
+    |> take(1)
+    |> deliverOnMainQueue).startStandalone(next: { [weak selfController, weak chatController, weak contextController] messages in
+        guard let selfController, let chatController, messages.contains(where: { $0.richText != nil }) else {
+            return
+        }
+
+        let currentOverlayController = UndoOverlayController(
+            presentationData: selfController.presentationData,
+            content: .premiumPaywall(
+                title: nil,
+                text: "Subscribe to [Telegram Premium]() to forward formatted messages without the sender's name.",
+                customUndoText: nil,
+                timeout: 5.0,
+                linkAction: { [weak selfController, weak contextController] _ in
+                    guard let selfController else {
+                        return
+                    }
+                    contextController?.dismiss()
+                    let premiumController = selfController.context.sharedContext.makePremiumIntroController(context: selfController.context, source: .richText, forceDark: false, dismissed: nil)
+                    selfController.push(premiumController)
+                }
+            ),
+            elevatedLayout: false,
+            position: .bottom,
+            animateInAsReplacement: false,
+            action: { _ in
+                return false
+            }
+        )
+        overlayController = currentOverlayController
+        chatController.present(currentOverlayController, in: .current)
+    }))
+    return disposable
+}
+
+private func chatLocationMatchesDestination(_ chatLocation: ChatLocation, peerId: EnginePeer.Id, threadId: Int64?) -> Bool {
+    switch chatLocation {
+    case let .peer(id):
+        return id == peerId && threadId == nil
+    case let .replyThread(replyThreadMessage):
+        return replyThreadMessage.peerId == peerId && replyThreadMessage.threadId == threadId
+    case .customChatContents:
+        return false
+    }
+}
+
+private func presentChatInputOptions(selfController: ChatControllerImpl, sourceView: UIView, initialId: OptionsId) {
     var getContextController: (() -> ContextController?)?
     
     var sources: [ContextController.Source] = []
     
     let replySelectionState = Promise<ChatControllerSubject.MessageOptionsInfo.SelectionState>(ChatControllerSubject.MessageOptionsInfo.SelectionState(canQuote: false, quote: nil))
     
-    if let source = chatReplyOptions(selfController: selfController, sourceNode: sourceNode, getContextController: {
+    if let source = chatReplyOptions(selfController: selfController, sourceView: sourceView, getContextController: {
         return getContextController?()
     }, selectionState: replySelectionState) {
         sources.append(source)
     }
     
     var forwardDismissedForCancel: (() -> Void)?
-    if let (source, dismissedForCancel) = chatForwardOptions(selfController: selfController, sourceNode: sourceNode, getContextController: {
+    var presentForwardRichTextPremiumToast: ((ContextController) -> Disposable?)?
+    if let (source, dismissedForCancel, presentRichTextPremiumToast) = chatForwardOptions(selfController: selfController, sourceView: sourceView, getContextController: {
         return getContextController?()
     }) {
         forwardDismissedForCancel = dismissedForCancel
+        presentForwardRichTextPremiumToast = presentRichTextPremiumToast
         sources.append(source)
     }
     
-    if let source = chatLinkOptions(selfController: selfController, sourceNode: sourceNode, getContextController: {
+    if let source = chatLinkOptions(selfController: selfController, sourceView: sourceView, getContextController: {
         return getContextController?()
     }, replySelectionState: replySelectionState) {
         sources.append(source)
@@ -62,7 +121,8 @@ private func presentChatInputOptions(selfController: ChatControllerImpl, sourceN
 
     selfController.canReadHistory.set(false)
     
-    let contextController = ContextController(
+    var richTextPremiumToastDisposable: Disposable?
+    let contextController = makeContextController(
         presentationData: selfController.presentationData,
         configuration: ContextController.Configuration(
             sources: sources,
@@ -71,6 +131,7 @@ private func presentChatInputOptions(selfController: ChatControllerImpl, sourceN
     )
     contextController.dismissed = { [weak selfController] in
         selfController?.canReadHistory.set(true)
+        richTextPremiumToastDisposable?.dispose()
     }
     
     getContextController = { [weak contextController] in
@@ -82,9 +143,13 @@ private func presentChatInputOptions(selfController: ChatControllerImpl, sourceN
     }
     
     selfController.presentInGlobalOverlay(contextController)
+
+    if initialId == .forward {
+        richTextPremiumToastDisposable = presentForwardRichTextPremiumToast?(contextController)
+    }
 }
 
-private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode, getContextController: @escaping () -> ContextController?) -> (ContextController.Source, () -> Void)? {
+private func chatForwardOptions(selfController: ChatControllerImpl, sourceView: UIView, getContextController: @escaping () -> ContextController?) -> (ContextController.Source, () -> Void, (ContextController) -> Disposable?)? {
     guard let peerId = selfController.chatLocation.peerId else {
         return nil
     }
@@ -120,6 +185,7 @@ private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: 
         messagesCount = .single(1)
     }
     
+    let isPremium = selfController.context.isPremium
     let accountPeerId = selfController.context.account.peerId
     let items = combineLatest(forwardOptions, selfController.context.account.postbox.messagesAtIds(messageIds), messagesCount)
     |> deliverOnMainQueue
@@ -130,11 +196,12 @@ private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: 
         var items: [ContextMenuItem] = []
         
         var hasCaptions = false
-        var uniquePeerIds = Set<PeerId>()
+        var uniquePeerIds = Set<EnginePeer.Id>()
         
         var hasOther = false
         var hasNotOwnMessages = false
         var hasPaid = false
+        var hasRichMessages = false
         for message in messages {
             if let author = message.effectiveAuthor {
                 if !uniquePeerIds.contains(author.id) {
@@ -147,14 +214,13 @@ private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: 
             }
             
             var isDice = false
-            var isMusic = false
             for media in message.media {
                 if let media = media as? TelegramMediaFile, media.isMusic {
-                    isMusic = true
                     if !message.text.isEmpty {
                         hasCaptions = true
                     }
-                } else if media is TelegramMediaDice {
+                } else if media is TelegramMediaDice || media is TelegramMediaWidget {
+                    // A widget, as a dice, is never forwarded without its sender (widget-sandbox v0.2, tgw-format.md).
                     isDice = true
                 } else if media is TelegramMediaImage || media is TelegramMediaFile {
                     if !message.text.isEmpty {
@@ -164,12 +230,19 @@ private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: 
                     hasPaid = true
                 }
             }
-            if !isDice && !isMusic {
+            if !isDice {
                 hasOther = true
+            }
+            if message.richText != nil {
+                hasRichMessages = true
             }
         }
         
         var canHideNames = hasNotOwnMessages && hasOther
+        var hideNamesEnabled = true
+        if hasRichMessages && !isPremium {
+            hideNamesEnabled = false
+        }
         if case let .peer(peerId) = selfController.chatLocation, peerId.namespace == Namespaces.Peer.SecretChat {
             canHideNames = false
         }
@@ -180,11 +253,11 @@ private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: 
         let hideCaptions = forwardOptions.hideCaptions
         
         if canHideNames {
-            items.append(.action(ContextMenuActionItem(text: hideNames ? (uniquePeerIds.count == 1 ? presentationData.strings.Conversation_ForwardOptions_ShowSendersName : presentationData.strings.Conversation_ForwardOptions_ShowSendersNames) : (uniquePeerIds.count == 1 ? presentationData.strings.Conversation_ForwardOptions_HideSendersName : presentationData.strings.Conversation_ForwardOptions_HideSendersNames), icon: { _ in
+            items.append(.action(ContextMenuActionItem(text: hideNames ? (uniquePeerIds.count == 1 ? presentationData.strings.Conversation_ForwardOptions_ShowSendersName : presentationData.strings.Conversation_ForwardOptions_ShowSendersNames) : (uniquePeerIds.count == 1 ? presentationData.strings.Conversation_ForwardOptions_HideSendersName : presentationData.strings.Conversation_ForwardOptions_HideSendersNames), textColor: hideNamesEnabled ? .primary : .disabled, icon: { _ in
                 return nil
             }, iconAnimation: ContextMenuActionItem.IconAnimation(
                 name: !hideNames ? "message_preview_person_on" : "message_preview_person_off"
-            ), action: { [weak selfController] _, f in
+            ), action: !hideNamesEnabled ? nil : { [weak selfController] _, f in
                 selfController?.interfaceInteraction?.updateForwardOptionsState({ current in
                     var updated = current
                     if hideNames {
@@ -266,57 +339,62 @@ private func chatForwardOptions(selfController: ChatControllerImpl, sourceNode: 
             selfController.updateChatPresentationInterfaceState(interactive: false, { $0.updatedInterfaceState({ $0.withUpdatedForwardMessageIds(forwardMessageIds) }) })
         }
     }
+    let presentRichTextPremiumToast: (ContextController) -> Disposable? = { [weak selfController, weak chatController] contextController in
+        guard let selfController, let chatController else {
+            return nil
+        }
+        return maybePresentForwardRichTextPremiumToast(selfController: selfController, chatController: chatController, contextController: contextController, messageIds: messageIds)
+    }
     
     return (ContextController.Source(
         id: AnyHashable(OptionsId.forward),
         title: selfController.presentationData.strings.Conversation_MessageOptionsTabForward,
-        source: .controller(ChatContextControllerContentSourceImpl(controller: chatController, sourceNode: sourceNode, passthroughTouches: true)),
+        source: .controller(ChatContextControllerContentSourceImpl(controller: chatController, sourceView: sourceView, passthroughTouches: true)),
         items: items |> map { ContextController.Items(id: AnyHashable("forward"), content: .list($0)) }
-    ), dismissedForCancel)
+    ), dismissedForCancel, presentRichTextPremiumToast)
 }
 
-func presentChatForwardOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode) {
-    presentChatInputOptions(selfController: selfController, sourceNode: sourceNode, initialId: .forward)
+func presentChatForwardOptions(selfController: ChatControllerImpl, sourceView: UIView) {
+    presentChatInputOptions(selfController: selfController, sourceView: sourceView, initialId: .forward)
+}
+
+/// Makes the text selected in the reply preview (`chatController`) the quote of the reply being composed in
+/// `selfController`. Does nothing when nothing is selected.
+private func applyReplyPreviewQuoteSelection(selfController: ChatControllerImpl, chatController: ChatControllerImpl, messageId: EngineMessage.Id) {
+    var messageItemNode: ChatMessageItemView?
+    chatController.chatDisplayNode.historyNode.enumerateItemNodes { itemNode in
+        if let itemNode = itemNode as? ChatMessageItemView, let item = itemNode.item, item.message.id == messageId {
+            messageItemNode = itemNode
+        }
+        return true
+    }
+    var targetContentNode: ChatMessageQuoteSourceContentNode?
+    if let messageItemNode = messageItemNode as? ChatMessageBubbleItemNode {
+        for contentNode in messageItemNode.contentNodes {
+            if let contentNode = contentNode as? ChatMessageQuoteSourceContentNode {
+                targetContentNode = contentNode
+                break
+            }
+        }
+    }
+    guard let contentNode = targetContentNode, contentNode.hasTextSelection else {
+        return
+    }
+    let quote = contentNode.currentReplyQuote(maxLength: quoteMaxLength(appConfig: selfController.context.currentAppConfiguration.with({ $0 })))
+
+    selfController.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(messageId: messageId, quote: quote, innerSubject: nil)).withoutSelectionState() }) })
 }
 
 private func generateChatReplyOptionItems(selfController: ChatControllerImpl, chatController: ChatControllerImpl) -> Signal<ContextController.Items, NoError> {
     guard let replySubject = selfController.presentationInterfaceState.interfaceState.replyMessageSubject else {
         return .complete()
     }
-    
+
     let applyCurrentQuoteSelection: () -> Void = { [weak selfController, weak chatController] in
         guard let selfController, let chatController else {
             return
         }
-        var messageItemNode: ChatMessageItemView?
-        chatController.chatDisplayNode.historyNode.enumerateItemNodes { itemNode in
-            if let itemNode = itemNode as? ChatMessageItemView, let item = itemNode.item, item.message.id == replySubject.messageId {
-                messageItemNode = itemNode
-            }
-            return true
-        }
-        var targetContentNode: ChatMessageTextBubbleContentNode?
-        if let messageItemNode = messageItemNode as? ChatMessageBubbleItemNode {
-            for contentNode in messageItemNode.contentNodes {
-                if let contentNode = contentNode as? ChatMessageTextBubbleContentNode {
-                    targetContentNode = contentNode
-                    break
-                }
-            }
-        }
-        guard let contentNode = targetContentNode else {
-            return
-        }
-        guard let textSelection = contentNode.getCurrentTextSelection() else {
-            return
-        }
-        var quote: EngineMessageReplyQuote?
-        let trimmedText = trimStringWithEntities(string: textSelection.text, entities: textSelection.entities, maxLength: quoteMaxLength(appConfig: selfController.context.currentAppConfiguration.with({ $0 })))
-        if !trimmedText.string.isEmpty {
-            quote = EngineMessageReplyQuote(text: trimmedText.string, offset: textSelection.offset, entities: trimmedText.entities, media: nil)
-        }
-        
-        selfController.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(messageId: replySubject.messageId, quote: quote, todoItemId: nil)).withoutSelectionState() }) })
+        applyReplyPreviewQuoteSelection(selfController: selfController, chatController: chatController, messageId: replySubject.messageId)
     }
     
     let items = combineLatest(queue: .mainQueue(),
@@ -339,7 +417,7 @@ private func generateChatReplyOptionItems(selfController: ChatControllerImpl, ch
                 
                 f(.default)
             })))
-        } else if let message = messages.first, !message.text.isEmpty {
+        } else if let message = messages.first, !message.text.isEmpty || message.richText != nil {
             items.append(.action(ContextMenuActionItem(text: selfController.presentationData.strings.Conversation_MessageOptionsQuoteSelect, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Quote"), color: theme.contextMenu.primaryColor) }, action: { [weak selfController, weak chatController] c, _ in
                 guard let selfController, let chatController else {
                     return
@@ -353,8 +431,8 @@ private func generateChatReplyOptionItems(selfController: ChatControllerImpl, ch
                 }
                 if let messageItemNode = messageItemNode as? ChatMessageBubbleItemNode {
                     for contentNode in messageItemNode.contentNodes {
-                        if let contentNode = contentNode as? ChatMessageTextBubbleContentNode {
-                            contentNode.beginTextSelection(range: nil)
+                        if let contentNode = contentNode as? ChatMessageQuoteSourceContentNode {
+                            contentNode.beginTextSelection(range: nil, displayMenu: true)
                             
                             var subItems: [ContextMenuItem] = []
                             
@@ -368,20 +446,12 @@ private func generateChatReplyOptionItems(selfController: ChatControllerImpl, ch
                             subItems.append(.action(ContextMenuActionItem(text: selfController.presentationData.strings.Conversation_MessageOptionsQuoteSelectedPart, icon: { theme in
                                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/QuoteSelected"), color: theme.contextMenu.primaryColor)
                             }, action: { [weak selfController, weak contentNode] _, f in
-                                guard let selfController, let contentNode else {
+                                guard let selfController, let contentNode, contentNode.hasTextSelection else {
                                     return
                                 }
-                                guard let textSelection = contentNode.getCurrentTextSelection() else {
-                                    return
-                                }
+                                let quote = contentNode.currentReplyQuote(maxLength: quoteMaxLength(appConfig: selfController.context.currentAppConfiguration.with({ $0 })))
                                 
-                                var quote: EngineMessageReplyQuote?
-                                let trimmedText = trimStringWithEntities(string: textSelection.text, entities: textSelection.entities, maxLength: quoteMaxLength(appConfig: selfController.context.currentAppConfiguration.with({ $0 })))
-                                if !trimmedText.string.isEmpty {
-                                    quote = EngineMessageReplyQuote(text: trimmedText.string, offset: textSelection.offset, entities: trimmedText.entities, media: nil)
-                                }
-                                
-                                selfController.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(messageId: replySubject.messageId, quote: quote, todoItemId: nil)).withoutSelectionState() }) })
+                                selfController.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(messageId: replySubject.messageId, quote: quote, innerSubject: nil)).withoutSelectionState() }) })
                                 
                                 f(.default)
                             })))
@@ -401,6 +471,9 @@ private func generateChatReplyOptionItems(selfController: ChatControllerImpl, ch
         }
         
         var canReplyInAnotherChat = true
+        if replySubject.messageId.namespace == Namespaces.Message.EphemeralLocal {
+            canReplyInAnotherChat = false
+        }
         
         if let message = messages.first {
             if selfController.presentationInterfaceState.copyProtectionEnabled {
@@ -486,7 +559,7 @@ private func generateChatReplyOptionItems(selfController: ChatControllerImpl, ch
         }
         
         var tip: ContextController.Tip?
-        if quoteTextSelectionTips <= 3, let message = messages.first, !message.text.isEmpty {
+        if quoteTextSelectionTips <= 3, let message = messages.first, !message.text.isEmpty || message.richText != nil {
             tip = .quoteSelection
         }
         
@@ -498,7 +571,7 @@ private func generateChatReplyOptionItems(selfController: ChatControllerImpl, ch
     return items
 }
 
-private func chatReplyOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode, getContextController: @escaping () -> ContextController?, selectionState: Promise<ChatControllerSubject.MessageOptionsInfo.SelectionState>) -> ContextController.Source? {
+private func chatReplyOptions(selfController: ChatControllerImpl, sourceView: UIView, getContextController: @escaping () -> ContextController?, selectionState: Promise<ChatControllerSubject.MessageOptionsInfo.SelectionState>) -> ContextController.Source? {
     guard let peerId = selfController.chatLocation.peerId else {
         return nil
     }
@@ -513,7 +586,7 @@ private func chatReplyOptions(selfController: ChatControllerImpl, sourceNode: AS
     selectionState.set(selfController.context.account.postbox.messagesAtIds([replySubject.messageId])
     |> map { messages -> ChatControllerSubject.MessageOptionsInfo.SelectionState in
         var canQuote = false
-        if let message = messages.first, !message.text.isEmpty {
+        if let message = messages.first, !message.text.isEmpty || message.richText != nil {
             canQuote = true
         }
         return ChatControllerSubject.MessageOptionsInfo.SelectionState(
@@ -530,109 +603,142 @@ private func chatReplyOptions(selfController: ChatControllerImpl, sourceNode: AS
     
     let items = generateChatReplyOptionItems(selfController: selfController, chatController: chatController)
     
-    chatController.performTextSelectionAction = { [weak selfController] message, canCopy, text, action in
+    chatController.performTextSelectionAction = { [weak selfController, weak chatController] message, canCopy, text, entities, action in
         guard let selfController, let contextController = getContextController() else {
             return
         }
-        
+
+        // The chat builds a rich message's quote from the selection in its own bubble, but the selection lives in
+        // this preview's bubble: the quote is taken here, as Apply Changes takes it, before closing the menu clears it.
+        if case .quote = action, let message, message.richText != nil, let chatController {
+            applyReplyPreviewQuoteSelection(selfController: selfController, chatController: chatController, messageId: message.id)
+            contextController.dismiss()
+            selfController.chatDisplayNode.ensureInputViewFocused()
+            return
+        }
+
         contextController.dismiss()
         
-        selfController.controllerInteraction?.performTextSelectionAction(message, canCopy, text, action)
+        selfController.controllerInteraction?.performTextSelectionAction(message, canCopy, text, entities, action)
     }
     
     return ContextController.Source(
         id: AnyHashable(OptionsId.reply),
         title: selfController.presentationData.strings.Conversation_MessageOptionsTabReply,
-        source: .controller(ChatContextControllerContentSourceImpl(controller: chatController, sourceNode: sourceNode, passthroughTouches: true)),
+        source: .controller(ChatContextControllerContentSourceImpl(controller: chatController, sourceView: sourceView, passthroughTouches: true)),
         items: items
     )
 }
 
-func presentChatReplyOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode) {
-    presentChatInputOptions(selfController: selfController, sourceNode: sourceNode, initialId: .reply)
+func presentChatReplyOptions(selfController: ChatControllerImpl, sourceView: UIView) {
+    presentChatInputOptions(selfController: selfController, sourceView: sourceView, initialId: .reply)
 }
 
 func moveReplyMessageToAnotherChat(selfController: ChatControllerImpl, replySubject: ChatInterfaceState.ReplyMessageSubject) {
     let _ = selfController.presentVoiceMessageDiscardAlert(action: { [weak selfController] in
-        guard let selfController else {
-            return
-        }
-        let filter: ChatListNodePeersFilter = [.onlyWriteable, .excludeDisabled, .doNotSearchMessages]
-        var attemptSelectionImpl: ((EnginePeer, ChatListDisabledPeerReason) -> Void)?
-        let controller = selfController.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(
-            context: selfController.context,
-            updatedPresentationData: selfController.updatedPresentationData,
-            filter: filter,
-            hasFilters: true,
-            title: selfController.presentationData.strings.Conversation_MoveReplyToAnotherChatTitle,
-            attemptSelection: { peer, _, reason in
-                attemptSelectionImpl?(peer, reason)
-            },
-            multipleSelection: false,
-            forwardedMessageIds: [],
-            selectForumThreads: true
-        ))
-        let context = selfController.context
-        attemptSelectionImpl = { [weak selfController, weak controller] peer, reason in
-            guard let selfController, let controller = controller else {
+        Task { @MainActor in
+            guard let selfController else {
                 return
             }
-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            switch reason {
-            case .generic:
-                controller.present(textAlertController(context: context, updatedPresentationData: selfController.updatedPresentationData, title: nil, text: presentationData.strings.Forward_ErrorDisabledForChat, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))
-            case .premiumRequired:
-                controller.forEachController { c in
-                    if let c = c as? UndoOverlayController {
-                        c.dismiss()
+            let filter: ChatListNodePeersFilter = [.onlyWriteable, .excludeDisabled, .doNotSearchMessages]
+            var attemptSelectionImpl: ((EnginePeer, ChatListDisabledPeerReason) -> Void)?
+            
+            var suggestedPeers: [EnginePeer] = []
+            if let message = await selfController.context.engine.data.get(
+                TelegramEngine.EngineData.Item.Messages.Message(id: replySubject.messageId)
+            ).get(), case let .user(author) = message.author, author.id != selfController.context.account.peerId {
+                suggestedPeers.append(.user(author))
+            }
+            
+            // Replying to a post of a channel with direct messages: anyone but its admins is offered the channel's
+            // direct-messages chat first.
+            var channelDirectMessages: (channel: EnginePeer, monoforum: EnginePeer)?
+            if case let .channel(channel) = await selfController.context.engine.data.get(
+                TelegramEngine.EngineData.Item.Peer.Peer(id: replySubject.messageId.peerId)
+            ).get(), case let .broadcast(info) = channel.info, info.flags.contains(.hasMonoforum), let linkedMonoforumId = channel.linkedMonoforumId, channel.adminRights == nil, !channel.flags.contains(.isCreator) {
+                if let monoforum = await selfController.context.engine.data.get(
+                    TelegramEngine.EngineData.Item.Peer.Peer(id: linkedMonoforumId)
+                ).get() {
+                    channelDirectMessages = (.channel(channel), monoforum)
+                }
+            }
+            
+            let controller = selfController.context.sharedContext.makePeerSelectionController(PeerSelectionControllerParams(
+                context: selfController.context,
+                updatedPresentationData: selfController.updatedPresentationData,
+                filter: filter,
+                hasFilters: true,
+                title: selfController.presentationData.strings.Conversation_MoveReplyToAnotherChatTitle,
+                attemptSelection: { peer, _, reason in
+                    attemptSelectionImpl?(peer, reason)
+                },
+                multipleSelection: false,
+                forwardedMessageIds: [],
+                selectForumThreads: true,
+                suggestedPeers: suggestedPeers,
+                channelDirectMessages: channelDirectMessages
+            ))
+            let context = selfController.context
+            attemptSelectionImpl = { [weak selfController, weak controller] peer, reason in
+                guard let selfController, let controller = controller else {
+                    return
+                }
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                switch reason {
+                case .generic:
+                    controller.present(textAlertController(context: context, updatedPresentationData: selfController.updatedPresentationData, title: nil, text: presentationData.strings.Forward_ErrorDisabledForChat, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+                case .premiumRequired:
+                    controller.forEachController { c in
+                        if let c = c as? UndoOverlayController {
+                            c.dismiss()
+                        }
+                        return true
                     }
-                    return true
-                }
-                
-                var hasAction = false
-                let premiumConfiguration = PremiumConfiguration.with(appConfiguration: selfController.context.currentAppConfiguration.with { $0 })
-                if !premiumConfiguration.isPremiumDisabled {
-                    hasAction = true
-                }
-                
-                controller.present(UndoOverlayController(presentationData: presentationData, content: .premiumPaywall(title: nil, text: presentationData.strings.Chat_ToastMessagingRestrictedToPremium_Text(peer.compactDisplayTitle).string, customUndoText: hasAction ? presentationData.strings.Chat_ToastMessagingRestrictedToPremium_Action : nil, timeout: nil, linkAction: { _ in
-                }), elevatedLayout: false, animateInAsReplacement: true, action: { [weak selfController, weak controller] action in
-                    guard let selfController, let controller else {
+                    
+                    var hasAction = false
+                    let premiumConfiguration = PremiumConfiguration.with(appConfiguration: selfController.context.currentAppConfiguration.with { $0 })
+                    if !premiumConfiguration.isPremiumDisabled {
+                        hasAction = true
+                    }
+                    
+                    controller.present(UndoOverlayController(presentationData: presentationData, content: .premiumPaywall(title: nil, text: presentationData.strings.Chat_ToastMessagingRestrictedToPremium_Text(peer.compactDisplayTitle).string, customUndoText: hasAction ? presentationData.strings.Chat_ToastMessagingRestrictedToPremium_Action : nil, timeout: nil, linkAction: { _ in
+                    }), elevatedLayout: false, animateInAsReplacement: true, action: { [weak selfController, weak controller] action in
+                        guard let selfController, let controller else {
+                            return false
+                        }
+                        if case .undo = action {
+                            let premiumController = PremiumIntroScreen(context: selfController.context, source: .settings)
+                            controller.push(premiumController)
+                        }
                         return false
-                    }
-                    if case .undo = action {
-                        let premiumController = PremiumIntroScreen(context: selfController.context, source: .settings)
-                        controller.push(premiumController)
-                    }
-                    return false
-                }), in: .current)
+                    }), in: .current)
+                }
             }
+            controller.peerSelected = { [weak selfController, weak controller] peer, threadId in
+                guard let selfController, let strongController = controller else {
+                    return
+                }
+                let peerId = peer.id
+                
+                var isPinnedMessages = false
+                if case .pinnedMessages = selfController.presentationInterfaceState.subject {
+                    isPinnedMessages = true
+                }
+                
+                if chatLocationMatchesDestination(selfController.chatLocation, peerId: peerId, threadId: threadId), selfController.parentController == nil, !isPinnedMessages {
+                    selfController.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(replySubject).withoutSelectionState() }).updatedSearch(nil) })
+                    selfController.updateItemNodesSearchTextHighlightStates()
+                    selfController.searchResultsController = nil
+                    strongController.dismiss()
+                } else {
+                    moveReplyToChat(selfController: selfController, peerId: peerId, threadId: threadId, replySubject: replySubject, completion: { [weak strongController] in
+                        strongController?.dismiss()
+                    })
+                }
+            }
+            selfController.chatDisplayNode.dismissInput()
+            selfController.effectiveNavigationController?.pushViewController(controller)
         }
-        controller.peerSelected = { [weak selfController, weak controller] peer, threadId in
-            guard let selfController, let strongController = controller else {
-                return
-            }
-            let peerId = peer.id
-            //let accountPeerId = selfController.context.account.peerId
-            
-            var isPinnedMessages = false
-            if case .pinnedMessages = selfController.presentationInterfaceState.subject {
-                isPinnedMessages = true
-            }
-            
-            if case .peer(peerId) = selfController.chatLocation, selfController.parentController == nil, !isPinnedMessages {
-                selfController.updateChatPresentationInterfaceState(animated: false, interactive: true, { $0.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(replySubject).withoutSelectionState() }).updatedSearch(nil) })
-                selfController.updateItemNodesSearchTextHighlightStates()
-                selfController.searchResultsController = nil
-                strongController.dismiss()
-            } else {
-                moveReplyToChat(selfController: selfController, peerId: peerId, threadId: threadId, replySubject: replySubject, completion: { [weak strongController] in
-                    strongController?.dismiss()
-                })
-            }
-        }
-        selfController.chatDisplayNode.dismissInput()
-        selfController.effectiveNavigationController?.pushViewController(controller)
     })
 }
 
@@ -640,7 +746,7 @@ func moveReplyToChat(selfController: ChatControllerImpl, peerId: EnginePeer.Id, 
     if let navigationController = selfController.effectiveNavigationController {
         for controller in navigationController.viewControllers {
             if let maybeChat = controller as? ChatControllerImpl {
-                if case .peer(peerId) = maybeChat.chatLocation {
+                if chatLocationMatchesDestination(maybeChat.chatLocation, peerId: peerId, threadId: threadId) {
                     var isChatPinnedMessages = false
                     if case .pinnedMessages = maybeChat.presentationInterfaceState.subject {
                         isChatPinnedMessages = true
@@ -716,7 +822,7 @@ func moveReplyToChat(selfController: ChatControllerImpl, peerId: EnginePeer.Id, 
     })
 }
 
-private func chatLinkOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode, getContextController: @escaping () -> ContextController?, replySelectionState: Promise<ChatControllerSubject.MessageOptionsInfo.SelectionState>) -> ContextController.Source? {
+private func chatLinkOptions(selfController: ChatControllerImpl, sourceView: UIView, getContextController: @escaping () -> ContextController?, replySelectionState: Promise<ChatControllerSubject.MessageOptionsInfo.SelectionState>) -> ContextController.Source? {
     guard let peerId = selfController.chatLocation.peerId else {
         return nil
     }
@@ -801,7 +907,7 @@ private func chatLinkOptions(selfController: ChatControllerImpl, sourceNode: ASD
     
     let items = linkOptions
     |> deliverOnMainQueue
-    |> map { [weak selfController] linkOptions -> ContextController.Items in
+    |> map { [weak selfController, chatController] linkOptions -> ContextController.Items in
         guard let selfController else {
             return ContextController.Items(id: AnyHashable(linkOptions.url), content: .list([]))
         }
@@ -969,13 +1075,13 @@ private func chatLinkOptions(selfController: ChatControllerImpl, sourceNode: ASD
     return ContextController.Source(
         id: AnyHashable(OptionsId.link),
         title: selfController.presentationData.strings.Conversation_MessageOptionsTabLink,
-        source: .controller(ChatContextControllerContentSourceImpl(controller: chatController, sourceNode: sourceNode, passthroughTouches: true)),
+        source: .controller(ChatContextControllerContentSourceImpl(controller: chatController, sourceView: sourceView, passthroughTouches: true)),
         items: items
     )
 }
 
-func presentChatLinkOptions(selfController: ChatControllerImpl, sourceNode: ASDisplayNode) {
-    presentChatInputOptions(selfController: selfController, sourceNode: sourceNode, initialId: .link)
+func presentChatLinkOptions(selfController: ChatControllerImpl, sourceView: UIView) {
+    presentChatInputOptions(selfController: selfController, sourceView: sourceView, initialId: .link)
 }
 
 extension ChatControllerImpl {

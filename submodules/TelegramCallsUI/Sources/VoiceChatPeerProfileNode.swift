@@ -99,8 +99,8 @@ final class VoiceChatPeerProfileNode: ASDisplayNode {
                 return
             }
             strongSelf.avatarListNode.controlsContainerNode.alpha = 0.0
-            let pinchController = PinchController(sourceNode: sourceNode, getContentAreaInScreenSpace: {
-                return UIScreen.main.bounds
+            let pinchController = makePinchController(sourceNode: sourceNode, getContentAreaInScreenSpace: {
+                return mainWindowScreenBounds
             })
             context.sharedContext.mainWindow?.presentInGlobalOverlay(pinchController)
         }

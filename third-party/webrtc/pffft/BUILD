@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 cc_library(
     name = "pffft",
     hdrs = [
@@ -10,7 +12,7 @@ cc_library(
         "third_party/pffft/src/pffft.c",
     ],
     cxxopts = [
-        "-std=c++17",
+        "-std=c++20",
     ],
     deps = [
     ],

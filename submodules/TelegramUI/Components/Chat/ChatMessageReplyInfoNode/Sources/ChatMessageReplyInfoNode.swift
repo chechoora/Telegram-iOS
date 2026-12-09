@@ -1,7 +1,6 @@
 import Foundation
 import UIKit
 import AsyncDisplayKit
-import Postbox
 import Display
 import TelegramCore
 import SwiftSignalKit
@@ -18,6 +17,8 @@ import MultiAnimationRenderer
 import ChatMessageItemCommon
 import MessageInlineBlockBackgroundView
 import CheckNode
+import EmojiTextAttachmentView
+import ShimmerEffect
 
 public enum ChatMessageReplyInfoType {
     case bubble(incoming: Bool)
@@ -57,18 +58,18 @@ private let groupIcon: UIImage = {
 
 public class ChatMessageReplyInfoNode: ASDisplayNode {
     public final class TransitionReplyPanel {
-        public let titleNode: ASDisplayNode
-        public let textNode: ASDisplayNode
-        public let lineNode: ASDisplayNode
-        public let imageNode: ASDisplayNode
+        public let titleView: UIView
+        public let textView: UIView
+        public let lineView: UIView
+        public let imageView: UIView?
         public let relativeSourceRect: CGRect
         public let relativeTargetRect: CGRect
         
-        public init(titleNode: ASDisplayNode, textNode: ASDisplayNode, lineNode: ASDisplayNode, imageNode: ASDisplayNode, relativeSourceRect: CGRect, relativeTargetRect: CGRect) {
-            self.titleNode = titleNode
-            self.textNode = textNode
-            self.lineNode = lineNode
-            self.imageNode = imageNode
+        public init(titleView: UIView, textView: UIView, lineView: UIView, imageView: UIView?, relativeSourceRect: CGRect, relativeTargetRect: CGRect) {
+            self.titleView = titleView
+            self.textView = textView
+            self.lineView = lineView
+            self.imageView = imageView
             self.relativeSourceRect = relativeSourceRect
             self.relativeTargetRect = relativeTargetRect
         }
@@ -79,32 +80,40 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
         public let strings: PresentationStrings
         public let context: AccountContext
         public let type: ChatMessageReplyInfoType
-        public let message: Message?
+        public let message: EngineRawMessage?
         public let replyForward: QuotedReplyMessageAttribute?
         public let quote: (quote: EngineMessageReplyQuote, isQuote: Bool)?
-        public let todoItemId: Int32?
-        public let story: StoryId?
-        public let parentMessage: Message
+        public let innerSubject: EngineMessageReplyInnerSubject?
+        public let story: EngineStoryId?
+        public let isSummarized: Bool
+        /// The reply target (or the replied story) is missing and being fetched: the header draws as a skeleton.
+        public let isLoading: Bool
+        public let parentMessage: EngineRawMessage
         public let constrainedSize: CGSize
         public let animationCache: AnimationCache?
         public let animationRenderer: MultiAnimationRenderer?
         public let associatedData: ChatMessageItemAssociatedData
+        /// The replying message's style: without a bubble its reply block sits on the page.
+        public let bubbleStyle: ChatMessageBubbleStyle
         
         public init(
             presentationData: ChatPresentationData,
             strings: PresentationStrings,
             context: AccountContext,
             type: ChatMessageReplyInfoType,
-            message: Message?,
+            message: EngineRawMessage?,
             replyForward: QuotedReplyMessageAttribute?,
             quote: (quote: EngineMessageReplyQuote, isQuote: Bool)?,
-            todoItemId: Int32?,
-            story: StoryId?,
-            parentMessage: Message,
+            innerSubject: EngineMessageReplyInnerSubject?,
+            story: EngineStoryId?,
+            isSummarized: Bool,
+            isLoading: Bool,
+            parentMessage: EngineRawMessage,
             constrainedSize: CGSize,
             animationCache: AnimationCache?,
             animationRenderer: MultiAnimationRenderer?,
-            associatedData: ChatMessageItemAssociatedData
+            associatedData: ChatMessageItemAssociatedData,
+            bubbleStyle: ChatMessageBubbleStyle = .bubble
         ) {
             self.presentationData = presentationData
             self.strings = strings
@@ -113,13 +122,16 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             self.message = message
             self.replyForward = replyForward
             self.quote = quote
-            self.todoItemId = todoItemId
+            self.innerSubject = innerSubject
             self.story = story
+            self.isSummarized = isSummarized
+            self.isLoading = isLoading
             self.parentMessage = parentMessage
             self.constrainedSize = constrainedSize
             self.animationCache = animationCache
             self.animationRenderer = animationRenderer
             self.associatedData = associatedData
+            self.bubbleStyle = bubbleStyle
         }
     }
     
@@ -132,6 +144,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
     }
     
     private let backgroundView: MessageInlineBlockBackgroundView
+    private var starsView: StarsView?
     private var quoteIconView: UIImageView?
     private let contentNode: ASDisplayNode
     private var titleNode: TextNode?
@@ -141,6 +154,9 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
     private var previousMediaReference: AnyMediaReference?
     private var expiredStoryIconView: UIImageView?
     private var checkLayer: CheckLayer?
+    private var giftEmojiLayer: InlineStickerItemLayer?
+    private var skeletonNodes: [ShimmerEffectNode] = []
+    private var isSkeleton: Bool = false
     
     private var currentProgressDisposable: Disposable?
     
@@ -191,12 +207,19 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             let titleFont = Font.semibold(fontSize)
             let textFont = Font.regular(fontSize)
             
+            // A target or story being fetched draws in the header's own geometry: shimmering bars where the
+            // author and the text go (a quote shows its text, which the reply already holds), a shimmering
+            // square where a story's thumbnail goes. It has the real header's height, so the bubble keeps it.
+            let isMessageSkeleton = arguments.isLoading && arguments.message == nil && arguments.replyForward == nil && arguments.story == nil
+            let isStorySkeleton = arguments.isLoading && arguments.story.flatMap({ arguments.parentMessage.associatedStories[$0] }) == nil && arguments.story != nil
+            
             var titleString: NSAttributedString
             var textString: NSAttributedString
             let isMedia: Bool
             let isText: Bool
             var isExpiredStory: Bool = false
             var isStory: Bool = false
+            var isPoll: Bool = false
             
             let titleColor: UIColor
             let mainColor: UIColor
@@ -207,6 +230,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             var authorNameColor: UIColor?
             var dashSecondaryColor: UIColor?
             var dashTertiaryColor: UIColor?
+            let placeholderColor: UIColor
             
             var author = arguments.message?.effectiveAuthor
             
@@ -214,14 +238,30 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                 if let peer = forwardInfo.author {
                     author = peer
                 } else if let authorSignature = forwardInfo.authorSignature {
-                    author = TelegramUser(id: PeerId(namespace: Namespaces.Peer.Empty, id: PeerId.Id._internalFromInt64Value(Int64(authorSignature.persistentHashValue % 32))), accessHash: nil, firstName: authorSignature, lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
+                    author = TelegramUser(id: EnginePeer.Id(namespace: Namespaces.Peer.Empty, id: EnginePeer.Id.Id._internalFromInt64Value(Int64(authorSignature.persistentHashValue % 32))), accessHash: nil, firstName: authorSignature, lastName: nil, username: nil, phone: nil, photo: [], botInfo: nil, restrictionInfo: nil, flags: [], emojiStatus: nil, usernames: [], storiesHidden: nil, nameColor: nil, backgroundEmojiId: nil, profileColor: nil, profileBackgroundEmojiId: nil, subscriberCount: nil, verificationIconFileId: nil)
                 }
             }
             
-            let colors = author?.nameColor.flatMap { arguments.context.peerNameColors.get($0, dark: arguments.presentationData.theme.theme.overallDarkAppearance) }
-            authorNameColor = colors?.main
-            dashSecondaryColor = colors?.secondary
-            dashTertiaryColor = colors?.tertiary
+            var giftEmojiFileId: Int64?
+            switch author?.nameColor {
+            case let .preset(nameColor):
+                let colors = arguments.context.peerNameColors.get(nameColor, dark: arguments.presentationData.theme.theme.overallDarkAppearance)
+                authorNameColor = colors.main
+                dashSecondaryColor = colors.secondary
+                dashTertiaryColor = colors.tertiary
+            case let .collectible(collectibleColor):
+                let colors = collectibleColor.peerNameColors(dark: arguments.presentationData.theme.theme.overallDarkAppearance)
+                authorNameColor = colors.main
+                dashSecondaryColor = colors.secondary
+                dashTertiaryColor = colors.tertiary
+                giftEmojiFileId = collectibleColor.giftEmojiFileId
+            default:
+                break
+            }
+            
+            if arguments.isSummarized {
+                authorNameColor = nil
+            }
             
             switch arguments.type {
             case let .bubble(incoming):
@@ -244,9 +284,13 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     }
                 }
                 dustColor = incoming ? arguments.presentationData.theme.theme.chat.message.incoming.secondaryTextColor : arguments.presentationData.theme.theme.chat.message.outgoing.secondaryTextColor
+                placeholderColor = incoming ? arguments.presentationData.theme.theme.chat.message.incoming.mediaPlaceholderColor : arguments.presentationData.theme.theme.chat.message.outgoing.mediaPlaceholderColor
             case .standalone:
                 let serviceColor = serviceMessageColorComponents(theme: arguments.presentationData.theme.theme, wallpaper: arguments.presentationData.theme.wallpaper)
-                titleColor = serviceColor.primaryText
+                // Bubble mode off: the reply beside a sticker stands on glass, in the primary text colour.
+                let isBubbleless = !arguments.presentationData.chatBubbleCorners.bubbleMode
+                let primaryText = isBubbleless ? arguments.presentationData.theme.theme.list.itemPrimaryTextColor : serviceColor.primaryText
+                titleColor = primaryText
                 if dashSecondaryColor != nil {
                     secondaryColor = .clear
                 }
@@ -254,8 +298,9 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     tertiaryColor = .clear
                 }
                 
-                mainColor = serviceMessageColorComponents(chatTheme: arguments.presentationData.theme.theme.chat, wallpaper: arguments.presentationData.theme.wallpaper).primaryText
+                mainColor = isBubbleless ? primaryText : serviceMessageColorComponents(chatTheme: arguments.presentationData.theme.theme.chat, wallpaper: arguments.presentationData.theme.wallpaper).primaryText
                 dustColor = titleColor
+                placeholderColor = primaryText.withAlphaComponent(0.2)
             }
             
             if let message = arguments.message {
@@ -403,12 +448,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                 isText = false
             }
             
-            let isIncoming = arguments.parentMessage.effectivelyIncoming(arguments.context.account.peerId)
-            
-            let placeholderColor: UIColor = isIncoming ? arguments.presentationData.theme.theme.chat.message.incoming.mediaPlaceholderColor : arguments.presentationData.theme.theme.chat.message.outgoing.mediaPlaceholderColor
-            
             let textColor: UIColor
-            
             switch arguments.type {
                 case let .bubble(incoming):
                     if isExpiredStory || isStory {
@@ -423,17 +463,45 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             }
             
             var textLeftInset: CGFloat = 0.0
-            let messageText: NSAttributedString
+            var messageText: NSAttributedString
             var todoItemCompleted: Bool?
-            if let todoItemId = arguments.todoItemId, let todo = arguments.message?.media.first(where: { $0 is TelegramMediaTodo }) as? TelegramMediaTodo, let todoItem = todo.items.first(where: { $0.id == todoItemId }) {
+            var checkIsRectangle = false
+            
+            if case let .pollOption(optionId) = arguments.innerSubject, let poll = arguments.message?.media.first(where: { $0 is TelegramMediaPoll }) as? TelegramMediaPoll, let pollOption = poll.options.first(where: { $0.opaqueIdentifier == optionId }) {
+                messageText = stringWithAppliedEntities(pollOption.text, entities: pollOption.entities, baseColor: textColor, linkColor: textColor, baseFont: textFont, linkFont: textFont, boldFont: textFont, italicFont: textFont, boldItalicFont: textFont, fixedFont: textFont, blockQuoteFont: textFont, underlineLinks: false, message: nil)
+                textLeftInset += 16.0
+                
+                todoItemCompleted = true
+                checkIsRectangle = poll.kind.multipleAnswers
+            } else if case let .todoItem(todoItemId) = arguments.innerSubject, let todo = arguments.message?.media.first(where: { $0 is TelegramMediaTodo }) as? TelegramMediaTodo, let todoItem = todo.items.first(where: { $0.id == todoItemId }) {
                 messageText = stringWithAppliedEntities(todoItem.text, entities: todoItem.entities, baseColor: textColor, linkColor: textColor, baseFont: textFont, linkFont: textFont, boldFont: textFont, italicFont: textFont, boldItalicFont: textFont, fixedFont: textFont, blockQuoteFont: textFont, underlineLinks: false, message: nil)
                 textLeftInset += 16.0
                 
                 todoItemCompleted = todo.completions.contains(where: { $0.id == todoItemId })
-            } else if isText, let message = arguments.message {
+            } else if isMessageSkeleton, let quote = arguments.quote?.quote, !quote.text.isEmpty {
+                // The same entities the landed quote applies: a spoiler stays hidden under dust meanwhile.
+                let entities = quote.entities.filter { entity in
+                    if case .Strikethrough = entity.type {
+                        return true
+                    } else if case .Spoiler = entity.type {
+                        return true
+                    } else if case .CustomEmoji = entity.type {
+                        return true
+                    } else {
+                        return false
+                    }
+                }
+                if entities.count > 0 {
+                    messageText = stringWithAppliedEntities(quote.text, entities: entities, baseColor: textColor, linkColor: textColor, baseFont: textFont, linkFont: textFont, boldFont: textFont, italicFont: textFont, boldItalicFont: textFont, fixedFont: textFont, blockQuoteFont: textFont, underlineLinks: false, message: nil)
+                } else {
+                    messageText = NSAttributedString(string: quote.text, font: textFont, textColor: textColor)
+                }
+            } else if let message = arguments.message, isText || arguments.quote.flatMap({ $0.quote.richText != nil && !$0.quote.text.isEmpty }) == true {
+                // A rich target reports `isText == false` (`descriptionStringForMessage` previews its
+                // page), but a rich quote has a flat form to show like any other quote.
                 var text: String
                 var messageEntities: [MessageTextEntity]
-                
+
                 if let quote = arguments.quote?.quote, !quote.text.isEmpty {
                     text = quote.text
                     messageEntities = quote.entities
@@ -441,8 +509,9 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     text = foldLineBreaks(message.text)
                     messageEntities = message.textEntitiesAttribute?.entities ?? []
                 }
-                
-                if let translateToLanguage = arguments.associatedData.translateToLanguage, !text.isEmpty {
+
+                // A rich message's translation is a page, not text to show in place of the quote.
+                if let translateToLanguage = arguments.associatedData.translateToLanguage, !text.isEmpty, arguments.quote?.quote.richText == nil {
                     for attribute in message.attributes {
                         if let attribute = attribute as? TranslationMessageAttribute, !attribute.text.isEmpty, attribute.toLang == translateToLanguage {
                             text = attribute.text
@@ -486,7 +555,12 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     messageText = NSAttributedString(string: quote.text, font: textFont, textColor: textColor)
                 }
             } else {
-                messageText = NSAttributedString(string: textString.string, font: textFont, textColor: textColor)
+                let mutableTextString = styleInstantPagePreview(foldLineBreaks(textString), font: textFont, italicFont: Font.italic(textFont.pointSize), textColor: textColor)
+                messageText = renderInstantPagePreviewIcons(mutableTextString, font: textFont, textColor: textColor)
+                
+                if let _ = arguments.message?.media.first(where: { $0 is TelegramMediaPoll }) as? TelegramMediaPoll {
+                    isPoll = true
+                }
             }
             
             var leftInset: CGFloat = 11.0
@@ -495,7 +569,25 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             var updatedMediaReference: AnyMediaReference?
             var imageDimensions: CGSize?
             var hasRoundImage = false
-            if let message = arguments.message, !message.containsSecretMedia {
+            if case let .pollOption(optionId) = arguments.innerSubject, let poll = arguments.message?.media.first(where: { $0 is TelegramMediaPoll }) as? TelegramMediaPoll, let pollOption = poll.options.first(where: { $0.opaqueIdentifier == optionId }), let media = pollOption.media {
+                if let image = media as? TelegramMediaImage {
+                    updatedMediaReference = .message(message: MessageReference(arguments.parentMessage), media: image)
+                    if let representation = largestRepresentationForPhoto(image) {
+                        imageDimensions = representation.dimensions.cgSize
+                    }
+                } else if let file = media as? TelegramMediaFile, file.isVideo && !file.isVideoSticker {
+                    updatedMediaReference = .message(message: MessageReference(arguments.parentMessage), media: file)
+                    
+                    if let dimensions = file.dimensions {
+                        imageDimensions = dimensions.cgSize
+                    } else if let representation = largestImageRepresentation(file.previewRepresentations), !file.isSticker {
+                        imageDimensions = representation.dimensions.cgSize
+                    }
+                    if file.isInstantVideo {
+                        hasRoundImage = true
+                    }
+                }
+            } else if let message = arguments.message, !message.containsSecretMedia {
                 for media in message.media {
                     if let image = media as? TelegramMediaImage {
                         updatedMediaReference = .message(message: MessageReference(message), media: image)
@@ -515,6 +607,26 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                             hasRoundImage = true
                         }
                         break
+                    } else if let poll = media as? TelegramMediaPoll, let media = poll.attachedMedia {
+                        if let image = media as? TelegramMediaImage {
+                            updatedMediaReference = .message(message: MessageReference(message), media: image)
+                            if let representation = largestRepresentationForPhoto(image) {
+                                imageDimensions = representation.dimensions.cgSize
+                            }
+                            break
+                        } else if let file = media as? TelegramMediaFile, !file.isVideoSticker {
+                            updatedMediaReference = .message(message: MessageReference(message), media: file)
+                            
+                            if let dimensions = file.dimensions {
+                                imageDimensions = dimensions.cgSize
+                            } else if let representation = largestImageRepresentation(file.previewRepresentations), !file.isSticker {
+                                imageDimensions = representation.dimensions.cgSize
+                            }
+                            if file.isInstantVideo {
+                                hasRoundImage = true
+                            }
+                            break
+                        }
                     }
                 }
             } else if let story = arguments.story, let storyPeer = arguments.parentMessage.peers[story.peerId], let storyItem = arguments.parentMessage.associatedStories[story] {
@@ -554,6 +666,11 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                 }
             }
             
+            if isStorySkeleton && imageDimensions == nil {
+                // A story's thumbnail is square-cropped; any dimensions reserve the same square.
+                imageDimensions = CGSize(width: 9.0, height: 16.0)
+            }
+            
             var imageTextInset: CGFloat = 0.0
             if let _ = imageDimensions {
                 imageTextInset += floor(arguments.presentationData.fontSize.baseDisplaySize * 32.0 / 17.0)
@@ -588,11 +705,18 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     textCutout = TextNodeCutout(topLeft: CGSize(width: imageTextInset + 6.0, height: 10.0))
                     textCutoutWidth = imageTextInset + 6.0
                 }
+            } else if let _ = giftEmojiFileId {
+                additionalTitleWidth += 16.0
             }
             adjustedConstrainedTextSize.width -= textLeftInset
             
+            if arguments.isSummarized {
+                titleString = NSAttributedString(string: arguments.presentationData.strings.Conversation_Summary_Title, font: titleFont, textColor: titleColor)
+                messageText = NSAttributedString(string: arguments.presentationData.strings.Conversation_Summary_Text, font: textFont, textColor: titleColor)
+            }
+            
             let (titleLayout, titleApply) = titleNodeLayout(TextNodeLayoutArguments(attributedString: titleString, backgroundColor: nil, maximumNumberOfLines: maxTitleNumberOfLines, truncationType: .end, constrainedSize: CGSize(width: contrainedTextSize.width - additionalTitleWidth, height: contrainedTextSize.height), alignment: .natural, cutout: nil, insets: textInsets))
-            if isExpiredStory || isStory {
+            if isExpiredStory || isStory || isPoll {
                 contrainedTextSize.width -= 26.0
             }
             
@@ -659,8 +783,11 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             size.width = max(titleLayout.size.width + additionalTitleWidth - textInsets.left - textInsets.right, textLeftInset + textLayout.size.width - textInsets.left - textInsets.right - textCutoutWidth) + leftInset + 6.0
             size.height = titleLayout.size.height + textLayout.size.height - 2 * (textInsets.top + textInsets.bottom) + 2 * spacing
             size.height += 2.0
-            if isExpiredStory || isStory {
+            if isExpiredStory || isStory || isPoll {
                 size.width += 16.0
+            }
+            if isMessageSkeleton {
+                size.width = max(size.width, min(arguments.constrainedSize.width, floor(arguments.presentationData.fontSize.baseDisplaySize * 150.0 / 17.0)))
             }
             
             return (size, { realSize, attemptSynchronous, animation in
@@ -669,6 +796,11 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     node = maybeNode
                 } else {
                     node = ChatMessageReplyInfoNode()
+                }
+                
+                var animation = animation
+                if node.titleNode == nil {
+                    animation = .None
                 }
                 
                 node.previousMediaReference = updatedMediaReference
@@ -721,13 +853,13 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     node.imageNode = nil
                 }
                 if let message = arguments.message {
-                    node.imageNode?.captureProtected = message.isCopyProtected()
+                    node.imageNode?.captureProtected = arguments.associatedData.isCopyProtectionEnabled || message.isCopyProtected()
                 }
                 
                 titleNode.frame = CGRect(origin: CGPoint(x: leftInset - textInsets.left - 2.0, y: spacing - textInsets.top + 1.0), size: titleLayout.size)
                 
                 let textFrame = CGRect(origin: CGPoint(x: textLeftInset + leftInset - textInsets.left - 2.0 - textCutoutWidth, y: titleNode.frame.maxY - textInsets.bottom + spacing - textInsets.top - 2.0), size: textLayout.size)
-                let effectiveTextFrame = textFrame.offsetBy(dx: (isExpiredStory || isStory) ? 18.0 : 0.0, dy: 0.0)
+                let effectiveTextFrame = textFrame.offsetBy(dx: (isExpiredStory || isStory || isPoll) ? 18.0 : 0.0, dy: 0.0)
                 
                 if textNode.textNode.bounds.isEmpty || !animation.isAnimated || textNode.textNode.bounds.height == effectiveTextFrame.height {
                     textNode.textNode.frame = effectiveTextFrame
@@ -750,7 +882,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     }
                 }
                 
-                if isExpiredStory || isStory {
+                if isExpiredStory || isStory || isPoll {
                     let expiredStoryIconView: UIImageView
                     if let current = node.expiredStoryIconView {
                         expiredStoryIconView = current
@@ -768,7 +900,9 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                         imageType = incoming ? .incoming : .outgoing
                     }
                     
-                    if isExpiredStory {
+                    if isPoll {
+                        expiredStoryIconView.image = PresentationResourcesChat.chatReplyPollIndicatorIcon(arguments.presentationData.theme.theme, type: imageType)
+                    } else if isExpiredStory {
                         expiredStoryIconView.image = PresentationResourcesChat.chatExpiredStoryIndicatorIcon(arguments.presentationData.theme.theme, type: imageType)
                     } else {
                         expiredStoryIconView.image = PresentationResourcesChat.chatReplyStoryIndicatorIcon(arguments.presentationData.theme.theme, type: imageType)
@@ -783,6 +917,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                             expiredStoryIconView.frame = CGRect(origin: CGPoint(x: textFrame.minX - 1.0, y: textFrame.minY + 3.0 + UIScreenPixel), size: imageSize)
                         }
                     }
+                    expiredStoryIconView.tintColor = titleColor
                 } else if let expiredStoryIconView = node.expiredStoryIconView {
                     expiredStoryIconView.removeFromSuperview()
                 }
@@ -817,15 +952,22 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                     pattern = MessageInlineBlockBackgroundView.Pattern(
                         context: arguments.context,
                         fileId: backgroundEmojiId,
-                        file: arguments.parentMessage.associatedMedia[MediaId(
+                        file: arguments.parentMessage.associatedMedia[EngineMedia.Id(
                             namespace: Namespaces.Media.CloudFile,
                             id: backgroundEmojiId
-                        )] as? TelegramMediaFile
+                        )] as? TelegramMediaFile,
+                        emptyCorner: giftEmojiFileId != nil
                     )
                 }
                 var isTransparent: Bool = false
                 if case .standalone = arguments.type {
                     isTransparent = true
+                }
+                // Without bubbles a reply sits on the page, where its block is rounder.
+                if arguments.bubbleStyle.isBubbleless, case .bubble = arguments.type {
+                    node.backgroundView.clipCornerRadius = chatMessageBubblelessInlineBlockCornerRadius
+                } else {
+                    node.backgroundView.clipCornerRadius = nil
                 }
                 node.backgroundView.update(
                     size: backgroundFrame.size,
@@ -870,7 +1012,7 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                         checkLayer.setSelected(todoItemCompleted, animated: true)
                         animation.animator.updateFrame(layer: checkLayer, frame: checkLayerFrame, completion: nil)
                     } else {
-                        checkLayer = CheckLayer(theme: checkTheme)
+                        checkLayer = CheckLayer(theme: checkTheme, content: .check(isRectangle: checkIsRectangle))
                         node.checkLayer = checkLayer
                         node.contentNode.layer.addSublayer(checkLayer)
                         
@@ -881,6 +1023,102 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
                 } else if let checkLayer = node.checkLayer {
                     node.checkLayer = nil
                     checkLayer.removeFromSuperlayer()
+                }
+                
+                if let giftEmojiFileId {
+                    let giftLayerSize = CGSize(width: 18.0, height: 18.0)
+                    let giftLayerFrame = CGRect(origin: CGPoint(x: realSize.width - giftLayerSize.width - 4.0, y: 3.0), size: giftLayerSize)
+                    
+                    let giftEmojiLayer: InlineStickerItemLayer
+                    if let current = node.giftEmojiLayer, current.file?.fileId.id == giftEmojiFileId {
+                        giftEmojiLayer = current
+                        animation.animator.updateFrame(layer: giftEmojiLayer, frame: giftLayerFrame, completion: nil)
+                    } else {
+                        if let giftEmojiLayer = node.giftEmojiLayer {
+                            node.giftEmojiLayer = nil
+                            giftEmojiLayer.removeFromSuperlayer()
+                        }
+                        giftEmojiLayer = InlineStickerItemLayer(context: arguments.context, userLocation: .other, attemptSynchronousLoad: true, emoji: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: giftEmojiFileId, file: nil, custom: nil, enableAnimation: true), file: nil, cache: arguments.context.animationCache, renderer: arguments.context.animationRenderer, unique: false, placeholderColor: placeholderColor, pointSize: CGSize(width: giftLayerSize.width * 2.0, height: giftLayerSize.height * 2.0), dynamicColor: nil, loopCount: 2)
+                        node.giftEmojiLayer = giftEmojiLayer
+                        node.contentNode.layer.addSublayer(giftEmojiLayer)
+                        
+                        giftEmojiLayer.frame = giftLayerFrame
+                    }
+                    
+                } else if let giftEmojiLayer = node.giftEmojiLayer {
+                    node.giftEmojiLayer = nil
+                    giftEmojiLayer.removeFromSuperlayer()
+                }
+                
+                if arguments.isSummarized {
+                    let starsView: StarsView
+                    if let current = node.starsView {
+                        starsView = current
+                    } else {
+                        starsView = StarsView()
+                        node.starsView = starsView
+                        node.contentNode.view.insertSubview(starsView, at: 1)
+                    }
+                    starsView.frame = CGRect(origin: CGPoint(), size: backgroundFrame.size)
+                    starsView.update(size: backgroundFrame.size, color: mainColor)
+                } else if let starsView = node.starsView {
+                    node.starsView = nil
+                    starsView.removeFromSuperview()
+                }
+                
+                var skeletonFrames: [CGRect] = []
+                if isMessageSkeleton || isStorySkeleton {
+                    let barHeight = floor(fontSize * 0.6)
+                    let titleLineHeight = titleLayout.linesRects().first?.height ?? fontSize
+                    let barsX = leftInset - 2.0
+                    let barsWidth = max(20.0, size.width - barsX - 10.0)
+                    if isMessageSkeleton {
+                        skeletonFrames.append(CGRect(x: barsX, y: floor(titleNode.frame.minY + textInsets.top + (titleLineHeight - barHeight) / 2.0), width: floor(barsWidth * 0.45), height: barHeight))
+                        if arguments.quote == nil {
+                            let textLineHeight = textLayout.linesRects().first?.height ?? titleLineHeight
+                            skeletonFrames.append(CGRect(x: barsX, y: floor(effectiveTextFrame.minY + textInsets.top + (textLineHeight - barHeight) / 2.0), width: floor(barsWidth * 0.75), height: barHeight))
+                        }
+                    }
+                    if isStorySkeleton, let imageNode = node.imageNode {
+                        skeletonFrames.append(imageNode.frame)
+                    }
+                }
+                let wasSkeleton = node.isSkeleton
+                node.isSkeleton = !skeletonFrames.isEmpty
+                while node.skeletonNodes.count > skeletonFrames.count {
+                    let skeletonNode = node.skeletonNodes.removeLast()
+                    if animation.isAnimated {
+                        skeletonNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2, removeOnCompletion: false, completion: { [weak skeletonNode] _ in
+                            skeletonNode?.removeFromSupernode()
+                        })
+                    } else {
+                        skeletonNode.removeFromSupernode()
+                    }
+                }
+                let barColor = mainColor.withMultipliedAlpha(0.2)
+                // Reduce Motion: the sweep is the bar's own colour, so nothing moves.
+                let sweepColor = UIAccessibility.isReduceMotionEnabled ? barColor : mainColor.withMultipliedAlpha(0.4)
+                for (index, frame) in skeletonFrames.enumerated() {
+                    let skeletonNode: ShimmerEffectNode
+                    if index < node.skeletonNodes.count {
+                        skeletonNode = node.skeletonNodes[index]
+                    } else {
+                        skeletonNode = ShimmerEffectNode()
+                        skeletonNode.isUserInteractionEnabled = false
+                        node.skeletonNodes.append(skeletonNode)
+                        node.addSubnode(skeletonNode)
+                    }
+                    let isImage = isStorySkeleton && index == skeletonFrames.count - 1 && node.imageNode != nil
+                    let shape: ShimmerEffectNode.Shape = .roundedRect(rect: CGRect(origin: CGPoint(), size: frame.size), cornerRadius: isImage ? 4.0 : frame.height / 2.0)
+                    skeletonNode.frame = frame
+                    skeletonNode.update(backgroundColor: .clear, foregroundColor: barColor, shimmeringColor: sweepColor, shapes: [shape], horizontal: true, size: frame.size, mask: true)
+                    skeletonNode.updateAbsoluteRect(frame, within: size)
+                }
+                if wasSkeleton && !node.isSkeleton && animation.isAnimated {
+                    // The real header lands in place: its text fades in as the bars fade out.
+                    titleNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
+                    textNode.textNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
+                    node.imageNode?.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
                 }
                 
                 node.contentNode.frame = CGRect(origin: CGPoint(), size: size)
@@ -929,84 +1167,88 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
 
         if let titleNode = self.titleNode {
             let offset = CGPoint(
-                x: localRect.minX + sourceReplyPanel.titleNode.frame.minX - titleNode.frame.minX,
-                y: localRect.minY + sourceReplyPanel.titleNode.frame.midY - titleNode.frame.midY
+                x: localRect.minX + sourceReplyPanel.titleView.frame.minX - titleNode.frame.minX,
+                y: localRect.minY + sourceReplyPanel.titleView.frame.midY - titleNode.frame.midY
             )
 
             transition.horizontal.animatePositionAdditive(node: titleNode, offset: CGPoint(x: offset.x, y: 0.0))
             transition.vertical.animatePositionAdditive(node: titleNode, offset: CGPoint(x: 0.0, y: offset.y))
 
-            sourceParentNode.addSubnode(sourceReplyPanel.titleNode)
+            sourceParentNode.view.addSubview(sourceReplyPanel.titleView)
 
             titleNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
 
-            sourceReplyPanel.titleNode.frame = sourceReplyPanel.titleNode.frame
+            sourceReplyPanel.titleView.frame = sourceReplyPanel.titleView.frame
                 .offsetBy(dx: sourceParentOffset.x, dy: sourceParentOffset.y)
                 .offsetBy(dx: localRect.minX - offset.x, dy: localRect.minY - offset.y)
-            transition.horizontal.animatePositionAdditive(node: sourceReplyPanel.titleNode, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
-            transition.vertical.animatePositionAdditive(node: sourceReplyPanel.titleNode, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
+            transition.horizontal.animatePositionAdditive(layer: sourceReplyPanel.titleView.layer, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
+            transition.vertical.animatePositionAdditive(layer: sourceReplyPanel.titleView.layer, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
         }
 
         if let textNode = self.textNode {
             let offset = CGPoint(
-                x: localRect.minX + sourceReplyPanel.textNode.frame.minX - textNode.textNode.frame.minX,
-                y: localRect.minY + sourceReplyPanel.textNode.frame.midY - textNode.textNode.frame.midY
+                x: localRect.minX + sourceReplyPanel.textView.frame.minX - textNode.textNode.frame.minX,
+                y: localRect.minY + sourceReplyPanel.textView.frame.midY - textNode.textNode.frame.midY
             )
 
             transition.horizontal.animatePositionAdditive(node: textNode.textNode, offset: CGPoint(x: offset.x, y: 0.0))
             transition.vertical.animatePositionAdditive(node: textNode.textNode, offset: CGPoint(x: 0.0, y: offset.y))
 
-            sourceParentNode.addSubnode(sourceReplyPanel.textNode)
+            sourceParentNode.view.addSubview(sourceReplyPanel.textView)
 
             textNode.textNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
 
-            sourceReplyPanel.textNode.frame = sourceReplyPanel.textNode.frame
+            sourceReplyPanel.textView.frame = sourceReplyPanel.textView.frame
                 .offsetBy(dx: sourceParentOffset.x, dy: sourceParentOffset.y)
                 .offsetBy(dx: localRect.minX - offset.x, dy: localRect.minY - offset.y)
-            transition.horizontal.animatePositionAdditive(node: sourceReplyPanel.textNode, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
-            transition.vertical.animatePositionAdditive(node: sourceReplyPanel.textNode, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
+            transition.horizontal.animatePositionAdditive(layer: sourceReplyPanel.textView.layer, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
+            transition.vertical.animatePositionAdditive(layer: sourceReplyPanel.textView.layer, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
         }
 
         if let imageNode = self.imageNode {
-            let offset = CGPoint(
-                x: localRect.minX + sourceReplyPanel.imageNode.frame.midX - imageNode.frame.midX,
-                y: localRect.minY + sourceReplyPanel.imageNode.frame.midY - imageNode.frame.midY
-            )
-
-            transition.horizontal.animatePositionAdditive(node: imageNode, offset: CGPoint(x: offset.x, y: 0.0))
-            transition.vertical.animatePositionAdditive(node: imageNode, offset: CGPoint(x: 0.0, y: offset.y))
-
-            sourceParentNode.addSubnode(sourceReplyPanel.imageNode)
-
-            imageNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
-
-            sourceReplyPanel.imageNode.frame = sourceReplyPanel.imageNode.frame
-                .offsetBy(dx: sourceParentOffset.x, dy: sourceParentOffset.y)
-                .offsetBy(dx: localRect.minX - offset.x, dy: localRect.minY - offset.y)
-            transition.horizontal.animatePositionAdditive(node: sourceReplyPanel.imageNode, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
-            transition.vertical.animatePositionAdditive(node: sourceReplyPanel.imageNode, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
+            if let sourceImageView = sourceReplyPanel.imageView {
+                let offset = CGPoint(
+                    x: localRect.minX + sourceImageView.frame.midX - imageNode.frame.midX,
+                    y: localRect.minY + sourceImageView.frame.midY - imageNode.frame.midY
+                )
+                
+                transition.horizontal.animatePositionAdditive(node: imageNode, offset: CGPoint(x: offset.x, y: 0.0))
+                transition.vertical.animatePositionAdditive(node: imageNode, offset: CGPoint(x: 0.0, y: offset.y))
+                
+                sourceParentNode.view.addSubview(sourceImageView)
+                
+                imageNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
+                
+                sourceImageView.frame = sourceImageView.frame
+                    .offsetBy(dx: sourceParentOffset.x, dy: sourceParentOffset.y)
+                    .offsetBy(dx: localRect.minX - offset.x, dy: localRect.minY - offset.y)
+                transition.horizontal.animatePositionAdditive(layer: sourceImageView.layer, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
+                transition.vertical.animatePositionAdditive(layer: sourceImageView.layer, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
+            } else {
+                imageNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
+            }
         }
 
         do {
             let backgroundView = self.backgroundView
 
             let offset = CGPoint(
-                x: localRect.minX + sourceReplyPanel.lineNode.frame.minX - backgroundView.frame.minX,
-                y: localRect.minY + sourceReplyPanel.lineNode.frame.minY - backgroundView.frame.minY
+                x: localRect.minX + sourceReplyPanel.lineView.frame.minX - backgroundView.frame.minX,
+                y: localRect.minY + sourceReplyPanel.lineView.frame.minY - backgroundView.frame.minY
             )
 
             transition.horizontal.animatePositionAdditive(layer: backgroundView.layer, offset: CGPoint(x: offset.x, y: 0.0))
             transition.vertical.animatePositionAdditive(layer: backgroundView.layer, offset: CGPoint(x: 0.0, y: offset.y))
 
-            sourceParentNode.addSubnode(sourceReplyPanel.lineNode)
+            sourceParentNode.view.addSubview(sourceReplyPanel.lineView)
 
             backgroundView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.1)
 
-            sourceReplyPanel.lineNode.frame = sourceReplyPanel.lineNode.frame
+            sourceReplyPanel.lineView.frame = sourceReplyPanel.lineView.frame
                 .offsetBy(dx: sourceParentOffset.x, dy: sourceParentOffset.y)
                 .offsetBy(dx: localRect.minX - offset.x, dy: localRect.minY - offset.y)
-            transition.horizontal.animatePositionAdditive(node: sourceReplyPanel.lineNode, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
-            transition.vertical.animatePositionAdditive(node: sourceReplyPanel.lineNode, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
+            transition.horizontal.animatePositionAdditive(layer: sourceReplyPanel.lineView.layer, offset: CGPoint(x: offset.x, y: 0.0), removeOnCompletion: false)
+            transition.vertical.animatePositionAdditive(layer: sourceReplyPanel.lineView.layer, offset: CGPoint(x: 0.0, y: offset.y), removeOnCompletion: false)
 
             return offset
         }
@@ -1017,5 +1259,98 @@ public class ChatMessageReplyInfoNode: ASDisplayNode {
             return imageNode.view
         }
         return nil
+    }
+}
+
+private final class StarsView: UIView {
+    private let staticEmitterLayer = CAEmitterLayer()
+    
+    private var currentColor: UIColor?
+    
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        
+        self.clipsToBounds = true
+    
+        self.layer.addSublayer(self.staticEmitterLayer)
+    }
+    
+    required init(coder: NSCoder) {
+        preconditionFailure()
+    }
+        
+    private func setupEmitter(size: CGSize) {
+        guard let currentColor = self.currentColor else {
+            return
+        }
+        let color = currentColor
+        
+        self.staticEmitterLayer.emitterShape = .rectangle
+        self.staticEmitterLayer.emitterSize = size
+        self.staticEmitterLayer.emitterMode = .surface
+        self.layer.addSublayer(self.staticEmitterLayer)
+        
+        let staticEmitter = CAEmitterCell()
+        staticEmitter.name = "emitter"
+        staticEmitter.contents = UIImage(bundleImageName: "Premium/Stars/Particle")?.cgImage
+        staticEmitter.birthRate = 20.0
+        staticEmitter.lifetime = 3.2
+        staticEmitter.velocity = 18.0
+        staticEmitter.velocityRange = 3
+        staticEmitter.scale = 0.1
+        staticEmitter.scaleRange = 0.08
+        staticEmitter.emissionRange = .pi * 2.0
+        staticEmitter.setValue(3.0, forKey: "mass")
+        staticEmitter.setValue(2.0, forKey: "massRange")
+        
+        let staticColors: [Any] = [
+            color.withAlphaComponent(0.0).cgColor,
+            color.cgColor,
+            color.withAlphaComponent(0.0).cgColor,
+            color.withAlphaComponent(0.0).cgColor,
+            color.cgColor,
+            color.withAlphaComponent(0.0).cgColor
+        ]
+        let staticColorBehavior = CAEmitterCell.createEmitterBehavior(type: "colorOverLife")
+        staticColorBehavior.setValue(staticColors, forKey: "colors")
+        staticEmitter.setValue([staticColorBehavior], forKey: "emitterBehaviors")
+        
+        let attractor = CAEmitterCell.createEmitterBehavior(type: "simpleAttractor")
+        attractor.setValue("attractor", forKey: "name")
+        attractor.setValue(20, forKey: "falloff")
+        attractor.setValue(35, forKey: "radius")
+        self.staticEmitterLayer.setValue([attractor], forKey: "emitterBehaviors")
+        self.staticEmitterLayer.setValue(4.0, forKeyPath: "emitterBehaviors.attractor.stiffness")
+        self.staticEmitterLayer.setValue(false, forKeyPath: "emitterBehaviors.attractor.enabled")
+        
+        self.staticEmitterLayer.emitterCells = [staticEmitter]
+    }
+    
+    func update(size: CGSize, color: UIColor) {
+        if self.staticEmitterLayer.emitterCells == nil {
+            self.currentColor = color
+            self.setupEmitter(size: size)
+        } else if self.currentColor != color {
+            self.currentColor = color
+            
+            let staticColors: [Any] = [
+                UIColor.white.withAlphaComponent(0.0).cgColor,
+                UIColor.white.withAlphaComponent(0.35).cgColor,
+                color.cgColor,
+                color.cgColor,
+                color.withAlphaComponent(0.0).cgColor
+            ]
+            let staticColorBehavior = CAEmitterCell.createEmitterBehavior(type: "colorOverLife")
+            staticColorBehavior.setValue(staticColors, forKey: "colors")
+            
+            for cell in self.staticEmitterLayer.emitterCells ?? [] {
+                cell.setValue([staticColorBehavior], forKey: "emitterBehaviors")
+            }
+        }
+        
+        let emitterPosition = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+        self.staticEmitterLayer.frame = CGRect(origin: .zero, size: size)
+        self.staticEmitterLayer.emitterPosition = emitterPosition
+        self.staticEmitterLayer.setValue(emitterPosition, forKeyPath: "emitterBehaviors.attractor.position")
     }
 }

@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import AvatarNode
@@ -77,6 +76,8 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
     }
     
     private var currentProgressDisposable: Disposable?
+    private let animationFetchDisposable = MetaDisposable()
+    private var currentAnimationSourceId: String?
     
     required public init() {
         self.placeholderNode = StickerShimmerEffectNode()
@@ -166,6 +167,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
     
     deinit {
         self.currentProgressDisposable?.dispose()
+        self.animationFetchDisposable.dispose()
     }
 
     override public func didLoad() {
@@ -231,7 +233,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                 
         let currentItem = self.item
         
-        return { item, layoutConstants, _, _, constrainedSize, _ in
+        return { [weak self] item, layoutConstants, _, _, constrainedSize, _ in
             var giveaway: TelegramMediaGiveaway?
             var giveawayResults: TelegramMediaGiveawayResults?
             for media in item.message.media {
@@ -350,7 +352,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                         }
                     ), textAlignment: .center)
                 case let .stars(amount):
-                    let starsString = item.presentationData.strings.Chat_Giveaway_Message_Stars_Stars(Int32(amount))
+                    let starsString = item.presentationData.strings.Chat_Giveaway_Message_Stars_Stars(Int32(clamping: amount))
                     prizeTextString = parseMarkdownIntoAttributedString(item.presentationData.strings.Chat_Giveaway_Message_Stars_PrizeText(
                         starsString,
                         item.presentationData.strings.Chat_Giveaway_Message_Stars_Winners(giveaway.quantity)
@@ -468,7 +470,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                 dateTextString = NSAttributedString(string: stringForFullDate(timestamp: giveaway.untilDate, strings: item.presentationData.strings, dateTimeFormat: item.presentationData.dateTimeFormat), font: textFont, textColor: textColor)
             } else if let giveawayResults {
                 if case let .stars(stars) = giveawayResults.prize {
-                    let starsString = item.presentationData.strings.Chat_Giveaway_Message_WinnersInfo_Stars(Int32(stars))
+                    let starsString = item.presentationData.strings.Chat_Giveaway_Message_WinnersInfo_Stars(Int32(clamping: stars))
                     dateTextString = parseMarkdownIntoAttributedString(giveawayResults.winnersCount > 1 ? item.presentationData.strings.Chat_Giveaway_Message_WinnersInfo_Stars_Many(starsString).string : item.presentationData.strings.Chat_Giveaway_Message_WinnersInfo_Stars_One(starsString).string, attributes: MarkdownAttributes(
                         body: MarkdownAttributeSet(font: textFont, textColor: textColor),
                         bold: MarkdownAttributeSet(font: boldTextFont, textColor: textColor),
@@ -484,7 +486,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
             let hideHeaders = item.message.forwardInfo == nil
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: hideHeaders, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none, hidesHeaders: hideHeaders)
             
-            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { constrainedSize, position in
+            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
                 let sideInsets = layoutConstants.text.bubbleInsets.right * 2.0
                 let maxTextWidth = min(200.0, max(1.0, constrainedSize.width - 7.0 - sideInsets))
                 
@@ -522,9 +524,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                     } else if let attribute = attribute as? ViewCountMessageAttribute {
                         viewCount = attribute.count
                     } else if let attribute = attribute as? ReplyThreadMessageAttribute, case .peer = item.chatLocation {
-                        if let channel = item.message.peers[item.message.id.peerId] as? TelegramChannel, case .group = channel.info {
-                            dateReplies = Int(attribute.count)
-                        }
+                        dateReplies = chatMessageDateReplyCount(message: item.message, attribute: attribute)
                     }
                 }
                 
@@ -534,13 +534,13 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                 } else {
                     dateFormat = .regular
                 }
-                let dateText = stringForMessageTimestampStatus(accountPeerId: item.context.account.peerId, message: item.message, dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, format: dateFormat, associatedData: item.associatedData)
+                let dateText = stringForMessageTimestampStatus(context: item.context, message: EngineMessage(item.message), dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, format: dateFormat, associatedData: item.associatedData)
                 
                 let statusType: ChatMessageDateAndStatusType?
                 switch position {
                     case .linear(_, .None), .linear(_, .Neighbour(true, _, _)):
                         if incoming {
-                            statusType = .BubbleIncoming
+                            statusType = item.bubbleStyle.hidesIncomingStatus ? nil : .BubbleIncoming
                         } else {
                             if item.message.flags.contains(.Failed) {
                                 statusType = .BubbleOutgoing(.Failed)
@@ -568,7 +568,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                         impressionCount: !item.presentationData.isPreview ? viewCount : nil,
                         dateText: dateText,
                         type: statusType,
-                        layoutInput: .trailingContent(contentWidth: 1000.0, reactionSettings: shouldDisplayInlineDateReactions(message: item.message, isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) ? ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: true, preferAdditionalInset: false) : nil),
+                        layoutInput: .trailingContent(contentWidth: 1000.0, reactionSettings: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) ? ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: true, preferAdditionalInset: false) : nil),
                         constrainedSize: CGSize(width: constrainedSize.width - sideInsets, height: .greatestFiniteMagnitude),
                         availableReactions: item.associatedData.availableReactions,
                         savedMessageTags: item.associatedData.savedMessageTags,
@@ -582,7 +582,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                         starsCount: nil,
                         isPinned: item.message.tags.contains(.pinned) && !item.associatedData.isInPinnedListMode && isReplyThread,
                         hasAutoremove: item.message.isSelfExpiring,
-                        canViewReactionList: canViewMessageReactionList(message: item.topMessage),
+                        canViewReactionList: canViewMessageReactionList(message: EngineMessage(item.topMessage)),
                         animationCache: item.controllerInteraction.presentationContext.animationCache,
                         animationRenderer: item.controllerInteraction.presentationContext.animationRenderer
                     ))
@@ -597,7 +597,8 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                 
                 let (buttonWidth, continueLayout) = makeButtonLayout(constrainedSize.width, nil, nil, false, item.presentationData.strings.Chat_Giveaway_Message_LearnMore.uppercased(), titleColor, false, true)
                 
-                let animationName: String
+                let animationFile: TelegramMediaFile?
+                let animationName: String?
                 var months: Int32 = 0
                 if let giveaway {
                     switch giveaway.prize {
@@ -613,18 +614,20 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                         }
                     }
                 }
-                if let _ = giveaway {
+                if giveaway != nil {
+                    let premiumGiftMonths: Int32
                     switch months {
                     case 12:
-                        animationName = "Gift12"
+                        premiumGiftMonths = 12
                     case 6:
-                        animationName = "Gift6"
-                    case 3:
-                        animationName = "Gift3"
+                        premiumGiftMonths = 6
                     default:
-                        animationName = "Gift3"
+                        premiumGiftMonths = 3
                     }
+                    animationFile = item.associatedData.premiumGiftStickers[premiumGiftMonths]?.file._parse()
+                    animationName = nil
                 } else {
+                    animationFile = nil
                     animationName = "Celebrate"
                 }
                 
@@ -662,7 +665,7 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                 
                 let contentWidth = maxContentWidth + layoutConstants.text.bubbleInsets.right * 2.0
                 
-                return (contentWidth, { boundingWidth in
+                return (contentWidth, { [weak self] boundingWidth in
                     let (buttonSize, buttonApply) = continueLayout(boundingWidth - layoutConstants.text.bubbleInsets.right * 2.0, 33.0)
                     let buttonSpacing: CGFloat = 4.0
                     
@@ -705,7 +708,28 @@ public class ChatMessageGiveawayBubbleContentNode: ChatMessageBubbleContentNode,
                                     animationNode.displaysAsynchronously = false
                                     animationNode.forceSynchronous = true
                                 }
-                                strongSelf.animationNode.setup(source: AnimatedStickerNodeLocalFileSource(name: animationName), width: 384, height: 384, playbackMode: .still(.start), mode: .direct(cachePathPrefix: nil))
+                            }
+
+                            let animationSourceId: String?
+                            if let animationFile {
+                                animationSourceId = "premium:\(animationFile.resource.id.stringRepresentation)"
+                            } else if let animationName {
+                                animationSourceId = "local:\(animationName)"
+                            } else {
+                                animationSourceId = nil
+                            }
+                            strongSelf.animationNode.isHidden = animationSourceId == nil
+
+                            if strongSelf.currentAnimationSourceId != animationSourceId {
+                                strongSelf.currentAnimationSourceId = animationSourceId
+                                strongSelf.animationFetchDisposable.set(nil)
+
+                                if let animationFile {
+                                    strongSelf.animationNode.setup(source: AnimatedStickerResourceSource(account: item.context.account, resource: animationFile.resource, isVideo: animationFile.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .still(.start), mode: .direct(cachePathPrefix: nil))
+                                    strongSelf.animationFetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .stickerPack(stickerPack: .premiumGifts, media: animationFile), resource: animationFile.resource).start())
+                                } else if let animationName {
+                                    strongSelf.animationNode.setup(source: AnimatedStickerNodeLocalFileSource(name: animationName), width: 384, height: 384, playbackMode: .still(.start), mode: .direct(cachePathPrefix: nil))
+                                }
                             }
                             strongSelf.item = item
                             strongSelf.giveaway = giveaway
@@ -983,7 +1007,12 @@ private final class PeerButtonsStackNode: ASDisplayNode {
                 var titleColor = titleColor
                 var backgroundColor = backgroundColor
                 if incoming, let nameColor = peer.nameColor, makeChannelButtonLayouts.count > 1 {
-                    titleColor = context.peerNameColors.get(nameColor, dark: dark).main
+                    switch nameColor {
+                    case let .preset(nameColor):
+                        titleColor = context.peerNameColors.get(nameColor, dark: dark).main
+                    case let .collectible(collectibleColor):
+                        titleColor = collectibleColor.mainColor(dark: dark)
+                    }
                     backgroundColor = titleColor.withAlphaComponent(0.1)
                 }
                 
@@ -1043,7 +1072,7 @@ private final class PeerButtonsStackNode: ASDisplayNode {
                     buttonLayoutsAndApply.append(buttonApply(maxWidth, displayAsynchronously))
                 }
                 
-                return (CGSize(width: maxWidth, height: max(0, originY - verticalButtonSpacing)), {
+                return (CGSize(width: maxWidth, height: max(0, originY - verticalButtonSpacing)), { [targetNode] in
                     targetNode.buttonNodes = buttonNodes
                     
                     for i in 0 ..< buttonNodes.count {

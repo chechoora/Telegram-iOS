@@ -7,22 +7,18 @@ import TelegramPresentationData
 import ItemListUI
 import PresentationDataUtils
 import AccountContext
-import ShareController
 import UndoUI
 import InviteLinksUI
 import TextFormat
-import Postbox
 
 private final class UsernameSetupControllerArguments {
-    let account: Account
     let updatePublicLinkText: (String?, String) -> Void
     let shareLink: () -> Void
     let activateLink: (String) -> Void
     let deactivateLink: (String) -> Void
     let openAuction: (String) -> Void
-    
-    init(account: Account, updatePublicLinkText: @escaping (String?, String) -> Void, shareLink: @escaping () -> Void, activateLink: @escaping (String) -> Void, deactivateLink: @escaping (String) -> Void, openAuction: @escaping (String) -> Void) {
-        self.account = account
+
+    init(updatePublicLinkText: @escaping (String?, String) -> Void, shareLink: @escaping () -> Void, activateLink: @escaping (String) -> Void, deactivateLink: @escaping (String) -> Void, openAuction: @escaping (String) -> Void) {
         self.updatePublicLinkText = updatePublicLinkText
         self.shareLink = shareLink
         self.activateLink = activateLink
@@ -60,7 +56,7 @@ private enum UsernameSetupEntry: ItemListNodeEntry {
     case publicLinkInfo(PresentationTheme, String)
     
     case additionalLinkHeader(PresentationTheme, String)
-    case additionalLink(PresentationTheme, TelegramPeerUsername, Int32)
+    case additionalLink(PresentationTheme, TelegramPeerUsername, Int32, Bool)
     case additionalLinkInfo(PresentationTheme, String)
     
     var section: ItemListSectionId {
@@ -84,7 +80,7 @@ private enum UsernameSetupEntry: ItemListNodeEntry {
                 return .index(3)
             case .additionalLinkHeader:
                 return .index(4)
-            case let .additionalLink(_, username, _):
+            case let .additionalLink(_, username, _, _):
                 return .username(username.username)
             case .additionalLinkInfo:
                 return .index(5)
@@ -123,8 +119,8 @@ private enum UsernameSetupEntry: ItemListNodeEntry {
                 } else {
                     return false
                 }
-            case let .additionalLink(lhsTheme, lhsAddressName, lhsIndex):
-                if case let .additionalLink(rhsTheme, rhsAddressName, rhsIndex) = rhs, lhsTheme === rhsTheme, lhsAddressName == rhsAddressName, lhsIndex == rhsIndex {
+            case let .additionalLink(lhsTheme, lhsAddressName, lhsIndex, lhsCanToggleIsActive):
+                if case let .additionalLink(rhsTheme, rhsAddressName, rhsIndex, rhsCanToggleIsActive) = rhs, lhsTheme === rhsTheme, lhsAddressName == rhsAddressName, lhsIndex == rhsIndex, lhsCanToggleIsActive == rhsCanToggleIsActive {
                     return true
                 } else {
                     return false
@@ -175,9 +171,9 @@ private enum UsernameSetupEntry: ItemListNodeEntry {
             default:
                 return true
             }
-        case let .additionalLink(_, _, lhsIndex):
+        case let .additionalLink(_, _, lhsIndex, _):
             switch rhs {
-            case let .additionalLink(_, _, rhsIndex):
+            case let .additionalLink(_, _, rhsIndex, _):
                 return lhsIndex < rhsIndex
             case .publicLinkHeader, .editablePublicLink, .publicLinkStatus, .publicLinkInfo, .additionalLinkHeader:
                 return false
@@ -198,7 +194,7 @@ private enum UsernameSetupEntry: ItemListNodeEntry {
             case let .publicLinkHeader(_, text):
                 return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
             case let .editablePublicLink(theme, _, prefix, currentText, text, enabled):
-                return ItemListSingleLineInputItem(presentationData: presentationData, title: NSAttributedString(string: enabled ? prefix : "", textColor: theme.list.itemPrimaryTextColor), text: text, placeholder: "", type: .username, spacing: 10.0, clearType: enabled ? .always : .none, enabled: enabled, tag: UsernameEntryTag.username, sectionId: self.section, textUpdated: { updatedText in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(string: enabled ? prefix : "", textColor: theme.list.itemPrimaryTextColor), text: text, placeholder: "", type: .username, spacing: 10.0, clearType: enabled ? .always : .none, enabled: enabled, tag: UsernameEntryTag.username, sectionId: self.section, textUpdated: { updatedText in
                     arguments.updatePublicLinkText(currentText, updatedText)
                 }, action: {
                 })
@@ -232,9 +228,9 @@ private enum UsernameSetupEntry: ItemListNodeEntry {
                 }, sectionId: self.section)
             case let .additionalLinkHeader(_, text):
                 return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
-            case let .additionalLink(_, link, _):
-                return AdditionalLinkItem(presentationData: presentationData, username: link, sectionId: self.section, style: .blocks, tapAction: {
-                    if !link.flags.contains(.isEditable) {
+            case let .additionalLink(_, link, _, canToggleIsActive):
+                return AdditionalLinkItem(presentationData: presentationData, systemStyle: .glass, username: link, sectionId: self.section, style: .blocks, tapAction: {
+                    if canToggleIsActive  {
                         if link.isActive {
                             arguments.deactivateLink(link.username)
                         } else {
@@ -292,10 +288,10 @@ private struct UsernameSetupControllerState: Equatable {
     }
 }
 
-private func usernameSetupControllerEntries(presentationData: PresentationData, view: PeerView, state: UsernameSetupControllerState, temporaryOrder: [String]?, mode: UsernameSetupMode) -> [UsernameSetupEntry] {
+private func usernameSetupControllerEntries(presentationData: PresentationData, peer: EnginePeer?, state: UsernameSetupControllerState, temporaryOrder: [String]?, mode: UsernameSetupMode) -> [UsernameSetupEntry] {
     var entries: [UsernameSetupEntry] = []
-    
-    if let peer = view.peers[view.peerId] as? TelegramUser {
+
+    if case let .user(peer) = peer {
         let currentUsername: String
         if let current = state.editingPublicLinkText {
             currentUsername = current
@@ -348,8 +344,12 @@ private func usernameSetupControllerEntries(presentationData: PresentationData, 
             entries.append(.publicLinkStatus(presentationData.theme, currentUsername, status, statusText, currentUsername))
         }
         
+        var isBot = false
+        
         let otherUsernames = peer.usernames.filter { !$0.flags.contains(.isEditable) }
         if case .bot = mode {
+            isBot = true
+            
             var infoText = presentationData.strings.Username_BotLinkHint
             if otherUsernames.isEmpty {
                 infoText = presentationData.strings.Username_BotLinkHintExtended
@@ -384,7 +384,11 @@ private func usernameSetupControllerEntries(presentationData: PresentationData, 
             }
             var i: Int32 = 0
             for username in usernames {
-                entries.append(.additionalLink(presentationData.theme, username, i))
+                var canToggleIsActive = false
+                if !username.flags.contains(.isEditable) || isBot {
+                    canToggleIsActive = true
+                }
+                entries.append(.additionalLink(presentationData.theme, username, i, canToggleIsActive))
                 i += 1
             }
             
@@ -437,7 +441,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
         peerId = botPeerId
     }
     
-    let arguments = UsernameSetupControllerArguments(account: context.account, updatePublicLinkText: { currentText, text in
+    let arguments = UsernameSetupControllerArguments(updatePublicLinkText: { currentText, text in
         if text.isEmpty {
             checkAddressNameDisposable.set(nil)
             updateState { state in
@@ -461,10 +465,17 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
             }))
         }
     }, shareLink: {
-        let _ = (context.account.postbox.loadedPeerWithId(peerId)
+        let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+        |> mapToSignal { peer -> Signal<EnginePeer, NoError> in
+            if let peer {
+                return .single(peer)
+            } else {
+                return .never()
+            }
+        }
         |> take(1)
         |> deliverOnMainQueue).start(next: { peer in
-            if let user = peer as? TelegramUser, user.botInfo != nil {
+            if case let .user(user) = peer, user.botInfo != nil {
                 context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: "https://fragment.com/", forceExternal: true, presentationData: context.sharedContext.currentPresentationData.with { $0 }, navigationController: nil, dismissInput: {})
             } else {
                 var currentAddressName: String = peer.addressName ?? ""
@@ -476,11 +487,10 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
                 }
                 if !currentAddressName.isEmpty {
                     dismissInputImpl?()
-                    let shareController = ShareController(context: context, subject: .url("https://t.me/\(currentAddressName)"))
-                    shareController.actionCompleted = {
+                    let shareController = context.sharedContext.makeShareScreen(context: context, params: ShareControllerParams(subject: .url("https://t.me/\(currentAddressName)"), actionCompleted: {
                         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
                         presentControllerImpl?(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: presentationData.strings.Conversation_LinkCopied), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), nil)
-                    }
+                    }))
                     presentControllerImpl?(shareController, nil)
                 }
             }
@@ -531,20 +541,18 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
     
     let temporaryOrder = Promise<[String]?>(nil)
         
-    let peerView = context.account.viewTracker.peerView(peerId)
+    let peerSignal = context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
     |> deliverOnMainQueue
-    
+
     let signal = combineLatest(
         context.sharedContext.presentationData,
         statePromise.get() |> deliverOnMainQueue,
-        peerView,
+        peerSignal,
         temporaryOrder.get()
     )
-    |> map { presentationData, state, view, temporaryOrder -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        let peer = peerViewMainPeer(view)
-        
+    |> map { presentationData, state, peer, temporaryOrder -> (ItemListControllerState, (ItemListNodeState, Any)) in
         var rightNavigationButton: ItemListNavigationButton?
-        if let peer = peer as? TelegramUser {
+        if case let .user(peer) = peer {
             var doneEnabled = true
             
             if let addressNameValidationStatus = state.addressNameValidationStatus {
@@ -556,7 +564,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
                 }
             }
             
-            rightNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Done), style: state.updatingAddressName ? .activity : .bold, enabled: doneEnabled, action: {
+            rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: state.updatingAddressName ? .activity : .bold, enabled: doneEnabled, action: {
                 var updatedAddressNameValue: String?
                 updateState { state in
                     if state.editingPublicLinkText != peer.addressName {
@@ -589,7 +597,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
             })
         }
         
-        let leftNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Cancel), style: .regular, enabled: true, action: {
+        let leftNavigationButton = ItemListNavigationButton(content: .icon(.close), style: .regular, enabled: true, action: {
             dismissImpl?()
         })
         
@@ -600,7 +608,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
             title = presentationData.strings.Username_Title
         }
         let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(title), leftNavigationButton: leftNavigationButton, rightNavigationButton: rightNavigationButton, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: false)
-        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: usernameSetupControllerEntries(presentationData: presentationData, view: view, state: state, temporaryOrder: temporaryOrder, mode: mode), style: .blocks, focusItemTag: mode == .account ? UsernameEntryTag.username : nil, animateChanges: true)
+        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: usernameSetupControllerEntries(presentationData: presentationData, peer: peer, state: state, temporaryOrder: temporaryOrder, mode: mode), style: .blocks, focusItemTag: mode == .account ? UsernameEntryTag.username : nil, animateChanges: true)
             
         return (controllerState, (listState, arguments))
     } |> afterDisposed {
@@ -613,7 +621,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
     
     controller.setReorderEntry({ (fromIndex: Int, toIndex: Int, entries: [UsernameSetupEntry]) -> Signal<Bool, NoError> in
         let fromEntry = entries[fromIndex]
-        guard case let .additionalLink(_, fromUsername, _) = fromEntry else {
+        guard case let .additionalLink(_, fromUsername, _, _) = fromEntry else {
             return .single(false)
         }
         var referenceId: String?
@@ -626,7 +634,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
         var i = 0
         for entry in entries {
             switch entry {
-            case let .additionalLink(_, link, _):
+            case let .additionalLink(_, link, _, _):
                 currentUsernames.append(link.username)
                 if !link.isActive && maxIndex == nil {
                     maxIndex = max(0, i - 1)
@@ -639,7 +647,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
         
         if toIndex < entries.count {
             switch entries[toIndex] {
-                case let .additionalLink(_, toUsername, _):
+                case let .additionalLink(_, toUsername, _, _):
                     if toUsername.isActive {
                         referenceId = toUsername.username
                     } else {
@@ -716,7 +724,7 @@ public func usernameSetupController(context: AccountContext, mode: UsernameSetup
         var currentUsernames: [TelegramPeerUsername] = []
         for entry in entries {
             switch entry {
-            case let .additionalLink(_, username, _):
+            case let .additionalLink(_, username, _, _):
                 currentUsernames.append(username)
             default:
                 break

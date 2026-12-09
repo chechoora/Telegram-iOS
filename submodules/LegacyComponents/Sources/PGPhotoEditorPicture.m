@@ -14,6 +14,10 @@
 - (instancetype)initWithImage:(UIImage *)image
 {
     GPUTextureOptions defaultOptions;
+#if TARGET_OS_MACCATALYST
+    // Catalyst: OpenGL ES is unavailable on Mac Catalyst; this GL code path is compiled out.
+    memset(&defaultOptions, 0, sizeof(defaultOptions));
+#else
     defaultOptions.minFilter = GL_LINEAR;
     defaultOptions.magFilter = GL_LINEAR;
     defaultOptions.wrapS = GL_CLAMP_TO_EDGE;
@@ -21,6 +25,7 @@
     defaultOptions.internalFormat = GL_RGBA;
     defaultOptions.format = GL_BGRA;
     defaultOptions.type = GL_UNSIGNED_BYTE;
+#endif
     
     return [self initWithImage:image textureOptions:defaultOptions];
 }
@@ -40,6 +45,9 @@
 
 - (void)setupWithCGImage:(CGImageRef)image orientation:(UIImageOrientation)orientation textureOptions:(GPUTextureOptions)textureOptions
 {
+#if TARGET_OS_MACCATALYST
+    // Catalyst: OpenGL ES is unavailable on Mac Catalyst; this GL code path is compiled out.
+#else
     bool redrawNeeded = false;
     
     if (orientation != UIImageOrientationUp)
@@ -114,7 +122,7 @@
         
         CGColorSpaceRef genericRGBColorspace = CGColorSpaceCreateDeviceRGB();
         
-        CGContextRef imageContext = CGBitmapContextCreate(imageData, (size_t)imageSize.width, (size_t)imageSize.height, 8, (size_t)imageSize.width * 4, genericRGBColorspace,  kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+        CGContextRef imageContext = CGBitmapContextCreate(imageData, (size_t)imageSize.width, (size_t)imageSize.height, 8, (size_t)imageSize.width * 4, genericRGBColorspace,  ((uint32_t)kCGBitmapByteOrder32Little) | ((uint32_t)kCGImageAlphaPremultipliedFirst));
 
         CGSize imageDrawSize = CGSizeMake(imageSize.width, imageSize.height);
         if (orientation == UIImageOrientationLeft || orientation == UIImageOrientationRight)
@@ -192,6 +200,7 @@
         free(imageData);
     else if (dataFromImageDataProvider)
         CFRelease(dataFromImageDataProvider);
+#endif
 }
 
 - (void)dealloc

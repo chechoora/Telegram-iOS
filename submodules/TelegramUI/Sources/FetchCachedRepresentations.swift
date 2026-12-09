@@ -4,7 +4,7 @@ import Postbox
 import SwiftSignalKit
 import TelegramCore
 import ImageIO
-import MobileCoreServices
+import UniformTypeIdentifiers
 import Display
 import AVFoundation
 import WebPBinding
@@ -18,9 +18,10 @@ import WallpaperResources
 import GZip
 import TelegramUniversalVideoContent
 import GradientBackground
-import Svg
+import LegacyImpl
 import UniversalMediaPlayer
 import RangeSet
+import PassRenderer
 
 public func fetchCachedResourceRepresentation(account: Account, resource: MediaResource, representation: CachedMediaResourceRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     if let representation = representation as? CachedStickerAJpegRepresentation {
@@ -29,7 +30,7 @@ public func fetchCachedResourceRepresentation(account: Account, resource: MediaR
             if !data.complete {
                 return .complete()
             }
-            return fetchCachedStickerAJpegRepresentation(account: account, resource: resource, resourceData: data, representation: representation)
+            return fetchCachedStickerAJpegRepresentation(resource: resource, resourceData: data, representation: representation)
         }
     } else if let representation = representation as? CachedScaledImageRepresentation {
         return account.postbox.mediaBox.resourceData(resource, option: .complete(waitUntilFetchStatus: false))
@@ -127,26 +128,26 @@ public func fetchCachedResourceRepresentation(account: Account, resource: MediaR
             return fetchCachedBlurredWallpaperRepresentation(resource: resource, resourceData: data, representation: representation)
         }
     } else if let representation = representation as? CachedAlbumArtworkRepresentation {
-        return account.postbox.mediaBox.resourceData(resource, option: .complete(waitUntilFetchStatus: false))
+        return TelegramEngine(account: account).resources.data(resource: EngineMediaResource(resource), waitUntilFetchStatus: false)
         |> mapToSignal { data -> Signal<CachedMediaResourceRepresentationResult, NoError> in
-            if data.complete, let fileData = try? Data(contentsOf: URL(fileURLWithPath: data.path)) {
-                return fetchCachedAlbumArtworkRepresentation(account: account, resource: resource, data: fileData, representation: representation)
+            if data.isComplete, let fileData = try? Data(contentsOf: URL(fileURLWithPath: data.path)) {
+                return fetchCachedAlbumArtworkRepresentation(resource: resource, data: fileData, representation: representation)
                 |> `catch` { _ -> Signal<CachedMediaResourceRepresentationResult, NoError> in
                     return .complete()
                 }
             } else if let size = resource.size {
-                return account.postbox.mediaBox.resourceData(resource, size: size, in: 0 ..< min(size, 256 * 1024))
+                return TelegramEngine(account: account).resources.rangeData(resource: EngineMediaResource(resource), size: size, range: 0 ..< min(size, 256 * 1024))
                 |> mapToSignal { result -> Signal<CachedMediaResourceRepresentationResult, NoError> in
                     let (data, _) = result
-                    return fetchCachedAlbumArtworkRepresentation(account: account, resource: resource, data: data, representation: representation)
+                    return fetchCachedAlbumArtworkRepresentation(resource: resource, data: data, representation: representation)
                     |> `catch` { error -> Signal<CachedMediaResourceRepresentationResult, NoError> in
                         switch error {
                             case let .moreDataNeeded(targetSize):
-                                return account.postbox.mediaBox.resourceData(resource, size: size, in: 0 ..< min(size, Int64(targetSize)))
+                                return TelegramEngine(account: account).resources.rangeData(resource: EngineMediaResource(resource), size: size, range: 0 ..< min(size, Int64(targetSize)))
                                 |> mapToSignal { result ->
                                     Signal<CachedMediaResourceRepresentationResult, NoError> in
                                     let (data, _) = result
-                                    return fetchCachedAlbumArtworkRepresentation(account: account, resource: resource, data: data, representation: representation)
+                                    return fetchCachedAlbumArtworkRepresentation(resource: resource, data: data, representation: representation)
                                     |> `catch` { error -> Signal<CachedMediaResourceRepresentationResult, NoError> in
                                         return .complete()
                                     }
@@ -164,7 +165,7 @@ public func fetchCachedResourceRepresentation(account: Account, resource: MediaR
             if !data.complete {
                 return .complete()
             }
-            return fetchAnimatedStickerRepresentation(account: account, resource: resource, resourceData: data, representation: representation)
+            return fetchAnimatedStickerRepresentation(resource: resource, resourceData: data, representation: representation)
         }
     } else if let representation = representation as? CachedVideoStickerRepresentation {
         return account.postbox.mediaBox.resourceData(resource, option: .complete(waitUntilFetchStatus: false))
@@ -172,7 +173,7 @@ public func fetchCachedResourceRepresentation(account: Account, resource: MediaR
             if !data.complete {
                 return .complete()
             }
-            return fetchVideoStickerRepresentation(account: account, resource: resource, resourceData: data, representation: representation)
+            return fetchVideoStickerRepresentation(resource: resource, resourceData: data, representation: representation)
         }
     } else if let representation = representation as? CachedAnimatedStickerFirstFrameRepresentation {
         return account.postbox.mediaBox.resourceData(resource, option: .complete(waitUntilFetchStatus: false))
@@ -180,7 +181,7 @@ public func fetchCachedResourceRepresentation(account: Account, resource: MediaR
             if !data.complete {
                 return .complete()
             }
-            return fetchAnimatedStickerFirstFrameRepresentation(account: account, resource: resource, resourceData: data, representation: representation)
+            return fetchAnimatedStickerFirstFrameRepresentation(resource: resource, resourceData: data, representation: representation)
         }
     } else if let resource = resource as? YoutubeEmbedStoryboardMediaResource, let _ = representation as? YoutubeEmbedStoryboardMediaResourceRepresentation {
         return fetchYoutubeEmbedStoryboardResource(resource: resource)
@@ -200,17 +201,56 @@ public func fetchCachedResourceRepresentation(account: Account, resource: MediaR
             }
             return fetchPreparedSvgRepresentation(resource: resource, resourceData: data, representation: representation)
         }
+    } else if let representation = representation as? CachedPassImageRepresentation {
+        return account.postbox.mediaBox.resourceData(resource, option: .complete(waitUntilFetchStatus: false))
+        |> mapToSignal { data -> Signal<CachedMediaResourceRepresentationResult, NoError> in
+            if !data.complete {
+                return .complete()
+            }
+            return fetchPassImageRepresentation(resourceData: data, representation: representation)
+        }
     }
     return .never()
 }
 
+private func passTransitGlyph(_ type: PassTransitType) -> CGImage? {
+    let name: String
+    switch type {
+    case .air:
+        name = "airplane"
+    case .train:
+        name = "tram.fill"
+    case .bus:
+        name = "bus.fill"
+    case .boat:
+        name = "ferry.fill"
+    case .generic:
+        name = "arrow.right"
+    }
+    return UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 56.0, weight: .regular))?.cgImage
+}
+
+private let passRenderingQueue = Queue(name: "org.telegram.passRendering", qos: .utility)
+
+private func fetchPassImageRepresentation(resourceData: MediaResourceData, representation: CachedPassImageRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
+    return Signal({ subscriber in
+        let data = renderPassPNG(path: resourceData.path, options: PassRenderOptions(language: representation.language, scale: representation.scale, transitGlyph: passTransitGlyph)) ?? Data()
+        let path = NSTemporaryDirectory() + "\(Int64.random(in: Int64.min ... Int64.max))"
+        if let _ = try? data.write(to: URL(fileURLWithPath: path)) {
+            subscriber.putNext(.temporaryPath(path))
+        }
+        subscriber.putCompletion()
+        return EmptyDisposable
+    }) |> runOn(passRenderingQueue)
+}
+
 private func videoFirstFrameData(account: Account, resource: MediaResource, chunkSize: Int64) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     if let size = resource.size {
-        return account.postbox.mediaBox.resourceData(resource, size: size, in: 0 ..< min(size, chunkSize))
+        return TelegramEngine(account: account).resources.rangeData(resource: EngineMediaResource(resource), size: size, range: 0 ..< min(size, chunkSize))
         |> mapToSignal { _ -> Signal<CachedMediaResourceRepresentationResult, NoError> in
             return account.postbox.mediaBox.resourceData(resource, option: .incremental(waitUntilFetchStatus: false), attemptSynchronously: false)
                 |> mapToSignal { data -> Signal<CachedMediaResourceRepresentationResult, NoError> in
-                    return fetchCachedVideoFirstFrameRepresentation(account: account, resource: resource, resourceData: data)
+                    return fetchCachedVideoFirstFrameRepresentation(resource: resource, resourceData: data)
                     |> `catch` { _ -> Signal<CachedMediaResourceRepresentationResult, NoError> in
                         if chunkSize > size {
                             return .complete()
@@ -225,7 +265,7 @@ private func videoFirstFrameData(account: Account, resource: MediaResource, chun
     }
 }
 
-private func fetchCachedStickerAJpegRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData, representation: CachedStickerAJpegRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
+private func fetchCachedStickerAJpegRepresentation(resource: MediaResource, resourceData: MediaResourceData, representation: CachedStickerAJpegRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     return Signal({ subscriber in
         if let data = try? Data(contentsOf: URL(fileURLWithPath: resourceData.path), options: [.mappedIfSafe]) {
             var image: UIImage?
@@ -263,7 +303,7 @@ private func fetchCachedStickerAJpegRepresentation(account: Account, resource: M
                     context.fill(CGRect(origin: CGPoint(), size: size))
                 }, scale: 1.0)
                 
-                if let alphaImage = alphaImage, let colorDestination = CGImageDestinationCreateWithData(colorData as CFMutableData, kUTTypeJPEG, 1, nil), let alphaDestination = CGImageDestinationCreateWithData(alphaData as CFMutableData, kUTTypeJPEG, 1, nil) {
+                if let alphaImage = alphaImage, let colorDestination = CGImageDestinationCreateWithData(colorData as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil), let alphaDestination = CGImageDestinationCreateWithData(alphaData as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil) {
                     CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
                     CGImageDestinationSetProperties(alphaDestination, NSDictionary() as CFDictionary)
                     
@@ -311,7 +351,16 @@ private func fetchCachedStickerAJpegRepresentation(account: Account, resource: M
 private func fetchCachedScaledImageRepresentation(resource: MediaResource, resourceData: MediaResourceData, representation: CachedScaledImageRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     return Signal({ subscriber in
         if let data = try? Data(contentsOf: URL(fileURLWithPath: resourceData.path), options: [.mappedIfSafe]) {
-            if let image = UIImage(data: data) {
+            // An image document is the sender's file (this also scales photos and wallpapers): its dimensions are
+            // checked before decoding, and it is decoded only as large as the representation.
+            let decodedImage: CGImage?
+            switch representation.mode {
+                case .fill:
+                    decodedImage = decodeUntrustedImage(data, fillingPixelSize: representation.size)
+                case .aspectFit:
+                    decodedImage = decodeUntrustedImage(data, fittingPixelSize: representation.size)
+            }
+            if let image = decodedImage {
                 let path = NSTemporaryDirectory() + "\(Int64.random(in: Int64.min ... Int64.max))"
                 let url = URL(fileURLWithPath: path)
 
@@ -320,15 +369,14 @@ private func fetchCachedScaledImageRepresentation(resource: MediaResource, resou
                     case .fill:
                         size = representation.size
                     case .aspectFit:
-                        size = image.size.fitted(representation.size)
+                        size = CGSize(width: CGFloat(image.width), height: CGFloat(image.height)).fitted(representation.size)
                 }
                 
-                let colorImage = generateImage(size, contextGenerator: { size, context in
+                // An extreme aspect ratio fits to a zero side, for which there is no image.
+                if size.width >= 1.0, size.height >= 1.0, let colorImage = generateImage(size, contextGenerator: { size, context in
                     context.setBlendMode(.copy)
-                    drawImage(context: context, image: image.cgImage!, orientation: image.imageOrientation, in: CGRect(origin: CGPoint(), size: size))
-                }, scale: 1.0)!
-                
-                if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeJPEG, 1, nil) {
+                    context.draw(image, in: CGRect(origin: CGPoint(), size: size))
+                }, scale: 1.0), let colorCGImage = colorImage.cgImage, let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
                     CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
                     
                     let colorQuality: Float = 0.5
@@ -336,7 +384,7 @@ private func fetchCachedScaledImageRepresentation(resource: MediaResource, resou
                     let options = NSMutableDictionary()
                     options.setObject(colorQuality as NSNumber, forKey: kCGImageDestinationLossyCompressionQuality as NSString)
                     
-                    CGImageDestinationAddImage(colorDestination, colorImage.cgImage!, options as CFDictionary)
+                    CGImageDestinationAddImage(colorDestination, colorCGImage, options as CFDictionary)
                     if CGImageDestinationFinalize(colorDestination) {
                         subscriber.putNext(.temporaryPath(path))
                         subscriber.putCompletion()
@@ -371,7 +419,7 @@ public enum FetchVideoFirstFrameError {
     case generic
 }
 
-private func fetchCachedVideoFirstFrameRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData) -> Signal<CachedMediaResourceRepresentationResult, FetchVideoFirstFrameError> {
+private func fetchCachedVideoFirstFrameRepresentation(resource: MediaResource, resourceData: MediaResourceData) -> Signal<CachedMediaResourceRepresentationResult, FetchVideoFirstFrameError> {
     return Signal { subscriber in
             let tempFilePath = NSTemporaryDirectory() + "\(arc4random()).mov"
             do {
@@ -388,7 +436,7 @@ private func fetchCachedVideoFirstFrameRepresentation(account: Account, resource
                 let path = NSTemporaryDirectory() + "\(Int64.random(in: Int64.min ... Int64.max))"
                 let url = URL(fileURLWithPath: path)
                 
-                if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeJPEG, 1, nil) {
+                if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
                     CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
                     
                     let colorQuality: Float = 0.6
@@ -414,7 +462,7 @@ private func fetchCachedVideoFirstFrameRepresentation(account: Account, resource
 }
 
 private func fetchCachedScaledVideoFirstFrameRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData, representation: CachedScaledVideoFirstFrameRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
-    return account.postbox.mediaBox.cachedResourceRepresentation(resource, representation: CachedVideoFirstFrameRepresentation(), complete: true)
+    return TelegramEngine(account: account).resources.cachedRepresentation(resource: EngineMediaResource(resource), representation: CachedVideoFirstFrameRepresentation(), complete: true)
     |> mapToSignal { firstFrame -> Signal<CachedMediaResourceRepresentationResult, NoError> in
             return Signal({ subscriber in
                 if let data = try? Data(contentsOf: URL(fileURLWithPath: firstFrame.path), options: [.mappedIfSafe]) {
@@ -429,7 +477,7 @@ private func fetchCachedScaledVideoFirstFrameRepresentation(account: Account, re
                             context.draw(image.cgImage!, in: CGRect(origin: CGPoint(), size: size))
                         }, scale: 1.0)!
                         
-                        if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeJPEG, 1, nil) {
+                        if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
                             CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
                             
                             let colorQuality: Float = 0.5
@@ -457,7 +505,7 @@ private func fetchCachedBlurredWallpaperRepresentation(resource: MediaResource, 
                 let path = NSTemporaryDirectory() + "\(Int64.random(in: Int64.min ... Int64.max))"
                 let url = URL(fileURLWithPath: path)
                 
-                if let colorImage = blurredImage(image, radius: 30.0), let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeJPEG, 1, nil) {
+                if let colorImage = blurredImage(image, radius: 30.0), let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
                     CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
 
                     let colorQuality: Float = 0.5
@@ -499,57 +547,30 @@ public func fetchCachedSharedResourceRepresentation(accountManager: AccountManag
     }
 }
 
-private func fetchCachedBlurredWallpaperRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData, representation: CachedBlurredWallpaperRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
-    return Signal({ subscriber in
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: resourceData.path), options: [.mappedIfSafe]) {
-            if let image = UIImage(data: data) {
-                let path = NSTemporaryDirectory() + "\(Int64.random(in: Int64.min ... Int64.max))"
-                let url = URL(fileURLWithPath: path)
-                
-                if let colorImage = blurredImage(image, radius: 30.0), let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeJPEG, 1, nil) {
-                    CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
-                    
-                    let colorQuality: Float = 0.5
-                    
-                    let options = NSMutableDictionary()
-                    options.setObject(colorQuality as NSNumber, forKey: kCGImageDestinationLossyCompressionQuality as NSString)
-                    
-                    CGImageDestinationAddImage(colorDestination, colorImage.cgImage!, options as CFDictionary)
-                    if CGImageDestinationFinalize(colorDestination) {
-                        subscriber.putNext(.temporaryPath(path))
-                        subscriber.putCompletion()
-                    }
-                }
-            }
-        }
-        return EmptyDisposable
-    }) |> runOn(Queue.concurrentDefaultQueue())
-}
-
 public enum FetchAlbumArtworkError {
     case moreDataNeeded(Int)
 }
 
-private func fetchCachedAlbumArtworkRepresentation(account: Account, resource: MediaResource, data: Data, representation: CachedAlbumArtworkRepresentation) -> Signal<CachedMediaResourceRepresentationResult, FetchAlbumArtworkError> {
+private func fetchCachedAlbumArtworkRepresentation(resource: MediaResource, data: Data, representation: CachedAlbumArtworkRepresentation) -> Signal<CachedMediaResourceRepresentationResult, FetchAlbumArtworkError> {
     return Signal({ subscriber in
         let result = readAlbumArtworkData(data)
         switch result {
             case let .artworkData(data):
-                if let image = UIImage(data: data) {
+                // The cover comes from the sender's file: its dimensions are checked before decoding and the bitmap
+                // stays bounded whatever its aspect ratio.
+                let colorImage: UIImage?
+                if let targetSize = representation.size {
+                    colorImage = generateUntrustedImageAspectFilled(data, size: targetSize)
+                } else if let image = decodeUntrustedImage(data, fillingPixelSize: nil) {
+                    colorImage = UIImage(cgImage: image)
+                } else {
+                    colorImage = nil
+                }
+                if let colorImage, let colorCGImage = colorImage.cgImage {
                     let path = NSTemporaryDirectory() + "\(Int64.random(in: Int64.min ... Int64.max))"
                     let url = URL(fileURLWithPath: path)
                     
-                    var size = image.size
-                    if let targetSize = representation.size {
-                        size = size.aspectFilled(targetSize)
-                    }
-                    
-                    let colorImage = generateImage(size, contextGenerator: { size, context in
-                        context.setBlendMode(.copy)
-                        drawImage(context: context, image: image.cgImage!, orientation: image.imageOrientation, in: CGRect(origin: CGPoint(), size: size))
-                    })!
-                    
-                    if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, kUTTypeJPEG, 1, nil) {
+                    if let colorDestination = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil) {
                         CGImageDestinationSetProperties(colorDestination, NSDictionary() as CFDictionary)
                         
                         let colorQuality: Float = 0.5
@@ -557,7 +578,7 @@ private func fetchCachedAlbumArtworkRepresentation(account: Account, resource: M
                         let options = NSMutableDictionary()
                         options.setObject(colorQuality as NSNumber, forKey: kCGImageDestinationLossyCompressionQuality as NSString)
                         
-                        CGImageDestinationAddImage(colorDestination, colorImage.cgImage!, options as CFDictionary)
+                        CGImageDestinationAddImage(colorDestination, colorCGImage, options as CFDictionary)
                         if CGImageDestinationFinalize(colorDestination) {
                             subscriber.putNext(.temporaryPath(path))
                         }
@@ -573,10 +594,10 @@ private func fetchCachedAlbumArtworkRepresentation(account: Account, resource: M
     }) |> runOn(Queue.concurrentDefaultQueue())
 }
 
-private func fetchAnimatedStickerFirstFrameRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData, representation: CachedAnimatedStickerFirstFrameRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
+private func fetchAnimatedStickerFirstFrameRepresentation(resource: MediaResource, resourceData: MediaResourceData, representation: CachedAnimatedStickerFirstFrameRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     return Signal({ subscriber in
         if let data = try? Data(contentsOf: URL(fileURLWithPath: resourceData.path), options: [.mappedIfSafe]) {
-            return fetchCompressedLottieFirstFrameAJpeg(data: data, size: CGSize(width: CGFloat(representation.width), height: CGFloat(representation.height)), fitzModifier: representation.fitzModifier, cacheKey: "\(resource.id.stringRepresentation)-\(representation.uniqueId)").start(next: { file in
+            return fetchCompressedLottieFirstFrameAJpeg(data: data, size: CGSize(width: CGFloat(representation.width), height: CGFloat(representation.height)), fitzModifier: representation.fitzModifier).start(next: { file in
                 subscriber.putNext(.tempFile(file))
                 subscriber.putCompletion()
             })
@@ -587,10 +608,10 @@ private func fetchAnimatedStickerFirstFrameRepresentation(account: Account, reso
     |> runOn(Queue.concurrentDefaultQueue())
 }
 
-private func fetchAnimatedStickerRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData, representation: CachedAnimatedStickerRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
+private func fetchAnimatedStickerRepresentation(resource: MediaResource, resourceData: MediaResourceData, representation: CachedAnimatedStickerRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     return Signal({ subscriber in
         if let data = try? Data(contentsOf: URL(fileURLWithPath: resourceData.path), options: [.mappedIfSafe]) {
-            return cacheAnimatedStickerFrames(data: data, size: CGSize(width: CGFloat(representation.width), height: CGFloat(representation.height)), fitzModifier: representation.fitzModifier, cacheKey: "\(resource.id.stringRepresentation)-\(representation.uniqueId)").start(next: { value in
+            return cacheAnimatedStickerFrames(data: data, size: CGSize(width: CGFloat(representation.width), height: CGFloat(representation.height)), fitzModifier: representation.fitzModifier).start(next: { value in
                 subscriber.putNext(value)
             }, completed: {
                 subscriber.putCompletion()
@@ -602,7 +623,7 @@ private func fetchAnimatedStickerRepresentation(account: Account, resource: Medi
     |> runOn(Queue.concurrentDefaultQueue())
 }
 
-private func fetchVideoStickerRepresentation(account: Account, resource: MediaResource, resourceData: MediaResourceData, representation: CachedVideoStickerRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
+private func fetchVideoStickerRepresentation(resource: MediaResource, resourceData: MediaResourceData, representation: CachedVideoStickerRepresentation) -> Signal<CachedMediaResourceRepresentationResult, NoError> {
     return Signal({ subscriber in
         return cacheVideoStickerFrames(path: resourceData.path, size: CGSize(width: CGFloat(representation.width), height: CGFloat(representation.height)), cacheKey: "\(resource.id.stringRepresentation)-\(representation.uniqueId)").start(next: { value in
             subscriber.putNext(value)

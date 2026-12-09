@@ -6,8 +6,7 @@ import AccountContext
 import SwiftSignalKit
 import AVKit
 import TelegramCore
-import Postbox
-import ShareController
+
 import UndoUI
 import TelegramPresentationData
 import PresentationDataUtils
@@ -66,7 +65,7 @@ public final class MediaStreamComponent: CombinedComponent {
         private(set) var recordingStartTimestamp: Int32?
         
         private(set) var peerTitle: String = ""
-        private(set) var chatPeer: Peer?
+        private(set) var chatPeer: EnginePeer?
         
         private(set) var isVisibleInHierarchy: Bool = false
         private var isVisibleInHierarchyDisposable: Disposable?
@@ -152,7 +151,7 @@ public final class MediaStreamComponent: CombinedComponent {
                     strongSelf.peerTitle = callPeer.debugDisplayTitle
                     updated = true
                 }
-                strongSelf.chatPeer = callPeer._asPeer()
+                strongSelf.chatPeer = callPeer
                 
                 if strongSelf.callTitle != state.title {
                     strongSelf.callTitle = state.title
@@ -257,7 +256,7 @@ public final class MediaStreamComponent: CombinedComponent {
         let local = Local()
         
         return { context in
-            _body(context, local) // { context in
+            _body(context, local)
         }
     }
     
@@ -276,9 +275,12 @@ public final class MediaStreamComponent: CombinedComponent {
         let moreAnimationTag = local.moreAnimationTag
         
         let makeBody: () -> CGSize = { [weak local] in
-            let canEnforceOrientation = UIDevice.current.model != "iPad"
-            var forceFullScreenInLandscape: Bool { canEnforceOrientation && true }
             let environment = context.environment[ViewControllerComponentContainer.Environment.self].value
+            // iPhone Duo's unfolded screen cannot be rotated on request — in portrait the status island marks it, in
+            // landscape its regular width — so like an iPad it expands to full screen in place instead of rotating, which
+            // would undo the expansion (or, in landscape, never leave full screen).
+            let canEnforceOrientation = UIDevice.current.model != "iPad" && environment.navigationBarTrailingButtonsInset == 0.0 && environment.metrics.widthClass == .compact
+            var forceFullScreenInLandscape: Bool { canEnforceOrientation && true }
             if environment.isVisible {
             } else {
                 context.state.dismissOffset = 0.0
@@ -349,7 +351,10 @@ public final class MediaStreamComponent: CombinedComponent {
             let isFullyDragged = context.availableSize.height - requiredSheetHeight + state.dismissOffset - safeAreaTopInView < 30.0
             
             var dragOffset = context.state.dismissOffset
-            if isFullyDragged {
+            // In full screen beside iPhone Duo's status island (unfolded portrait, where the window's safe area top is
+            // the island's 82pt) the video stays centred on the screen instead of being held below the safe area.
+            let fullscreenBesideStatusIsland = state.isFullscreen && environment.navigationBarTrailingButtonsInset > 0.0
+            if isFullyDragged && !fullscreenBesideStatusIsland {
                 dragOffset = max(context.state.dismissOffset, requiredSheetHeight - context.availableSize.height + safeAreaTopInView)
             }
             
@@ -363,13 +368,15 @@ public final class MediaStreamComponent: CombinedComponent {
             let video = video.update(
                 component: MediaStreamVideoComponent(
                     call: context.component.call,
-                    hasVideo: context.state.hasVideo,
+                    videoEndpointId: context.state.hasVideo ? "unified" : nil,
                     isVisible: environment.isVisible && context.state.isVisibleInHierarchy,
                     isAdmin: context.state.canManageCall,
                     peerTitle: context.state.peerTitle,
+                    addInset: !isFullscreen,
                     isFullscreen: isFullscreen,
                     videoLoading: context.state.videoStalled,
                     callPeer: context.state.chatPeer,
+                    enablePictureInPicture: true,
                     activatePictureInPicture: activatePictureInPicture,
                     deactivatePictureInPicture: deactivatePictureInPicture,
                     bringBackControllerForPictureInPictureDeactivation: { [weak call] completed in
@@ -506,7 +513,7 @@ public final class MediaStreamComponent: CombinedComponent {
                             let title: String = presentationData.strings.LiveStream_EditTitle
                             let text: String = presentationData.strings.LiveStream_EditTitleText
                             
-                            let editController = voiceChatTitleEditController(sharedContext: call.accountContext.sharedContext, account: call.accountContext.account, forceTheme: defaultDarkPresentationTheme, title: title, text: text, placeholder: EnginePeer(chatPeer).displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder), value: initialTitle, maxLength: 40, apply: { [weak call] title in
+                            let editController = voiceChatTitleEditController(context: call.accountContext, forceTheme: defaultDarkPresentationTheme, title: title, text: text, placeholder: chatPeer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder), value: initialTitle, maxLength: 40, apply: { [weak call] title in
                                 guard let call = call else {
                                     return
                                 }
@@ -572,7 +579,7 @@ public final class MediaStreamComponent: CombinedComponent {
                                 title = presentationData.strings.LiveStream_StartRecordingTitle
                                 text = presentationData.strings.LiveStream_StartRecordingTextVideo
                                 
-                                let editController = voiceChatTitleEditController(sharedContext: call.accountContext.sharedContext, account: call.accountContext.account, forceTheme: defaultDarkPresentationTheme, title: title, text: text, placeholder: placeholder, value: nil, maxLength: 40, apply: { [weak call, weak controller] title in
+                                let editController = voiceChatTitleEditController(context: call.accountContext, forceTheme: defaultDarkPresentationTheme, title: title, text: text, placeholder: placeholder, value: nil, maxLength: 40, apply: { [weak call, weak controller] title in
                                     guard let call = call, let controller = controller else {
                                         return
                                     }
@@ -595,7 +602,7 @@ public final class MediaStreamComponent: CombinedComponent {
                         }
                         
                         let credentialsPromise = Promise<GroupCallStreamCredentials>()
-                        credentialsPromise.set(call.accountContext.engine.calls.getGroupCallStreamCredentials(peerId: peerId, revokePreviousCredentials: false) |> `catch` { _ -> Signal<GroupCallStreamCredentials, NoError> in return .never() })
+                        credentialsPromise.set(call.accountContext.engine.calls.getGroupCallStreamCredentials(peerId: peerId, isLiveStream: false, revokePreviousCredentials: false) |> `catch` { _ -> Signal<GroupCallStreamCredentials, NoError> in return .never() })
                         
                         items.append(.action(ContextMenuActionItem(id: nil, text: presentationData.strings.LiveStream_ViewCredentials, textColor: .primary, textLayout: .singleLine, textFont: .regular, badge: nil, icon: { theme in
                             return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Info"), color: theme.contextMenu.primaryColor, backgroundColor: nil)
@@ -649,19 +656,34 @@ public final class MediaStreamComponent: CombinedComponent {
                             }
                             
                             func transitionInfo() -> ContextControllerReferenceViewInfo? {
-                                return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds)
+                                return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
                             }
                         }
                         
-                        let contextController = ContextController(presentationData: presentationData.withUpdated(theme: defaultDarkPresentationTheme), source: .reference(ReferenceContentSource(sourceView: anchorView)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
+                        let contextController = makeContextController(presentationData: presentationData.withUpdated(theme: defaultDarkPresentationTheme), source: .reference(ReferenceContentSource(sourceView: anchorView)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
                         controller.presentInGlobalOverlay(contextController)
                     }
                 ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(moreButtonTag))
             }
             
+            var streamLeadingInset = environment.safeInsets.left
+            #if targetEnvironment(macCatalyst)
+            if let item = topLeftButton {
+                navigationRightItems.insert(AnyComponentWithIdentity(id: "leadingStreamAction", component: item), at: 0)
+                topLeftButton = nil
+            }
+            if isFullscreen, let view = environment.controller()?.viewIfLoaded {
+                streamLeadingInset = max(streamLeadingInset, catalystWindowControlsInset(in: view) - 16.0)
+            }
+            #endif
             let navigationComponent = NavigationBarComponent(
-                topInset: environment.statusBarHeight,
-                sideInset: environment.safeInsets.left,
+                // The bar reaches the top edge; in full screen beside iPhone Duo's status island (unfolded portrait) its
+                // 44pt row is centred on the island's clock line (compact status height + 31), elsewhere at the top.
+                topInset: (isFullscreen && environment.navigationBarTrailingButtonsInset > 0.0) ? environment.statusBarHeight + 31.0 - 22.0 : 0.0,
+                sideInset: streamLeadingInset,
+                // Right items keep clear of a side strip and its status corner (iPhone Duo; the folded screen's 84x170
+                // block reaches the sheet's header) and, in full screen, of the status island beside the bar.
+                rightInset: environment.safeInsets.right + (isFullscreen ? environment.navigationBarTrailingButtonsInset : 0.0),
                 backgroundVisible: isFullscreen,
                 leftItem: topLeftButton,
                 rightItems: navigationRightItems,
@@ -736,7 +758,8 @@ public final class MediaStreamComponent: CombinedComponent {
                         }
                     } else {
                         if isFullyDragged {
-                            state.updateDismissOffset(value: requiredSheetHeight - availableSize.height + safeAreaTop, interactive: false)
+                            // Full screen beside the status island rests at 0, not below the window's safe area.
+                            state.updateDismissOffset(value: fullscreenBesideStatusIsland ? 0.0 : requiredSheetHeight - availableSize.height + safeAreaTop, interactive: false)
                         } else {
                             if velocity.y < -200 {
                                 // Expand
@@ -776,14 +799,17 @@ public final class MediaStreamComponent: CombinedComponent {
             let presentationData = call.accountContext.sharedContext.currentPresentationData.with { $0 }
             
             let imageRenderScale = UIScreen.main.scale
+            // The bottom rows span iPhone Duo's side strip; they keep clear only of a corner block at the bottom. In
+            // portrait the sheet's bottom row stays symmetric, as before.
+            let bottomInsets = environment.bottomEdgeSideInsets()
             let bottomComponent = AnyComponent(ButtonsRowComponent(
                 bottomInset: environment.safeInsets.bottom,
-                sideInset: environment.safeInsets.left,
+                sideInset: bottomInsets.left,
+                rightInset: isLandscape ? bottomInsets.right : bottomInsets.left,
                 leftItem: AnyComponent(Button(
                     content: AnyComponent(RoundGradientButtonComponent(
                         gradientColors: [UIColor(red: 0.165, green: 0.173, blue: 0.357, alpha: 1).cgColor],
                         image: generateTintedImage(image: UIImage(bundleImageName: "Call/CallShareButton"), color: .white),
-                        // TODO: localize:
                         title: presentationData.strings.VoiceChat_ShareShort)),
                     action: {
                         guard let controller = controller() as? MediaStreamComponentController else {
@@ -925,7 +951,8 @@ public final class MediaStreamComponent: CombinedComponent {
             
             let fullScreenToolbarComponent = AnyComponent(ToolbarComponent(
                 bottomInset: environment.safeInsets.bottom,
-                sideInset: environment.safeInsets.left,
+                sideInset: bottomInsets.left,
+                rightInset: bottomInsets.right,
                 leftItem: AnyComponent(Button(
                     content: AnyComponent(BundleIconComponent(
                         name: "Chat/Input/Accessory Panels/MessageSelectionForward",
@@ -1052,10 +1079,10 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
             view.expandFromPictureInPicture()
         }
         
-            self.view.clipsToBounds = true
-            
-            self.view.layer.animatePosition(from: CGPoint(x: self.view.frame.center.x, y: self.view.bounds.maxY + self.view.bounds.height / 2), to: self.view.center, duration: 0.5, timingFunction: kCAMediaTimingFunctionSpring, completion: { _ in
-            })
+        self.view.clipsToBounds = true
+        
+        self.view.layer.animatePosition(from: CGPoint(x: self.view.frame.center.x, y: self.view.bounds.maxY + self.view.bounds.height / 2), to: self.view.center, duration: 0.5, timingFunction: kCAMediaTimingFunctionSpring, completion: { _ in
+        })
         
         self.view.layer.allowsGroupOpacity = true
         
@@ -1081,8 +1108,7 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
     
     override public func viewDidLoad() {
         super.viewDidLoad()
-        // TODO: replace with actual color
-        backgroundDimView.backgroundColor = .black.withAlphaComponent(0.3)
+        self.backgroundDimView.backgroundColor = .black.withAlphaComponent(0.3)
         self.view.clipsToBounds = false
     }
     
@@ -1094,7 +1120,7 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
     override public func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         let dimViewSide: CGFloat = max(view.bounds.width, view.bounds.height)
-        backgroundDimView.frame = .init(x: view.bounds.midX - dimViewSide / 2, y: -view.bounds.height * 3, width: dimViewSide, height: view.bounds.height * 4)
+        self.backgroundDimView.frame = .init(x: view.bounds.midX - dimViewSide / 2, y: -view.bounds.height * 3, width: dimViewSide, height: view.bounds.height * 4)
     }
     
     public func dismiss(closing: Bool, manual: Bool) {
@@ -1185,12 +1211,20 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
             return
         }
         
-        let _ = (combineLatest(queue: .mainQueue(), self.context.account.postbox.loadedPeerWithId(peerId), self.callImpl.state |> take(1))
+        let sharedPeerSignal = self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
+        |> mapToSignal { peer -> Signal<EnginePeer, NoError> in
+            if let peer {
+                return .single(peer)
+            } else {
+                return .never()
+            }
+        }
+        let _ = (combineLatest(queue: .mainQueue(), sharedPeerSignal, self.callImpl.state |> take(1))
         |> deliverOnMainQueue).start(next: { [weak self] peer, callState in
             if let strongSelf = self {
                 var inviteLinks = inviteLinks
-                
-                if let peer = peer as? TelegramChannel, case .group = peer.info, !peer.flags.contains(.isGigagroup), !(peer.addressName ?? "").isEmpty, let defaultParticipantMuteState = callState.defaultParticipantMuteState {
+
+                if case let .channel(channel) = peer, case .group = channel.info, !channel.flags.contains(.isGigagroup), !(channel.addressName ?? "").isEmpty, let defaultParticipantMuteState = callState.defaultParticipantMuteState {
                     let isMuted = defaultParticipantMuteState == .muted
                     
                     if !isMuted {
@@ -1202,8 +1236,12 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
                 
                 var segmentedValues: [ShareControllerSegmentedValue]?
                 segmentedValues = nil
-                let shareController = ShareController(context: strongSelf.context, subject: .url(inviteLinks.listenerLink), segmentedValues: segmentedValues, forceTheme: defaultDarkPresentationTheme, forcedActionTitle: presentationData.strings.VoiceChat_CopyInviteLink)
-                shareController.completed = { [weak self] peerIds in
+                let shareController = strongSelf.context.sharedContext.makeShareScreen(context: strongSelf.context, params: ShareControllerParams(subject: .url(inviteLinks.listenerLink), segmentedValues: segmentedValues, forceTheme: defaultDarkPresentationTheme, forcedActionTitle: presentationData.strings.VoiceChat_CopyInviteLink, actionCompleted: { [weak self] in
+                    if let strongSelf = self {
+                        let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
+                        strongSelf.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: presentationData.strings.VoiceChat_InviteLinkCopiedText), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
+                    }
+                }, completed: { [weak self] peerIds in
                     if let strongSelf = self {
                         let _ = (strongSelf.context.engine.data.get(
                             EngineDataList(
@@ -1214,7 +1252,7 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
                             if let strongSelf = self {
                                 let peers = peerList.compactMap { $0 }
                                 let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
-                                
+
                                 let text: String
                                 var isSavedMessages = false
                                 if peers.count == 1, let peer = peers.first {
@@ -1231,18 +1269,12 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
                                 } else {
                                     text = ""
                                 }
-                                
+
                                 strongSelf.present(UndoOverlayController(presentationData: presentationData, content: .forward(savedMessages: isSavedMessages, text: text), elevatedLayout: false, animateInAsReplacement: true, action: { _ in return false }), in: .current)
                             }
                         })
                     }
-                }
-                shareController.actionCompleted = {
-                    if let strongSelf = self {
-                        let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
-                        strongSelf.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: presentationData.strings.VoiceChat_InviteLinkCopiedText), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
-                    }
-                }
+                }))
                 strongSelf.present(shareController, in: .window(.root))
             }
         })
@@ -1254,6 +1286,8 @@ public final class MediaStreamComponentController: ViewControllerComponentContai
 private final class NavigationBarComponent: CombinedComponent {
     let topInset: CGFloat
     let sideInset: CGFloat
+    /// The right side's inset (iPhone Duo: a side strip, or a status island beside the bar); `sideInset` by default.
+    let rightInset: CGFloat
     let leftItem: AnyComponent<Empty>?
     let rightItems: [AnyComponentWithIdentity<Empty>]
     let centerItem: AnyComponent<Empty>?
@@ -1262,13 +1296,15 @@ private final class NavigationBarComponent: CombinedComponent {
     init(
         topInset: CGFloat,
         sideInset: CGFloat,
+        rightInset: CGFloat? = nil,
         backgroundVisible: Bool,
         leftItem: AnyComponent<Empty>?,
         rightItems: [AnyComponentWithIdentity<Empty>],
         centerItem: AnyComponent<Empty>?
     ) {
-        self.topInset = 0 // topInset
+        self.topInset = topInset
         self.sideInset = sideInset
+        self.rightInset = rightInset ?? sideInset
         self.backgroundVisible = backgroundVisible
         
         self.leftItem = leftItem
@@ -1281,6 +1317,9 @@ private final class NavigationBarComponent: CombinedComponent {
             return false
         }
         if lhs.sideInset != rhs.sideInset {
+            return false
+        }
+        if lhs.rightInset != rhs.rightInset {
             return false
         }
         if lhs.leftItem != rhs.leftItem {
@@ -1337,10 +1376,18 @@ private final class NavigationBarComponent: CombinedComponent {
                 availableWidth -= item.size.width
             }
             
+            #if targetEnvironment(macCatalyst)
+            let titleMinX = sideInset
+            let actionsWidth = rightItemList.reduce(CGFloat(0.0)) { $0 + $1.size.width + 8.0 }
+            let titleMaxX = context.availableSize.width - context.component.rightInset - 16.0 - actionsWidth
+            let titleWidth = max(0.0, titleMaxX - titleMinX)
+            #else
+            let titleWidth = availableWidth - 44.0 - 44.0
+            #endif
             let centerItem = context.component.centerItem.flatMap { centerItemComponent in
                 return centerItem.update(
                     component: centerItemComponent,
-                    availableSize: CGSize(width: availableWidth - 44.0 - 44.0, height: contentHeight),
+                    availableSize: CGSize(width: titleWidth, height: contentHeight),
                     transition: context.transition
                 )
             }
@@ -1361,7 +1408,7 @@ private final class NavigationBarComponent: CombinedComponent {
                 centerLeftInset += leftItem.size.width + 4.0
             }
             
-            var rightItemX = context.availableSize.width - sideInset
+            var rightItemX = context.availableSize.width - 16.0 - context.component.rightInset
             for item in rightItemList.reversed() {
                 context.add(item
                     .position(CGPoint(x: rightItemX - item.size.width / 2.0, y: context.component.topInset + contentHeight / 2.0))
@@ -1369,10 +1416,14 @@ private final class NavigationBarComponent: CombinedComponent {
                 rightItemX -= item.size.width + 8.0
             }
             
-            let accumulatedOffset: CGFloat = 16.0
             if let centerItem = centerItem {
+                #if targetEnvironment(macCatalyst)
+                let centerX = max(titleMinX + centerItem.size.width / 2.0, min(context.availableSize.width / 2.0, titleMaxX - centerItem.size.width / 2.0))
+                #else
+                let centerX = context.availableSize.width / 2.0 - 16.0
+                #endif
                 context.add(centerItem
-                    .position(CGPoint(x: context.availableSize.width / 2 - accumulatedOffset, y: context.component.topInset + contentHeight / 2.0))
+                    .position(CGPoint(x: centerX, y: context.component.topInset + contentHeight / 2.0))
                 )
             }
             
@@ -1719,6 +1770,8 @@ private final class OriginInfoComponent: CombinedComponent {
 private final class ToolbarComponent: CombinedComponent {
     let bottomInset: CGFloat
     let sideInset: CGFloat
+    /// The right side's inset (iPhone Duo: a side strip); `sideInset` by default.
+    let rightInset: CGFloat
     let leftItem: AnyComponent<Empty>?
     let rightItem: AnyComponent<Empty>?
     let centerItem: AnyComponent<Empty>?
@@ -1726,12 +1779,14 @@ private final class ToolbarComponent: CombinedComponent {
     init(
         bottomInset: CGFloat,
         sideInset: CGFloat,
+        rightInset: CGFloat? = nil,
         leftItem: AnyComponent<Empty>?,
         rightItem: AnyComponent<Empty>?,
         centerItem: AnyComponent<Empty>?
     ) {
         self.bottomInset = bottomInset
         self.sideInset = sideInset
+        self.rightInset = rightInset ?? sideInset
         self.leftItem = leftItem
         self.rightItem = rightItem
         self.centerItem = centerItem
@@ -1742,6 +1797,9 @@ private final class ToolbarComponent: CombinedComponent {
             return false
         }
         if lhs.sideInset != rhs.sideInset {
+            return false
+        }
+        if lhs.rightInset != rhs.rightInset {
             return false
         }
         if lhs.leftItem != rhs.leftItem {
@@ -1766,6 +1824,7 @@ private final class ToolbarComponent: CombinedComponent {
         return { context in
             var availableWidth = context.availableSize.width
             let sideInset: CGFloat = 16.0 + context.component.sideInset
+            let rightSideInset: CGFloat = 16.0 + context.component.rightInset
             
             let contentHeight: CGFloat = 44.0
             let size = CGSize(width: context.availableSize.width, height: contentHeight + context.component.bottomInset)
@@ -1818,10 +1877,10 @@ private final class ToolbarComponent: CombinedComponent {
                 centerLeftInset += leftItem.size.width + 4.0
             }
             
-            var centerRightInset = sideInset
+            var centerRightInset = rightSideInset
             if let rightItem = rightItem {
                 context.add(rightItem
-                    .position(CGPoint(x: context.availableSize.width - sideInset - rightItem.size.width / 2.0, y: contentHeight / 2.0))
+                    .position(CGPoint(x: context.availableSize.width - rightSideInset - rightItem.size.width / 2.0, y: contentHeight / 2.0))
                 )
                 centerRightInset += rightItem.size.width + 4.0
             }
@@ -1829,7 +1888,8 @@ private final class ToolbarComponent: CombinedComponent {
             let maxCenterInset = max(centerLeftInset, centerRightInset)
             if let centerItem = centerItem {
                 context.add(centerItem
-                    .position(CGPoint(x: maxCenterInset + (context.availableSize.width - maxCenterInset - maxCenterInset) / 2.0, y: contentHeight / 2.0 - temporaryOffsetForSmallerSubtitle))
+                    // Centred between the side insets (the screen's centre unless they differ, beside iPhone Duo's side strip).
+                    .position(CGPoint(x: maxCenterInset + (context.availableSize.width - maxCenterInset - maxCenterInset) / 2.0 + (sideInset - rightSideInset) / 2.0, y: contentHeight / 2.0 - temporaryOffsetForSmallerSubtitle))
                 )
             }
             
@@ -1841,6 +1901,8 @@ private final class ToolbarComponent: CombinedComponent {
 private final class ButtonsRowComponent: CombinedComponent {
     let bottomInset: CGFloat
     let sideInset: CGFloat
+    /// The right side's inset (iPhone Duo: a side strip); `sideInset` by default.
+    let rightInset: CGFloat
     let leftItem: AnyComponent<Empty>?
     let rightItem: AnyComponent<Empty>?
     let centerItem: AnyComponent<Empty>?
@@ -1848,12 +1910,14 @@ private final class ButtonsRowComponent: CombinedComponent {
     init(
         bottomInset: CGFloat,
         sideInset: CGFloat,
+        rightInset: CGFloat? = nil,
         leftItem: AnyComponent<Empty>?,
         rightItem: AnyComponent<Empty>?,
         centerItem: AnyComponent<Empty>?
     ) {
         self.bottomInset = bottomInset
         self.sideInset = sideInset
+        self.rightInset = rightInset ?? sideInset
         self.leftItem = leftItem
         self.rightItem = rightItem
         self.centerItem = centerItem
@@ -1864,6 +1928,9 @@ private final class ButtonsRowComponent: CombinedComponent {
             return false
         }
         if lhs.sideInset != rhs.sideInset {
+            return false
+        }
+        if lhs.rightInset != rhs.rightInset {
             return false
         }
         if lhs.leftItem != rhs.leftItem {
@@ -1887,6 +1954,7 @@ private final class ButtonsRowComponent: CombinedComponent {
         return { context in
             var availableWidth = context.availableSize.width
             let sideInset: CGFloat = 48.0 + context.component.sideInset
+            let rightSideInset: CGFloat = 48.0 + context.component.rightInset
             
             let contentHeight: CGFloat = 80.0
             let size = CGSize(width: context.availableSize.width, height: contentHeight + context.component.bottomInset)
@@ -1932,10 +2000,10 @@ private final class ButtonsRowComponent: CombinedComponent {
                 centerLeftInset += leftItem.size.width + 4.0
             }
             
-            var centerRightInset = sideInset
+            var centerRightInset = rightSideInset
             if let rightItem = rightItem {
                 context.add(rightItem
-                    .position(CGPoint(x: context.availableSize.width - sideInset - rightItem.size.width / 2.0, y: contentHeight / 2.0))
+                    .position(CGPoint(x: context.availableSize.width - rightSideInset - rightItem.size.width / 2.0, y: contentHeight / 2.0))
                 )
                 centerRightInset += rightItem.size.width + 4.0
             }
@@ -1943,7 +2011,8 @@ private final class ButtonsRowComponent: CombinedComponent {
             let maxCenterInset = max(centerLeftInset, centerRightInset)
             if let centerItem = centerItem {
                 context.add(centerItem
-                    .position(CGPoint(x: maxCenterInset + (context.availableSize.width - maxCenterInset - maxCenterInset) / 2.0, y: contentHeight / 2.0))
+                    // Centred between the side insets (the screen's centre unless they differ, beside iPhone Duo's side strip).
+                    .position(CGPoint(x: maxCenterInset + (context.availableSize.width - maxCenterInset - maxCenterInset) / 2.0 + (sideInset - rightSideInset) / 2.0, y: contentHeight / 2.0))
                 )
             }
             

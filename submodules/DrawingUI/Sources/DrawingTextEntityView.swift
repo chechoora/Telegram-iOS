@@ -6,7 +6,7 @@ import AccountContext
 import TextFormat
 import EmojiTextAttachmentView
 import MediaEditor
-import MobileCoreServices
+import UniformTypeIdentifiers
 import ImageTransparency
 
 extension DrawingTextEntity.Alignment {
@@ -107,22 +107,22 @@ public final class DrawingTextEntityView: DrawingEntityView, UITextViewDelegate 
         var animatedImageData: Data?
         for item in pasteboard.items {
             print(item.keys)
-            if let data = item["public.heics"] as? Data, let image = item[kUTTypePNG as String] as? UIImage {
+            if let data = item["public.heics"] as? Data, let image = item[UTType.png.identifier] as? UIImage {
                 animatedImageData = data
                 images.append(image)
             } else if let imageData = item["com.apple.png-sticker"] as? Data, let image = UIImage(data: imageData) {
                 images.append(image)
                 isPNG = true
                 isMemoji = true
-            } else if let image = item[kUTTypePNG as String] as? UIImage {
+            } else if let image = item[UTType.png.identifier] as? UIImage {
                 images.append(image)
                 isPNG = true
             } else if let image = item["com.apple.uikit.image"] as? UIImage {
                 images.append(image)
                 isPNG = true
-            } else if let image = item[kUTTypeJPEG as String] as? UIImage {
+            } else if let image = item[UTType.jpeg.identifier] as? UIImage {
                 images.append(image)
-            } else if let image = item[kUTTypeGIF as String] as? UIImage {
+            } else if let image = item[UTType.gif.identifier] as? UIImage {
                 images.append(image)
             }
         }
@@ -141,14 +141,15 @@ public final class DrawingTextEntityView: DrawingEntityView, UITextViewDelegate 
             let aspectRatio = min(image.size.width, image.size.height) / maxSide
             if isMemoji || (imageHasTransparency(image) && aspectRatio > 0.2) {
                 self.endEditing(reset: true)
-                self.replaceWithImage(image, true)
+                self.replaceWithImage(image.fixedOrientation(), true)
                 return false
             }
         }
         
         if !images.isEmpty, let image = images.first {
             self.endEditing(reset: true)
-            self.replaceWithImage(image, false)
+            // Upright pixels for the editor's export, which reads `cgImage` (bugs.telegram.org c/67904).
+            self.replaceWithImage(image.fixedOrientation(), false)
             return false
         }
         
@@ -544,7 +545,7 @@ public final class DrawingTextEntityView: DrawingEntityView, UITextViewDelegate 
             self.textView.frameColor = nil
         case .filled:
             self.textView.textColor = color.lightness > 0.99 ? UIColor.black : UIColor.white
-            cursorColor = color.lightness > 0.99 ? UIColor(rgb: 0x007aff) : UIColor.white
+            cursorColor = color.lightness > 0.99 ? UIColor(rgb: 0x0088ff) : UIColor.white
             self.textView.strokeColor = nil
             self.textView.frameColor = color
         case .semi:

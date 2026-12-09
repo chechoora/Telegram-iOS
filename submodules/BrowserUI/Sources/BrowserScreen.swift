@@ -2,14 +2,12 @@ import Foundation
 import UIKit
 import SwiftSignalKit
 import Display
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import ComponentFlow
 import ViewControllerComponent
 import AccountContext
 import ContextUI
-import ShareController
 import UndoUI
 import BundleIconComponent
 import TelegramUIPreferences
@@ -20,6 +18,7 @@ import InstantPageUI
 import NavigationStackComponent
 import LottieComponent
 import WebKit
+import GlassBarButtonComponent
 
 private let settingsTag = GenericComponentViewTag()
 
@@ -29,6 +28,7 @@ private final class BrowserScreenComponent: CombinedComponent {
     let context: AccountContext
     let contentState: BrowserContentState?
     let presentationState: BrowserPresentationState
+    let toolbarMode: BrowserToolbarMode
     let canShare: Bool
     let performAction: ActionSlot<BrowserScreen.Action>
     let performHoldAction: (UIView, ContextGesture?, BrowserScreen.Action) -> Void
@@ -38,6 +38,7 @@ private final class BrowserScreenComponent: CombinedComponent {
         context: AccountContext,
         contentState: BrowserContentState?,
         presentationState: BrowserPresentationState,
+        toolbarMode: BrowserToolbarMode,
         canShare: Bool,
         performAction: ActionSlot<BrowserScreen.Action>,
         performHoldAction: @escaping (UIView, ContextGesture?, BrowserScreen.Action) -> Void,
@@ -46,6 +47,7 @@ private final class BrowserScreenComponent: CombinedComponent {
         self.context = context
         self.contentState = contentState
         self.presentationState = presentationState
+        self.toolbarMode = toolbarMode
         self.canShare = canShare
         self.performAction = performAction
         self.performHoldAction = performHoldAction
@@ -60,6 +62,9 @@ private final class BrowserScreenComponent: CombinedComponent {
             return false
         }
         if lhs.presentationState != rhs.presentationState {
+            return false
+        }
+        if lhs.toolbarMode != rhs.toolbarMode {
             return false
         }
         if lhs.canShare != rhs.canShare {
@@ -80,10 +85,13 @@ private final class BrowserScreenComponent: CombinedComponent {
     
     static var body: Body {
         let navigationBar = Child(BrowserNavigationBarComponent.self)
+        let sideColumnCloseButton = Child(GlassBarButtonComponent.self)
         let toolbar = Child(BrowserToolbarComponent.self)
         let addressList = Child(BrowserAddressListComponent.self)
         
         let navigationBarExternalState = BrowserNavigationBarComponent.ExternalState()
+        
+        let moreButtonPlayOnce = ActionSlot<Void>()
         
         return { context in
             let environment = context.environment[ViewControllerComponentContainer.Environment.self].value
@@ -96,6 +104,7 @@ private final class BrowserScreenComponent: CombinedComponent {
             let navigationContent: AnyComponentWithIdentity<BrowserNavigationBarEnvironment>?
             var navigationLeftItems: [AnyComponentWithIdentity<Empty>]
             var navigationRightItems: [AnyComponentWithIdentity<Empty>]
+            var showsSideColumnClose = false
             if context.component.presentationState.isSearching {
                 navigationContent = AnyComponentWithIdentity(
                     id: "search",
@@ -110,8 +119,7 @@ private final class BrowserScreenComponent: CombinedComponent {
                 navigationLeftItems = []
                 navigationRightItems = []
             } else {
-                let contentType = context.component.contentState?.contentType ?? .instantPage
-                switch contentType {
+                switch context.component.toolbarMode {
                 case .webPage:
                     navigationContent = AnyComponentWithIdentity(
                         id: "addressBar",
@@ -123,18 +131,22 @@ private final class BrowserScreenComponent: CombinedComponent {
                                 url: context.component.contentState?.url ?? "",
                                 isSecure: context.component.contentState?.isSecure ?? false,
                                 isExpanded: context.component.presentationState.addressFocused,
+                                readingProgress: context.component.contentState?.readingProgress ?? 0.0,
+                                loadingProgress: context.component.contentState?.estimatedProgress,
                                 performAction: performAction
                             )
                         )
                     )
-                case .instantPage, .document:
+                case .instantPage, .document, .markdown:
                     let title = context.component.contentState?.title ?? ""
                     navigationContent = AnyComponentWithIdentity(
                         id: "titleBar_\(title)",
                         component: AnyComponent(
                             TitleBarContentComponent(
                                 theme: environment.theme,
-                                title: title
+                                title: title,
+                                readingProgress: context.component.contentState?.readingProgress ?? 0.0,
+                                loadingProgress: context.component.contentState?.estimatedProgress
                             )
                         )
                     )
@@ -150,123 +162,139 @@ private final class BrowserScreenComponent: CombinedComponent {
                             component: AnyComponent(
                                 Button(
                                     content: AnyComponent(
-                                        MultilineTextComponent(text: .plain(NSAttributedString(string: environment.strings.WebBrowser_Done, font: Font.semibold(17.0), textColor: environment.theme.rootController.navigationBar.accentTextColor, paragraphAlignment: .center)), horizontalAlignment: .left, maximumNumberOfLines: 1)
+                                        BundleIconComponent(
+                                            name: "Navigation/Close",
+                                            tintColor: environment.theme.chat.inputPanel.panelControlColor
+                                        )
                                     ),
                                     action: {
                                         performAction.invoke(.close)
-                                    }
-                                )
+                                    },
+                                    accessibility: ComponentAccessibility(label: environment.strings.Common_Close)
+                                ).minSize(CGSize(width: 44.0, height: 44.0))
                             )
                         )
                     ]
-                                        
+                    if environment.sideColumnNavigationButtonFrame != nil {
+                        // iPhone Duo: the close button goes in the side strip (added after the bar below), not in
+                        // the bar's row.
+                        navigationLeftItems.removeAll()
+                        showsSideColumnClose = true
+                    }
+
                     if isTablet {
-                        #if DEBUG
-                        navigationLeftItems.append(
-                            AnyComponentWithIdentity(
-                                id: "minimize",
-                                component: AnyComponent(
-                                    Button(
-                                        content: AnyComponent(
-                                            BundleIconComponent(
-                                                name: "Media Gallery/PictureInPictureButton",
-                                                tintColor: environment.theme.rootController.navigationBar.accentTextColor
-                                            )
-                                        ),
-                                        action: {
-                                            performAction.invoke(.close)
-                                        }
+//                        #if DEBUG
+//                        navigationLeftItems.append(
+//                            AnyComponentWithIdentity(
+//                                id: "minimize",
+//                                component: AnyComponent(
+//                                    Button(
+//                                        content: AnyComponent(
+//                                            BundleIconComponent(
+//                                                name: "Media Gallery/PictureInPictureButton",
+//                                                tintColor: environment.theme.rootController.navigationBar.accentTextColor
+//                                            )
+//                                        ),
+//                                        action: {
+//                                            performAction.invoke(.close)
+//                                        }
+//                                    )
+//                                )
+//                            )
+//                        )
+//                        #endif
+                        if context.component.toolbarMode != .markdown {
+                            let canGoBack = context.component.contentState?.canGoBack ?? false
+                            let canGoForward = context.component.contentState?.canGoForward ?? false
+                            navigationLeftItems.append(
+                                AnyComponentWithIdentity(
+                                    id: "back",
+                                    component: AnyComponent(
+                                        Button(
+                                            content: AnyComponent(
+                                                BundleIconComponent(
+                                                    name: "Instant View/Back",
+                                                    tintColor: environment.theme.chat.inputPanel.panelControlColor.withAlphaComponent(canGoBack ? 1.0 : 0.4)
+                                                )
+                                            ),
+                                            action: {
+                                                performAction.invoke(.navigateBack)
+                                            },
+                                            accessibility: ComponentAccessibility(label: environment.strings.Common_Back, traits: canGoBack ? [] : .notEnabled)
+                                        ).minSize(CGSize(width: 44.0, height: 44.0))
                                     )
                                 )
                             )
-                        )
-                        #endif
-                        
-                        let canGoBack = context.component.contentState?.canGoBack ?? false
-                        let canGoForward = context.component.contentState?.canGoForward ?? false
-                        
-                        navigationLeftItems.append(
-                            AnyComponentWithIdentity(
-                                id: "back",
-                                component: AnyComponent(
-                                    Button(
-                                        content: AnyComponent(
-                                            BundleIconComponent(
-                                                name: "Instant View/Back",
-                                                tintColor: environment.theme.rootController.navigationBar.accentTextColor.withAlphaComponent(canGoBack ? 1.0 : 0.4)
-                                            )
-                                        ),
-                                        action: {
-                                            performAction.invoke(.navigateBack)
-                                        }
+                            navigationLeftItems.append(
+                                AnyComponentWithIdentity(
+                                    id: "forward",
+                                    component: AnyComponent(
+                                        Button(
+                                            content: AnyComponent(
+                                                BundleIconComponent(
+                                                    name: "Instant View/Forward",
+                                                    tintColor: environment.theme.chat.inputPanel.panelControlColor.withAlphaComponent(canGoForward ? 1.0 : 0.4)
+                                                )
+                                            ),
+                                            action: {
+                                                performAction.invoke(.navigateForward)
+                                            },
+                                            accessibility: ComponentAccessibility(label: environment.strings.VoiceOver_Browser_Forward, traits: canGoForward ? [] : .notEnabled)
+                                        ).minSize(CGSize(width: 44.0, height: 44.0))
                                     )
                                 )
                             )
-                        )
-                        
-                        navigationLeftItems.append(
-                            AnyComponentWithIdentity(
-                                id: "forward",
-                                component: AnyComponent(
-                                    Button(
-                                        content: AnyComponent(
-                                            BundleIconComponent(
-                                                name: "Instant View/Forward",
-                                                tintColor: environment.theme.rootController.navigationBar.accentTextColor.withAlphaComponent(canGoForward ? 1.0 : 0.4)
-                                            )
-                                        ),
-                                        action: {
-                                            performAction.invoke(.navigateForward)
-                                        }
-                                    )
-                                )
-                            )
-                        )
+                        }
                     }
                     
                     navigationRightItems = [
                         AnyComponentWithIdentity(
                             id: "settings",
                             component: AnyComponent(
-                                ReferenceButtonComponent(
+                                Button(
                                     content: AnyComponent(
                                         LottieComponent(
                                             content: LottieComponent.AppBundleContent(
-                                                name: "anim_moredots"
+                                                name: "anim_morewide"
                                             ),
-                                            color: environment.theme.rootController.navigationBar.accentTextColor,
-                                            size: CGSize(width: 30.0, height: 30.0)
+                                            color: environment.theme.chat.inputPanel.panelControlColor,
+                                            size: CGSize(width: 34.0, height: 34.0),
+                                            playOnce: moreButtonPlayOnce
                                         )
                                     ),
-                                    tag: settingsTag,
                                     action: {
                                         performAction.invoke(.openSettings)
-                                    }
-                                )
+                                        moreButtonPlayOnce.invoke(Void())
+                                    },
+                                    accessibility: ComponentAccessibility(label: environment.strings.Common_More)
+                                ).minSize(CGSize(width: 44.0, height: 44.0)).tagged(settingsTag)
                             )
                         )
                     ]
                     
                     if isTablet {
-                        navigationRightItems.insert(
-                            AnyComponentWithIdentity(
-                                id: "bookmarks",
-                                component: AnyComponent(
-                                    Button(
-                                        content: AnyComponent(
-                                            BundleIconComponent(
-                                                name: "Instant View/Bookmark",
-                                                tintColor: environment.theme.rootController.navigationBar.accentTextColor
-                                            )
-                                        ),
-                                        action: {
-                                            performAction.invoke(.openBookmarks)
-                                        }
+                        if context.component.toolbarMode != .markdown {
+                            navigationRightItems.insert(
+                                AnyComponentWithIdentity(
+                                    id: "bookmarks",
+                                    component: AnyComponent(
+                                        Button(
+                                            content: AnyComponent(
+                                                BundleIconComponent(
+                                                    name: "Instant View/Bookmark",
+                                                    tintColor: environment.theme.chat.inputPanel.panelControlColor
+                                                )
+                                            ),
+                                            action: {
+                                                performAction.invoke(.openBookmarks)
+                                            },
+                                            accessibility: ComponentAccessibility(label: environment.strings.WebBrowser_Bookmarks_Title)
+                                        ).minSize(CGSize(width: 44.0, height: 44.0))
                                     )
-                                )
-                            ),
-                            at: 0
-                        )
+                                ),
+                                at: 0
+                            )
+                        }
                         if context.component.canShare {
                             navigationRightItems.insert(
                                 AnyComponentWithIdentity(
@@ -275,14 +303,15 @@ private final class BrowserScreenComponent: CombinedComponent {
                                         Button(
                                             content: AnyComponent(
                                                 BundleIconComponent(
-                                                    name: "Chat List/NavigationShare",
-                                                    tintColor: environment.theme.rootController.navigationBar.accentTextColor
+                                                    name: "Instant View/Share",
+                                                    tintColor: environment.theme.chat.inputPanel.panelControlColor
                                                 )
                                             ),
                                             action: {
                                                 performAction.invoke(.share)
-                                            }
-                                        )
+                                            },
+                                            accessibility: ComponentAccessibility(label: environment.strings.WebBrowser_Share)
+                                        ).minSize(CGSize(width: 44.0, height: 44.0))
                                     )
                                 ),
                                 at: 0
@@ -297,13 +326,14 @@ private final class BrowserScreenComponent: CombinedComponent {
                                             content: AnyComponent(
                                                 BundleIconComponent(
                                                     name: "Instant View/Browser",
-                                                    tintColor: environment.theme.rootController.navigationBar.accentTextColor
+                                                    tintColor: environment.theme.chat.inputPanel.panelControlColor
                                                 )
                                             ),
                                             action: {
                                                 performAction.invoke(.openIn)
-                                            }
-                                        )
+                                            },
+                                            accessibility: ComponentAccessibility(label: environment.strings.InstantPage_OpenInBrowser("Safari").string)
+                                        ).minSize(CGSize(width: 44.0, height: 44.0))
                                     )
                                 )
                             )
@@ -314,23 +344,23 @@ private final class BrowserScreenComponent: CombinedComponent {
             
             let collapseFraction = context.component.presentationState.isSearching ? 0.0 : context.component.panelCollapseFraction
             
+            #if targetEnvironment(macCatalyst)
+            navigationRightItems.insert(contentsOf: navigationLeftItems, at: 0)
+            navigationLeftItems.removeAll()
+            #endif
             let navigationBar = navigationBar.update(
                 component: BrowserNavigationBarComponent(
-                    backgroundColor: environment.theme.rootController.navigationBar.blurredBackgroundColor,
-                    separatorColor: environment.theme.rootController.navigationBar.separatorColor,
-                    textColor: environment.theme.rootController.navigationBar.primaryTextColor,
-                    progressColor: environment.theme.rootController.navigationBar.segmentedBackgroundColor,
-                    accentColor: environment.theme.rootController.navigationBar.accentTextColor,
+                    theme: environment.theme,
                     topInset: environment.statusBarHeight,
-                    height: environment.navigationHeight - environment.statusBarHeight,
-                    sideInset: environment.safeInsets.left,
+                    height: environment.navigationHeight - environment.statusBarHeight + 8.0,
+                    leftInset: environment.safeInsets.left,
+                    rightInset: environment.safeInsets.right,
+                    trailingButtonsInset: environment.navigationBarTrailingButtonsInset,
                     metrics: environment.metrics,
                     externalState: navigationBarExternalState,
                     leftItems: navigationLeftItems,
                     rightItems: navigationRightItems,
                     centerItem: navigationContent,
-                    readingProgress: context.component.contentState?.readingProgress ?? 0.0,
-                    loadingProgress: context.component.contentState?.estimatedProgress,
                     collapseFraction: collapseFraction,
                     activate: {
                         performAction.invoke(.expand)
@@ -339,9 +369,6 @@ private final class BrowserScreenComponent: CombinedComponent {
                 availableSize: context.availableSize,
                 transition: context.transition
             )
-            context.add(navigationBar
-                .position(CGPoint(x: context.availableSize.width / 2.0, y: navigationBar.size.height / 2.0))
-            )
             
             let toolbarContent: AnyComponentWithIdentity<Empty>?
             if context.component.presentationState.isSearching {
@@ -349,8 +376,8 @@ private final class BrowserScreenComponent: CombinedComponent {
                     id: "search",
                     component: AnyComponent(
                         SearchToolbarContentComponent(
+                            theme: environment.theme,
                             strings: environment.strings,
-                            textColor: environment.theme.rootController.navigationBar.primaryTextColor,
                             index: context.component.presentationState.searchResultIndex,
                             count: context.component.presentationState.searchResultCount,
                             isEmpty: context.component.presentationState.searchQueryIsEmpty,
@@ -363,13 +390,13 @@ private final class BrowserScreenComponent: CombinedComponent {
                     id: "navigation",
                     component: AnyComponent(
                         NavigationToolbarContentComponent(
-                            accentColor: environment.theme.rootController.navigationBar.accentTextColor,
-                            textColor: environment.theme.rootController.navigationBar.primaryTextColor,
+                            theme: environment.theme,
+                            strings: environment.strings,
                             canGoBack: context.component.contentState?.canGoBack ?? false,
                             canGoForward: context.component.contentState?.canGoForward ?? false,
                             canOpenIn: canOpenIn,
                             canShare: context.component.canShare,
-                            isDocument: context.component.contentState?.contentType == .document,
+                            mode: context.component.toolbarMode,
                             performAction: performAction,
                             performHoldAction: performHoldAction
                         )
@@ -384,17 +411,17 @@ private final class BrowserScreenComponent: CombinedComponent {
                 toolbarBottomInset = environment.safeInsets.bottom
             }
             
-            var toolbarSize: CGFloat = 0.0
             if isTablet && !context.component.presentationState.isSearching {
                 
             } else {
+                // The bottom toolbar spans iPhone Duo's side strip; it keeps clear only of a corner block at the bottom.
+                let toolbarSideInsets = environment.bottomEdgeSideInsets()
                 let toolbar = toolbar.update(
                     component: BrowserToolbarComponent(
-                        backgroundColor: environment.theme.rootController.navigationBar.blurredBackgroundColor,
-                        separatorColor: environment.theme.rootController.navigationBar.separatorColor,
-                        textColor: environment.theme.rootController.navigationBar.primaryTextColor,
+                        theme: environment.theme,
                         bottomInset: toolbarBottomInset,
-                        sideInset: environment.safeInsets.left,
+                        leftInset: toolbarSideInsets.left,
+                        rightInset: toolbarSideInsets.right,
                         item: toolbarContent,
                         collapseFraction: 0.0
                     ),
@@ -412,16 +439,9 @@ private final class BrowserScreenComponent: CombinedComponent {
                         })
                     })
                 )
-                toolbarSize = toolbar.size.height
             }
             
             if context.component.presentationState.addressFocused {
-                let addressListSize: CGSize
-                if isTablet {
-                    addressListSize = context.availableSize
-                } else {
-                    addressListSize = CGSize(width: context.availableSize.width, height: context.availableSize.height - navigationBar.size.height - toolbarSize)
-                }
                 let controller = environment.controller
                 let addressList = addressList.update(
                     component: BrowserAddressListComponent(
@@ -431,12 +451,13 @@ private final class BrowserScreenComponent: CombinedComponent {
                         insets: UIEdgeInsets(top: 0.0, left: environment.safeInsets.left, bottom: 0.0, right: environment.safeInsets.right),
                         metrics: environment.metrics,
                         addressBarFrame: navigationBarExternalState.centerItemFrame,
+                        navigationBarHeight: navigationBar.size.height,
                         performAction: performAction,
                         presentInGlobalOverlay: { c in
                             controller()?.presentInGlobalOverlay(c)
                         }
                     ),
-                    availableSize: addressListSize,
+                    availableSize: context.availableSize,
                     transition: context.transition
                 )
                 
@@ -448,7 +469,7 @@ private final class BrowserScreenComponent: CombinedComponent {
                     )
                 } else {
                     context.add(addressList
-                        .position(CGPoint(x: context.availableSize.width / 2.0, y: navigationBar.size.height + addressList.size.height / 2.0))
+                        .position(CGPoint(x: context.availableSize.width / 2.0, y: addressList.size.height / 2.0))
                         .clipsToBounds(true)
                         .appear(.default(alpha: true))
                         .disappear(.default(alpha: true))
@@ -456,6 +477,34 @@ private final class BrowserScreenComponent: CombinedComponent {
                 }
             }
             
+            context.add(navigationBar
+                .position(CGPoint(x: context.availableSize.width / 2.0, y: navigationBar.size.height / 2.0))
+            )
+
+            // iPhone Duo: the bar's close button, centred in the side strip's navigation button frame, above the bar.
+            if showsSideColumnClose, let sideColumnFrame = environment.sideColumnNavigationButtonFrame {
+                let sideColumnCloseButton = sideColumnCloseButton.update(
+                    component: GlassBarButtonComponent(
+                        size: CGSize(width: 44.0, height: 44.0),
+                        backgroundColor: nil,
+                        isDark: environment.theme.overallDarkAppearance,
+                        state: .glass,
+                        component: AnyComponentWithIdentity(id: "close", component: AnyComponent(
+                            BundleIconComponent(name: "Navigation/Close", tintColor: environment.theme.chat.inputPanel.panelControlColor)
+                        )),
+                        action: { _ in
+                            performAction.invoke(.close)
+                        },
+                        accessibility: ComponentAccessibility(label: environment.strings.Common_Close)
+                    ),
+                    availableSize: CGSize(width: 44.0, height: 44.0),
+                    transition: context.transition
+                )
+                context.add(sideColumnCloseButton
+                    .position(CGPoint(x: sideColumnFrame.midX, y: sideColumnFrame.midY))
+                )
+            }
+
             return context.availableSize
         }
     }
@@ -508,6 +557,30 @@ public class BrowserScreen: ViewController, MinimizableController {
         private let context: AccountContext
         
         private let contentContainerView = UIView()
+        
+        /// VoiceOver: the bar (close, title, more) first, then the page, then the toolbar. The bar and the toolbar
+        /// share one host view added above the page, so UIKit's order would read the page first or the bars together.
+        override var screenAccessibilityElements: [Any]? {
+            guard let hostView = self.componentHost.view, hostView.superview === self.view else {
+                return nil
+            }
+            var top: [Any] = []
+            var bottom: [Any] = []
+            for subview in hostView.subviews where !subview.isHidden && subview.alpha > 0.01 && subview.frame.intersects(hostView.bounds) {
+                if subview.frame.minY > hostView.bounds.midY {
+                    bottom.append(subview)
+                } else {
+                    top.append(subview)
+                }
+            }
+            var elements: [Any] = top
+            elements.append(self.contentContainerView)
+            elements.append(contentsOf: bottom)
+            for subview in self.view.subviews where subview !== hostView && subview !== self.contentContainerView && !subview.isHidden && subview.alpha > 0.01 {
+                elements.append(subview)
+            }
+            return elements
+        }
         fileprivate let contentNavigationContainer = ComponentView<Empty>()
         private(set) var content: [BrowserContent] = []
         fileprivate var contentState: BrowserContentState?
@@ -522,7 +595,45 @@ public class BrowserScreen: ViewController, MinimizableController {
         private var presentationData: PresentationData
         private var presentationDataDisposable: Disposable?
         private var validLayout: (ContainerViewLayout, CGFloat)?
-                
+
+        private var isMarkdownDocument: Bool {
+            guard let controller = self.controller else {
+                return false
+            }
+            if case .markdownDocument = controller.subject {
+                return true
+            } else {
+                return false
+            }
+        }
+        private var isMarkdownTopLevelContent: Bool {
+            return self.isMarkdownDocument && self.content.count <= 1
+        }
+
+        private var isMarkdownInstantPageContent: Bool {
+            return self.isMarkdownTopLevelContent && self.content.last is BrowserInstantPageContent
+        }
+
+        private var toolbarMode: BrowserToolbarMode {
+            if self.isMarkdownInstantPageContent {
+                return .markdown
+            }
+            switch self.contentState?.contentType {
+            case .document:
+                return .document
+            case .webPage:
+                return .webPage
+            case .instantPage:
+                return .instantPage
+            case .none:
+                if self.content.last is BrowserDocumentContent || self.content.last is BrowserPdfContent {
+                    return .document
+                } else {
+                    return .instantPage
+                }
+            }
+        }
+
         init(controller: BrowserScreen) {
             self.context = controller.context
             self.controller = controller
@@ -540,7 +651,7 @@ public class BrowserScreen: ViewController, MinimizableController {
             super.init()
             
             self.pushContent(controller.subject, transition: .immediate)
-            if let content = self.content.last {
+            if let content = self.content.last, !self.isMarkdownDocument {
                 content.addToRecentlyVisited()
             }
             
@@ -567,7 +678,44 @@ public class BrowserScreen: ViewController, MinimizableController {
                     let presentationData = self.presentationData
                     let subject: ShareControllerSubject
                     var isDocument = false
-                    if let content = self.content.last {
+                    if let controller = self.controller {
+                        switch controller.subject {
+                        case let .document(file, _), let .pdfDocument(file, _):
+                            subject = .media(file.abstract, nil)
+                            isDocument = true
+                        case let .markdownDocument(file, _):
+                            if self.isMarkdownTopLevelContent {
+                                subject = .media(file.abstract, nil)
+                                isDocument = true
+                            } else if let content = self.content.last {
+                                if let documentContent = content as? BrowserDocumentContent {
+                                    subject = .media(documentContent.file.abstract, nil)
+                                    isDocument = true
+                                } else if let documentContent = content as? BrowserPdfContent {
+                                    subject = .media(documentContent.file.abstract, nil)
+                                    isDocument = true
+                                } else {
+                                    subject = .url(url)
+                                }
+                            } else {
+                                subject = .url(url)
+                            }
+                        default:
+                            if let content = self.content.last {
+                                if let documentContent = content as? BrowserDocumentContent {
+                                    subject = .media(documentContent.file.abstract, nil)
+                                    isDocument = true
+                                } else if let documentContent = content as? BrowserPdfContent {
+                                    subject = .media(documentContent.file.abstract, nil)
+                                    isDocument = true
+                                } else {
+                                    subject = .url(url)
+                                }
+                            } else {
+                                subject = .url(url)
+                            }
+                        }
+                    } else if let content = self.content.last {
                         if let documentContent = content as? BrowserDocumentContent {
                             subject = .media(documentContent.file.abstract, nil)
                             isDocument = true
@@ -580,8 +728,9 @@ public class BrowserScreen: ViewController, MinimizableController {
                     } else {
                         subject = .url(url)
                     }
-                    let shareController = ShareController(context: self.context, subject: subject)
-                    shareController.completed = { [weak self] peerIds in
+                    let shareController = self.context.sharedContext.makeShareScreen(context: self.context, params: ShareControllerParams(subject: subject, actionCompleted: { [weak self] in
+                        self?.controller?.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: presentationData.strings.Conversation_LinkCopied), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
+                    }, completed: { [weak self] peerIds in
                         guard let self else {
                             return
                         }
@@ -594,10 +743,10 @@ public class BrowserScreen: ViewController, MinimizableController {
                             guard let self else {
                                 return
                             }
-                            
+
                             let peers = peerList.compactMap { $0 }
                             let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
-                            
+
                             let text: String
                             var savedMessages = false
                             if peerIds.count == 1, let peerId = peerIds.first, peerId == self.context.account.peerId && !isDocument {
@@ -619,7 +768,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                                     text = ""
                                 }
                             }
-                            
+
                             self.controller?.present(UndoOverlayController(presentationData: presentationData, content: .forward(savedMessages: savedMessages, text: text), elevatedLayout: false, animateInAsReplacement: true, action: { [weak self] action in
                                 if savedMessages, let self, action == .info {
                                     let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId))
@@ -637,10 +786,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                                 return false
                             }), in: .current)
                         })
-                    }
-                    shareController.actionCompleted = { [weak self] in
-                        self?.controller?.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: presentationData.strings.Conversation_LinkCopied), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), in: .window(.root))
-                    }
+                    }))
                     self.controller?.present(shareController, in: .window(.root))
                 case .minimize:
                     self.minimize()
@@ -648,7 +794,10 @@ public class BrowserScreen: ViewController, MinimizableController {
                     var processed = false
                     if let controller = self.controller {
                         switch controller.subject {
-                        case let .document(file, canShare), let .pdfDocument(file, canShare):
+                        case let .document(file, canShare), let .pdfDocument(file, canShare), let .markdownDocument(file, canShare):
+                            if case .markdownDocument = controller.subject, !self.isMarkdownTopLevelContent {
+                                break
+                            }
                             processed = true
                             controller.openDocument(file.media, canShare)
                         default:
@@ -807,6 +956,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                     return
                 }
                 self.presentationData = presentationData
+                self.controller?.statusBar.statusBarStyle = presentationData.theme.rootController.statusBarStyle.style
                 for content in self.content {
                     content.updatePresentationData(presentationData)
                 }
@@ -862,6 +1012,20 @@ public class BrowserScreen: ViewController, MinimizableController {
                 browserContent = BrowserDocumentContent(context: self.context, presentationData: self.presentationData, file: file)
             case let .pdfDocument(file, _):
                 browserContent = BrowserPdfContent(context: self.context, presentationData: self.presentationData, file: file)
+            case let .markdownDocument(file, _):
+                if let (webPage, fileURL) = markdownWebpage(context: self.context, file: file) {
+                    browserContent = BrowserInstantPageContent(
+                        context: self.context,
+                        presentationData: self.presentationData,
+                        webPage: webPage,
+                        anchor: nil,
+                        url: fileURL.absoluteString,
+                        sourceLocation: InstantPageSourceLocation(userLocation: .other, peerType: .otherPrivate),
+                        preloadedResouces: nil
+                    )
+                } else {
+                    browserContent = BrowserDocumentContent(context: self.context, presentationData: self.presentationData, file: file)
+                }
             }
             browserContent.pushContent = { [weak self] content, additionalContent in
                 guard let self else {
@@ -932,6 +1096,10 @@ public class BrowserScreen: ViewController, MinimizableController {
         }
         
         func popContent(transition: ComponentTransition) {
+            guard self.content.count > 1 else {
+                return
+            }
+            
             self.content.removeLast()
             self.requestLayout(transition: transition)
             
@@ -1075,16 +1243,12 @@ public class BrowserScreen: ViewController, MinimizableController {
         }
         
         func openSettings() {
-            guard let referenceView = self.componentHost.findTaggedView(tag: settingsTag) as? ReferenceButtonComponent.View else {
+            guard let referenceView = self.componentHost.findTaggedView(tag: settingsTag) else {
                 return
             }
             
             guard let controller = self.controller, let content = self.content.last else {
                 return
-            }
-            
-            if let animationComponentView = referenceView.componentView.view as? LottieComponent.View {
-                animationComponentView.playOnce()
             }
             
             if let webContent = content as? BrowserWebContent {
@@ -1103,7 +1267,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                 }
             }
             
-            let source: ContextContentSource = .reference(BrowserReferenceContentSource(controller: controller, sourceView: referenceView.referenceNode.view))
+            let source: ContextContentSource = .reference(BrowserReferenceContentSource(controller: controller, sourceView: BrowserNavigationBarComponent.menuSourceView(itemView: referenceView)))
             
             let items: Signal<ContextController.Items, NoError> = combineLatest(
                 queue: Queue.mainQueue(),
@@ -1138,7 +1302,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                 )
                 
                 var defaultWebBrowser: String? = settings.defaultWebBrowser
-                if defaultWebBrowser == nil || defaultWebBrowser == "inAppSafari" {
+                if defaultWebBrowser == nil || defaultWebBrowser == "inApp" || defaultWebBrowser == "inAppSafari" {
                     defaultWebBrowser = "safari"
                 }
                 
@@ -1159,10 +1323,11 @@ public class BrowserScreen: ViewController, MinimizableController {
                 }
                 
                 let canOpenIn = !(self.contentState?.url.hasPrefix("tonsite") ?? false)
+                let toolbarMode = self.toolbarMode
                 var canShare = true
                 if let controller = self.controller {
                     switch controller.subject {
-                    case let .document(_, canShareValue), let .pdfDocument(_, canShareValue):
+                    case let .document(_, canShareValue), let .pdfDocument(_, canShareValue), let .markdownDocument(_, canShareValue):
                         canShare = canShareValue
                     default:
                         break
@@ -1174,6 +1339,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                     
                 } else {
                     items.append(.custom(fontItem, false))
+                    items.append(.separator)
 
                     if case .webPage = contentState.contentType {
                         let isAvailable = contentState.hasInstantView
@@ -1189,6 +1355,17 @@ public class BrowserScreen: ViewController, MinimizableController {
                     }
                 }
                 
+                if toolbarMode != .markdown && [.webPage, .instantPage].contains(contentState.contentType) {
+                    if !layout.metrics.isTablet && canOpenIn {
+                        items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.InstantPage_OpenInBrowser(openInTitle).string, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Browser"), color: theme.contextMenu.primaryColor) }, action: { [weak self] (controller, action) in
+                            if let self {
+                                self.context.sharedContext.applicationBindings.openUrl(openInUrl)
+                            }
+                            action(.default)
+                        })))
+                    }
+                }
+                
                 if !items.isEmpty {
                     items.append(.separator)
                 }
@@ -1196,12 +1373,6 @@ public class BrowserScreen: ViewController, MinimizableController {
                 if case .webPage = contentState.contentType {
                     items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.WebBrowser_Reload, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Instant View/Settings/Reload"), color: theme.contextMenu.primaryColor) }, action: { (controller, action) in
                         performAction.invoke(.reload)
-                        action(.default)
-                    })))
-                }
-                if [.webPage, .document].contains(contentState.contentType) {
-                    items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.InstantPage_Search, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Instant View/Settings/Search"), color: theme.contextMenu.primaryColor) }, action: { (controller, action) in
-                        performAction.invoke(.updateSearchActive(true))
                         action(.default)
                     })))
                 }
@@ -1213,7 +1384,16 @@ public class BrowserScreen: ViewController, MinimizableController {
                     })))
                 }
                 
-                if [.webPage, .instantPage].contains(contentState.contentType) {
+                if [.webPage, .document, .instantPage].contains(contentState.contentType) {
+                    items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.InstantPage_Search, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Instant View/Settings/Search"), color: theme.contextMenu.primaryColor) }, action: { (controller, action) in
+                        performAction.invoke(.updateSearchActive(true))
+                        action(.default)
+                    })))
+                }
+                
+                if toolbarMode != .markdown && [.webPage, .instantPage].contains(contentState.contentType) {
+                    items.append(.separator)
+                    
                     items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.WebBrowser_AddBookmark, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Fave"), color: theme.contextMenu.primaryColor) }, action: { (controller, action) in
                         performAction.invoke(.addBookmark)
                         action(.default)
@@ -1225,20 +1405,11 @@ public class BrowserScreen: ViewController, MinimizableController {
                             action(.default)
                         })))
                     }
-                    
-                    if !layout.metrics.isTablet && canOpenIn {
-                        items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.InstantPage_OpenInBrowser(openInTitle).string, icon: { theme in return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Browser"), color: theme.contextMenu.primaryColor) }, action: { [weak self] (controller, action) in
-                            if let self {
-                                self.context.sharedContext.applicationBindings.openUrl(openInUrl)
-                            }
-                            action(.default)
-                        })))
-                    }
                 }
                 return ContextController.Items(content: .list(items))
             }
             
-            let contextController = ContextController(presentationData: self.presentationData, source: source, items: items)
+            let contextController = makeContextController(presentationData: self.presentationData, source: source, items: items)
             contextController.dismissed = { [weak content] in
                 if let webContent = content as? BrowserWebContent {
                     webContent.releaseInstantView()
@@ -1350,7 +1521,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                 return
             }
             
-            let contextController = ContextController(presentationData: self.presentationData, source: source, items: .single(ContextController.Items(content: .list(items))))
+            let contextController = makeContextController(presentationData: self.presentationData, source: source, items: .single(ContextController.Items(content: .list(items))))
             self.controller?.present(contextController, in: .window(.root))
         }
         
@@ -1369,8 +1540,11 @@ public class BrowserScreen: ViewController, MinimizableController {
             
             self.validLayout = (layout, navigationBarHeight)
             
+            // The status height the navigation bar is laid out under (`navigationBarHeight` comes from it), so the
+            // bar keeps its height beside iPhone Duo's status island; its right items clear the island.
             let environment = ViewControllerComponentContainer.Environment(
-                statusBarHeight: layout.statusBarHeight ?? 0.0,
+                statusBarHeight: layout.navigationBarStatusBarHeight ?? 0.0,
+                fullStatusBarHeight: layout.statusBarHeight ?? 0.0,
                 navigationHeight: navigationBarHeight,
                 safeInsets: UIEdgeInsets(
                     top: layout.intrinsicInsets.top + layout.safeInsets.top,
@@ -1378,6 +1552,10 @@ public class BrowserScreen: ViewController, MinimizableController {
                     bottom: layout.intrinsicInsets.bottom + layout.safeInsets.bottom,
                     right: layout.safeInsets.right
                 ),
+                reservedCorners: layout.reservedCorners,
+                navigationBarTrailingButtonsInset: layout.navigationBarTrailingButtonsInset,
+                // iPhone Duo: the close button goes in the side strip (see `BrowserScreenComponent`); nil elsewhere.
+                sideColumnNavigationButtonFrame: layout.sideColumnNavigationButtonFrame,
                 additionalInsets: layout.additionalInsets,
                 inputHeight: layout.inputHeight ?? 0.0,
                 metrics: layout.metrics,
@@ -1395,7 +1573,7 @@ public class BrowserScreen: ViewController, MinimizableController {
             var canShare = true
             if let controller = self.controller {
                 switch controller.subject {
-                case let .document(_, canShareValue), let .pdfDocument(_, canShareValue):
+                case let .document(_, canShareValue), let .pdfDocument(_, canShareValue), let .markdownDocument(_, canShareValue):
                     canShare = canShareValue
                 default:
                     break
@@ -1409,6 +1587,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                         context: self.context,
                         contentState: self.contentState,
                         presentationState: self.presentationState,
+                        toolbarMode: self.toolbarMode,
                         canShare: canShare,
                         performAction: self.performAction,
                         performHoldAction: { [weak self] view, gesture, action in
@@ -1441,7 +1620,7 @@ public class BrowserScreen: ViewController, MinimizableController {
                         BrowserContentComponent(
                             content: content,
                             insets: UIEdgeInsets(
-                                top: layout.statusBarHeight ?? 0.0,
+                                top: layout.navigationBarStatusBarHeight ?? 0.0,
                                 left: layout.safeInsets.left,
                                 bottom: layout.intrinsicInsets.bottom,
                                 right: layout.safeInsets.right
@@ -1488,10 +1667,11 @@ public class BrowserScreen: ViewController, MinimizableController {
         case instantPage(webPage: TelegramMediaWebpage, anchor: String?, sourceLocation: InstantPageSourceLocation, preloadedResources: [Any]?)
         case document(file: FileMediaReference, canShare: Bool)
         case pdfDocument(file: FileMediaReference, canShare: Bool)
+        case markdownDocument(file: FileMediaReference, canShare: Bool)
         
-        public var fileId: MediaId? {
+        public var fileId: EngineMedia.Id? {
             switch self {
-            case let .document(file, _), let .pdfDocument(file, _):
+            case let .document(file, _), let .pdfDocument(file, _), let .markdownDocument(file, _):
                 return file.media.fileId
             default:
                 return nil
@@ -1517,7 +1697,10 @@ public class BrowserScreen: ViewController, MinimizableController {
         "application/vnd.ms-excel",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        "text/markdown",
+        "text/x-markdown",
+        "text/x-web-markdown"
     ]
     
     public static let supportedDocumentExtensions: [String] = [
@@ -1528,7 +1711,8 @@ public class BrowserScreen: ViewController, MinimizableController {
         "docx",
         "xls",
         "xlsx",
-        "pptx"
+        "pptx",
+        "md"
     ]
     
     public init(context: AccountContext, subject: Subject, preferredConfiguration: WKWebViewConfiguration? = nil, openPreviousOnClose: Bool = false) {
@@ -1549,7 +1733,12 @@ public class BrowserScreen: ViewController, MinimizableController {
         
         super.init(navigationBarPresentationData: nil)
         
+        self._hasGlassStyle = true
+        
         self.navigationPresentation = .modalInCompactLayout
+        self.fillsScreenBesideStatusIsland = true
+        // Used where the browser fills the screen (beside iPhone Duo's status island); a card ignores it.
+        self.statusBar.statusBarStyle = context.sharedContext.currentPresentationData.with { $0 }.theme.rootController.statusBarStyle.style
         
         self.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .allButUpsideDown)
         
@@ -1673,7 +1862,7 @@ private final class BrowserReferenceContentSource: ContextReferenceContentSource
     }
 
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 
@@ -1731,7 +1920,7 @@ private final class BrowserContentComponent: Component {
                 self.addSubview(component.content)
             }
             
-            let collapsedHeight: CGFloat = 24.0
+            let collapsedHeight: CGFloat = 54.0
             let topInset: CGFloat = component.navigationBarHeight * (1.0 - component.scrollingPanelOffsetFraction) + (component.insets.top + collapsedHeight) * component.scrollingPanelOffsetFraction
             let bottomInset = component.hasBottomPanel ? (49.0 + component.insets.bottom) * (1.0 - component.scrollingPanelOffsetFraction) : 0.0
             let insets = UIEdgeInsets(top: topInset, left: component.insets.left, bottom: bottomInset, right: component.insets.right)

@@ -1,10 +1,10 @@
 import Foundation
-import Postbox
 import Display
+import TelegramCore
 
 public enum ChatHistoryInitialSearchLocation: Equatable {
-    case index(MessageIndex)
-    case id(MessageId)
+    case index(EngineMessage.Index)
+    case id(EngineMessage.Id)
 }
 
 public struct MessageHistoryScrollToSubject: Equatable {
@@ -18,15 +18,15 @@ public struct MessageHistoryScrollToSubject: Equatable {
         }
     }
     
-    public var index: MessageHistoryAnchorIndex
+    public var index: EngineMessageHistoryAnchorIndex
     public var quote: Quote?
-    public var todoTaskId: Int32?
+    public var subject: EngineMessageReplyInnerSubject?
     public var setupReply: Bool
     
-    public init(index: MessageHistoryAnchorIndex, quote: Quote? = nil, todoTaskId: Int32? = nil, setupReply: Bool = false) {
+    public init(index: EngineMessageHistoryAnchorIndex, quote: Quote? = nil, subject: EngineMessageReplyInnerSubject? = nil, setupReply: Bool = false) {
         self.index = index
         self.quote = quote
-        self.todoTaskId = todoTaskId
+        self.subject = subject
         self.setupReply = setupReply
     }
 }
@@ -44,28 +44,37 @@ public struct MessageHistoryInitialSearchSubject: Equatable {
     
     public var location: ChatHistoryInitialSearchLocation
     public var quote: Quote?
-    public var todoTaskId: Int32?
+    public var subject: EngineMessageReplyInnerSubject?
     
-    public init(location: ChatHistoryInitialSearchLocation, quote: Quote? = nil, todoTaskId: Int32? = nil) {
+    public init(location: ChatHistoryInitialSearchLocation, quote: Quote? = nil, subject: EngineMessageReplyInnerSubject? = nil) {
         self.location = location
         self.quote = quote
-        self.todoTaskId = todoTaskId
+        self.subject = subject
     }
 }
 
 public enum ChatHistoryLocation: Equatable {
     case Initial(count: Int)
-    case InitialSearch(subject: MessageHistoryInitialSearchSubject, count: Int, highlight: Bool, setupReply: Bool)
-    case Navigation(index: MessageHistoryAnchorIndex, anchorIndex: MessageHistoryAnchorIndex, count: Int, highlight: Bool)
-    case Scroll(subject: MessageHistoryScrollToSubject, anchorIndex: MessageHistoryAnchorIndex, sourceIndex: MessageHistoryAnchorIndex, scrollPosition: ListViewScrollPosition, animated: Bool, highlight: Bool, setupReply: Bool)
+    case InitialSearch(subject: MessageHistoryInitialSearchSubject, count: Int, highlight: Bool, setupReply: Bool, cachedAnchor: Bool = false)
+    case Navigation(index: EngineMessageHistoryAnchorIndex, anchorIndex: EngineMessageHistoryAnchorIndex, count: Int, highlight: Bool)
+    case Scroll(subject: MessageHistoryScrollToSubject, anchorIndex: EngineMessageHistoryAnchorIndex, sourceIndex: EngineMessageHistoryAnchorIndex, scrollPosition: ListViewScrollPosition, animated: Bool, highlight: Bool, setupReply: Bool)
 }
 
 public struct ChatHistoryLocationInput: Equatable {
     public var content: ChatHistoryLocation
     public var id: Int32
-    
-    public init(content: ChatHistoryLocation, id: Int32) {
+    /// The messages the chat shows as it moves to this location: a `.Navigation`'s view never hides them under a hole
+    /// added since (a channel's too-long answer under an open chat), and still fills that hole. Not part of equality: it
+    /// changes with every view, and the chat compares locations to avoid making the same view twice.
+    public var keptMessageIds: Set<EngineMessage.Id>
+
+    public init(content: ChatHistoryLocation, id: Int32, keptMessageIds: Set<EngineMessage.Id> = Set()) {
         self.content = content
         self.id = id
+        self.keptMessageIds = keptMessageIds
+    }
+
+    public static func ==(lhs: ChatHistoryLocationInput, rhs: ChatHistoryLocationInput) -> Bool {
+        return lhs.content == rhs.content && lhs.id == rhs.id
     }
 }

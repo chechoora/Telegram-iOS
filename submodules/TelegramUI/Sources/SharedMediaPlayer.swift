@@ -1,14 +1,15 @@
 import Foundation
 import UIKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramUIPreferences
 import UniversalMediaPlayer
+import AudioFeatureExtraction
 import TelegramAudio
 import AccountContext
 import TelegramUniversalVideoContent
 import DeviceProximity
+import PeerMessagesMediaPlaylist
 
 private enum SharedMediaPlaybackItem: Equatable {
     case audio(MediaPlayer)
@@ -113,7 +114,7 @@ private enum SharedMediaPlaybackItem: Equatable {
 final class SharedMediaPlayer {
     private weak var context: AccountContext?
     private weak var mediaManager: MediaManager?
-    let account: Account
+    let engine: TelegramEngine
     private let audioSession: ManagedAudioSession
     private let overlayMediaManager: OverlayMediaManager
     private let playerIndex: Int32
@@ -148,17 +149,27 @@ final class SharedMediaPlayer {
         return self.audioLevelPipe.signal()
     }
     private let audioLevelDisposable = MetaDisposable()
+    /// The item's audio player: its analysis frames are subscribed to on demand only (`audioFeatures`).
+    private let audioPlayerValue = Promise<MediaPlayer?>(nil)
+    var audioFeatures: Signal<[AudioFeatureFrame], NoError> {
+        return self.audioPlayerValue.get()
+        |> mapToSignal { player -> Signal<[AudioFeatureFrame], NoError> in
+            return player?.audioFeatureEvents ?? .never()
+        }
+    }
     
     private var playbackItem: SharedMediaPlaybackItem? {
         didSet {
             if playbackItem != oldValue {
                 switch playbackItem {
                 case let .audio(player):
+                    self.audioPlayerValue.set(.single(player))
                     let audioLevelPipe = self.audioLevelPipe
                     self.audioLevelDisposable.set((player.audioLevelEvents.startStrict(next: { [weak audioLevelPipe] value in
                         audioLevelPipe?.putNext(value)
                     })))
                 default:
+                    self.audioPlayerValue.set(.single(nil))
                     self.audioLevelDisposable.set(nil)
                 }
             }
@@ -180,10 +191,10 @@ final class SharedMediaPlayer {
     
     let type: MediaManagerPlayerType
     
-    init(context: AccountContext, mediaManager: MediaManager, inForeground: Signal<Bool, NoError>, account: Account, audioSession: ManagedAudioSession, overlayMediaManager: OverlayMediaManager, playlist: SharedMediaPlaylist, initialOrder: MusicPlaybackSettingsOrder, initialLooping: MusicPlaybackSettingsLooping, initialPlaybackRate: AudioPlaybackRate, playerIndex: Int32, controlPlaybackWithProximity: Bool, type: MediaManagerPlayerType, continueInstantVideoLoopAfterFinish: Bool) {
+    init(context: AccountContext, mediaManager: MediaManager, inForeground: Signal<Bool, NoError>, engine: TelegramEngine, audioSession: ManagedAudioSession, overlayMediaManager: OverlayMediaManager, playlist: SharedMediaPlaylist, initialOrder: MusicPlaybackSettingsOrder, initialLooping: MusicPlaybackSettingsLooping, initialPlaybackRate: AudioPlaybackRate, playerIndex: Int32, controlPlaybackWithProximity: Bool, type: MediaManagerPlayerType, continueInstantVideoLoopAfterFinish: Bool) {
         self.context = context
         self.mediaManager = mediaManager
-        self.account = account
+        self.engine = engine
         self.audioSession = audioSession
         self.overlayMediaManager = overlayMediaManager
         playlist.setOrder(initialOrder)
@@ -232,13 +243,13 @@ final class SharedMediaPlayer {
                             case .voice, .music:
                                 switch playbackData.source {
                                     case let .telegramFile(fileReference, _, _):
-                                    strongSelf.playbackItem = .audio(MediaPlayer(audioSessionManager: strongSelf.audioSession, postbox: strongSelf.account.postbox, userLocation: .other,  userContentType: .audio, resourceReference: fileReference.resourceReference(fileReference.media.resource), streamable: playbackData.type == .music ? .conservative : .none, video: false, preferSoftwareDecoding: false, enableSound: true, baseRate: rateValue, fetchAutomatically: true, playAndRecord: controlPlaybackWithProximity, isAudioVideoMessage: playbackData.type == .voice))
+                                    strongSelf.playbackItem = .audio(MediaPlayer(audioSessionManager: strongSelf.audioSession, postbox: strongSelf.engine.account.postbox, userLocation: .other,  userContentType: .audio, resourceReference: fileReference.resourceReference(fileReference.media.resource), streamable: playbackData.type == .music ? .conservative : .none, video: false, preferSoftwareDecoding: false, enableSound: true, baseRate: rateValue, fetchAutomatically: true, playAndRecord: controlPlaybackWithProximity, isAudioVideoMessage: playbackData.type == .voice))
                                 }
                             case .instantVideo:
                                 if let mediaManager = strongSelf.mediaManager, let context = strongSelf.context, let item = item as? MessageMediaPlaylistItem {
                                     switch playbackData.source {
                                         case let .telegramFile(fileReference, _, _):
-                                        let videoNode = OverlayInstantVideoNode(context: context, postbox: strongSelf.account.postbox, audioSession: strongSelf.audioSession, manager: mediaManager.universalVideoManager, content: NativeVideoContent(id: .message(item.message.stableId, fileReference.media.fileId), userLocation: .peer(item.message.id.peerId), fileReference: fileReference, enableSound: false, baseRate: rateValue, isAudioVideoMessage: true, captureProtected: item.message.isCopyProtected(), storeAfterDownload: nil), close: { [weak mediaManager] in
+                                        let videoNode = OverlayInstantVideoNode(context: context, audioSession: strongSelf.audioSession, manager: mediaManager.universalVideoManager, content: NativeVideoContent(id: .message(item.message.stableId, fileReference.media.fileId), userLocation: .peer(item.message.id.peerId), fileReference: fileReference, enableSound: false, baseRate: rateValue, isAudioVideoMessage: true, captureProtected: item.message.isCopyProtected(), storeAfterDownload: nil), close: { [weak mediaManager] in
                                                 mediaManager?.setPlaylist(nil, type: .voice, control: .playback(.pause))
                                             })
                                             strongSelf.playbackItem = .instantVideo(videoNode)
@@ -376,6 +387,21 @@ final class SharedMediaPlayer {
                     strongSelf.forceAudioToSpeaker = forceAudioToSpeaker
                     strongSelf.playbackItem?.setForceAudioToSpeaker(forceAudioToSpeaker)
                     if !forceAudioToSpeaker {
+                        // A voice or video message is being recorded: the sensor is covered by the user's face
+                        // while speaking, not to ask for playback on the ear speaker. Resuming would push a
+                        // playback audio session on top of the recorder's, and the recorder stops as soon as
+                        // its session is deactivated.
+                        //
+                        // Only the resume is skipped, and the state above is tracked either way. This block is
+                        // edge-triggered on forceAudioToSpeaker, so returning before the assignment would
+                        // strand it at its old value for good: the sensor and the stored value would disagree
+                        // from then on, and the next playback would take the wrong route - the ear speaker
+                        // with the phone in hand, i.e. inaudible. The assignment is safe here because the
+                        // playback holder is inactive while a recorder holds the session, so setOutputMode
+                        // only records the intended mode instead of touching the live session.
+                        if strongSelf.audioSession.getIsRecordingActive() {
+                            return
+                        }
                         if let playbackStateValue = strongSelf._playbackStateValue, case let .item(item) = playbackStateValue, item.status.timestamp < 1.5 {
                             strongSelf.control(.seek(0.0))
                         }
@@ -496,9 +522,9 @@ final class SharedMediaPlayer {
                 let fetchedNextSignal: Signal<Never, NoError>
                 switch current {
                     case let .telegramFile(file, _, _):
-                        fetchedCurrentSignal = self.account.postbox.mediaBox.resourceData(file.media.resource)
+                        fetchedCurrentSignal = self.engine.resources.data(resource: EngineMediaResource(file.media.resource))
                         |> mapToSignal { data -> Signal<Void, NoError> in
-                            if data.complete {
+                            if data.isComplete {
                                 return .single(Void())
                             } else {
                                 return .complete()
@@ -509,7 +535,7 @@ final class SharedMediaPlayer {
                 }
                 switch next {
                     case let .telegramFile(file, _, _):
-                        fetchedNextSignal = fetchedMediaResource(mediaBox: self.account.postbox.mediaBox, userLocation: .other, userContentType: .audio, reference: file.resourceReference(file.media.resource))
+                        fetchedNextSignal = self.engine.resources.fetch(reference: file.resourceReference(file.media.resource), userLocation: .other, userContentType: .audio)
                         |> ignoreValues
                         |> `catch` { _ -> Signal<Never, NoError> in
                             return .complete()

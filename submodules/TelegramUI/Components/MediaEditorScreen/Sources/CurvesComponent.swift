@@ -153,7 +153,7 @@ final class CurvesComponent: Component {
                         content: AnyComponent(
                             Text(
                                 text: component.strings.Story_Editor_Curves_All,
-                                font: Font.regular(14.0),
+                                font: Font.bold(13.0),
                                 color: state.section == .all ? .white : UIColor(rgb: 0x808080)
                             )
                         ),
@@ -181,7 +181,7 @@ final class CurvesComponent: Component {
                         content: AnyComponent(
                             Text(
                                 text: component.strings.Story_Editor_Curves_Red,
-                                font: Font.regular(14.0),
+                                font: Font.bold(13.0),
                                 color: state.section == .red ? .white : UIColor(rgb: 0x808080)
                             )
                         ),
@@ -209,7 +209,7 @@ final class CurvesComponent: Component {
                         content: AnyComponent(
                             Text(
                                 text: component.strings.Story_Editor_Curves_Green,
-                                font: Font.regular(14.0),
+                                font: Font.bold(13.0),
                                 color: state.section == .green ? .white : UIColor(rgb: 0x808080)
                             )
                         ),
@@ -237,7 +237,7 @@ final class CurvesComponent: Component {
                         content: AnyComponent(
                             Text(
                                 text: component.strings.Story_Editor_Curves_Blue,
-                                font: Font.regular(14.0),
+                                font: Font.bold(13.0),
                                 color: state.section == .blue ? .white : UIColor(rgb: 0x808080)
                             )
                         ),
@@ -299,16 +299,18 @@ final class CurvesScreenComponent: Component {
     let value: CurvesValue
     let section: CurvesSection
     let valueUpdated: (CurvesValue) -> Void
+    let isTrackingUpdated: ((Bool) -> Void)?
     
     init(
         value: CurvesValue,
         section: CurvesSection,
-        valueUpdated: @escaping (CurvesValue) -> Void
-        
+        valueUpdated: @escaping (CurvesValue) -> Void,
+        isTrackingUpdated: ((Bool) -> Void)? = nil
     ) {
         self.value = value
         self.section = section
         self.valueUpdated = valueUpdated
+        self.isTrackingUpdated = isTrackingUpdated
     }
     
     static func ==(lhs: CurvesScreenComponent, rhs: CurvesScreenComponent) -> Bool {
@@ -411,6 +413,7 @@ final class CurvesScreenComponent: Component {
         }
                 
         private var selectedField: Field?
+        private var isTracking = false
         @objc func handlePan(_ gestureRecognizer: UIPanGestureRecognizer) {
             guard let component = self.component else {
                 return
@@ -435,6 +438,10 @@ final class CurvesScreenComponent: Component {
                     self.selectedField = .whites
                 default:
                     break
+                }
+                if !self.isTracking {
+                    self.isTracking = true
+                    component.isTrackingUpdated?(true)
                 }
             case .changed:
                 guard let selectedField = self.selectedField else {
@@ -486,6 +493,10 @@ final class CurvesScreenComponent: Component {
                 gestureRecognizer.setTranslation(.zero, in: gestureRecognizer.view)
             default:
                 self.selectedField = nil
+                if self.isTracking {
+                    self.isTracking = false
+                    component.isTrackingUpdated?(false)
+                }
             }
         }
         
@@ -536,7 +547,7 @@ final class CurvesScreenComponent: Component {
                         text: .plain(
                             NSAttributedString(
                                 string: String(format: "%.2f", value.blacks),
-                                font: Font.regular(14.0),
+                                font: Font.medium(13.0),
                                 textColor: UIColor(rgb: 0xffffff)
                             )
                         ),
@@ -563,7 +574,7 @@ final class CurvesScreenComponent: Component {
                         text: .plain(
                             NSAttributedString(
                                 string: String(format: "%.2f", value.shadows),
-                                font: Font.regular(14.0),
+                                font: Font.medium(13.0),
                                 textColor: UIColor(rgb: 0xffffff)
                             )
                         ),
@@ -590,7 +601,7 @@ final class CurvesScreenComponent: Component {
                         text: .plain(
                             NSAttributedString(
                                 string: String(format: "%.2f", value.midtones),
-                                font: Font.regular(14.0),
+                                font: Font.medium(13.0),
                                 textColor: UIColor(rgb: 0xffffff)
                             )
                         ),
@@ -617,7 +628,7 @@ final class CurvesScreenComponent: Component {
                         text: .plain(
                             NSAttributedString(
                                 string: String(format: "%.2f", value.highlights),
-                                font: Font.regular(14.0),
+                                font: Font.medium(13.0),
                                 textColor: UIColor(rgb: 0xffffff)
                             )
                         ),
@@ -644,7 +655,7 @@ final class CurvesScreenComponent: Component {
                         text: .plain(
                             NSAttributedString(
                                 string: String(format: "%.2f", value.whites),
-                                font: Font.regular(14.0),
+                                font: Font.medium(13.0),
                                 textColor: UIColor(rgb: 0xffffff)
                             )
                         ),

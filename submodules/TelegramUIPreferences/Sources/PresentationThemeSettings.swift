@@ -1,6 +1,5 @@
 import Foundation
 import UIKit
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 
@@ -15,6 +14,11 @@ public enum PresentationBuiltinThemeReference: Int32 {
     case night = 1
     case day = 2
     case nightAccent = 3
+    // Neutral gray bubbles for your own messages on a plain page: a light theme and its night pair. They are built on
+    // Day and Night and report those as their base theme, which is all the server knows of; nothing about them is
+    // synced.
+    case neutral = 4
+    case neutralNight = 5
     
     public init(baseTheme: TelegramBaseTheme) {
         switch baseTheme {
@@ -33,13 +37,17 @@ public enum PresentationBuiltinThemeReference: Int32 {
         switch self {
             case .dayClassic:
                 return .classic
-            case .day:
+            case .day, .neutral:
                 return .day
-            case .night:
+            case .night, .neutralNight:
                 return .night
             case .nightAccent:
                 return .tinted
         }
+    }
+    
+    public var isNeutral: Bool {
+        return self == .neutral || self == .neutralNight
     }
 }
 
@@ -58,7 +66,7 @@ public struct WallpaperPresentationOptions: OptionSet {
     public static let blur = WallpaperPresentationOptions(rawValue: 1 << 1)
 }
 
-public struct PresentationLocalTheme: PostboxCoding, Equatable {
+public struct PresentationLocalTheme: EnginePostboxCoding, Equatable {
     public let title: String
     public let resource: LocalFileMediaResource
     public let resolvedWallpaper: TelegramWallpaper?
@@ -69,13 +77,13 @@ public struct PresentationLocalTheme: PostboxCoding, Equatable {
         self.resolvedWallpaper = resolvedWallpaper
     }
     
-    public init(decoder: PostboxDecoder) {
+    public init(decoder: EnginePostboxDecoder) {
         self.title = decoder.decodeStringForKey("title", orElse: "")
         self.resource = decoder.decodeObjectForKey("resource", decoder: { LocalFileMediaResource(decoder: $0) }) as! LocalFileMediaResource
         self.resolvedWallpaper = decoder.decode(TelegramWallpaperNativeCodable.self, forKey: "wallpaper")?.value
     }
     
-    public func encode(_ encoder: PostboxEncoder) {
+    public func encode(_ encoder: EnginePostboxEncoder) {
         encoder.encodeString(self.title, forKey: "title")
         encoder.encodeObject(self.resource, forKey: "resource")
         if let resolvedWallpaper = self.resolvedWallpaper {
@@ -137,15 +145,16 @@ public struct PresentationCloudTheme: Codable, Equatable {
     }
 }
 
-public enum PresentationThemeReference: PostboxCoding, Equatable {
+public enum PresentationThemeReference: EnginePostboxCoding, Equatable {
     case builtin(PresentationBuiltinThemeReference)
     case local(PresentationLocalTheme)
     case cloud(PresentationCloudTheme)
     
-    public init(decoder: PostboxDecoder) {
+    public init(decoder: EnginePostboxDecoder) {
         switch decoder.decodeInt32ForKey("v", orElse: 0) {
             case 0:
-                self = .builtin(PresentationBuiltinThemeReference(rawValue: decoder.decodeInt32ForKey("t", orElse: 0))!)
+                // A theme added by a later version falls back to Classic rather than failing to decode.
+                self = .builtin(PresentationBuiltinThemeReference(rawValue: decoder.decodeInt32ForKey("t", orElse: 0)) ?? .dayClassic)
             case 1:
                 if let localTheme = decoder.decodeObjectForKey("localTheme", decoder: { PresentationLocalTheme(decoder: $0) }) as? PresentationLocalTheme {
                     self = .local(localTheme)
@@ -166,7 +175,7 @@ public enum PresentationThemeReference: PostboxCoding, Equatable {
         }
     }
     
-    public func encode(_ encoder: PostboxEncoder) {
+    public func encode(_ encoder: EnginePostboxEncoder) {
         switch self {
             case let .builtin(reference):
                 encoder.encodeInt32(0, forKey: "v")
@@ -369,8 +378,8 @@ public struct AutomaticThemeSwitchSetting: Codable, Equatable {
 
         self.force = try container.decodeIfPresent(Bool.self, forKey: "force") ?? false
         self.trigger = try container.decode(AutomaticThemeSwitchTrigger.self, forKey: "trigger")
-        if let themeData = try container.decodeIfPresent(AdaptedPostboxDecoder.RawObjectData.self, forKey: "theme_v2") {
-            self.theme = PresentationThemeReference(decoder: PostboxDecoder(buffer: MemoryBuffer(data: themeData.data)))
+        if let themeData = try container.decodeIfPresent(EngineAdaptedPostboxDecoder.RawObjectData.self, forKey: "theme_v2") {
+            self.theme = PresentationThemeReference(decoder: EnginePostboxDecoder(buffer: EngineMemoryBuffer(data: themeData.data)))
         } else {
             self.theme = .builtin(.night)
         }
@@ -382,7 +391,7 @@ public struct AutomaticThemeSwitchSetting: Codable, Equatable {
         try container.encode(self.force, forKey: "force")
         try container.encode(self.trigger, forKey: "trigger")
 
-        let themeData = PostboxEncoder().encodeObjectToRawData(self.theme)
+        let themeData = EnginePostboxEncoder().encodeObjectToRawData(self.theme.legacyStorable)
         try container.encode(themeData, forKey: "theme_v2")
     }
 }
@@ -407,7 +416,7 @@ public enum PresentationThemeBaseColor: Int32, CaseIterable {
         let value: UInt32
         switch self {
             case .blue:
-                value = 0x007aff
+                value = 0x0088ff
             case .cyan:
                 value = 0x00c2ed
             case .green:
@@ -435,7 +444,7 @@ public enum PresentationThemeBaseColor: Int32, CaseIterable {
     }
 }
 
-public struct PresentationThemeAccentColor: PostboxCoding, Equatable {
+public struct PresentationThemeAccentColor: EnginePostboxCoding, Equatable {
     public static func == (lhs: PresentationThemeAccentColor, rhs: PresentationThemeAccentColor) -> Bool {
         return lhs.index == rhs.index && lhs.baseColor == rhs.baseColor && lhs.accentColor == rhs.accentColor && lhs.bubbleColors == rhs.bubbleColors
     }
@@ -476,7 +485,7 @@ public struct PresentationThemeAccentColor: PostboxCoding, Equatable {
         self.themeIndex = themeIndex
     }
     
-    public init(decoder: PostboxDecoder) {
+    public init(decoder: EnginePostboxDecoder) {
         self.index = decoder.decodeInt32ForKey("i", orElse: -1)
         self.baseColor = PresentationThemeBaseColor(rawValue: decoder.decodeInt32ForKey("b", orElse: 0)) ?? .blue
         self.accentColor = decoder.decodeOptionalInt32ForKey("c").flatMap { UInt32(bitPattern: $0) }
@@ -500,7 +509,7 @@ public struct PresentationThemeAccentColor: PostboxCoding, Equatable {
         self.themeIndex = decoder.decodeOptionalInt64ForKey("t")
     }
     
-    public func encode(_ encoder: PostboxEncoder) {
+    public func encode(_ encoder: EnginePostboxEncoder) {
         encoder.encodeInt32(self.index, forKey: "i")
         encoder.encodeInt32(self.baseColor.rawValue, forKey: "b")
         if let value = self.accentColor {
@@ -558,13 +567,25 @@ public struct PresentationChatBubbleSettings: Codable, Equatable {
     public var mainRadius: Int32
     public var auxiliaryRadius: Int32
     public var mergeBubbleCorners: Bool
+    // The bubble-free mode and its own theme choices (nil: Neutral, or Neutral Night after a dark bubbles theme; Neutral
+    // Night at night). Older builds never read these keys; read and write the choices through
+    // `PresentationThemeSettings.currentModeTheme` / `currentModeAutomaticThemeSwitchSetting`.
+    public var bubbleMode: Bool
+    public var bubblelessTheme: PresentationThemeReference?
+    public var bubblelessAutomaticTheme: PresentationThemeReference?
+    // Message text in New York instead of the system font, picked in Text Size (both modes).
+    public var serifMessageFont: Bool
     
     public static var `default`: PresentationChatBubbleSettings = PresentationChatBubbleSettings(mainRadius: 16, auxiliaryRadius: 8, mergeBubbleCorners: true)
     
-    public init(mainRadius: Int32, auxiliaryRadius: Int32, mergeBubbleCorners: Bool) {
+    public init(mainRadius: Int32, auxiliaryRadius: Int32, mergeBubbleCorners: Bool, bubbleMode: Bool = true, bubblelessTheme: PresentationThemeReference? = nil, bubblelessAutomaticTheme: PresentationThemeReference? = nil, serifMessageFont: Bool = false) {
         self.mainRadius = mainRadius
         self.auxiliaryRadius = auxiliaryRadius
         self.mergeBubbleCorners = mergeBubbleCorners
+        self.bubbleMode = bubbleMode
+        self.bubblelessTheme = bubblelessTheme
+        self.bubblelessAutomaticTheme = bubblelessAutomaticTheme
+        self.serifMessageFont = serifMessageFont
     }
     
     public init(from decoder: Decoder) throws {
@@ -573,6 +594,18 @@ public struct PresentationChatBubbleSettings: Codable, Equatable {
         self.mainRadius = try container.decodeIfPresent(Int32.self, forKey: "mainRadius") ?? 16
         self.auxiliaryRadius = try container.decodeIfPresent(Int32.self, forKey: "auxiliaryRadius") ?? 8
         self.mergeBubbleCorners = (try container.decodeIfPresent(Int32.self, forKey: "mergeBubbleCorners") ?? 1) != 0
+        self.bubbleMode = (try container.decodeIfPresent(Int32.self, forKey: "bubbleMode") ?? 1) != 0
+        if let themeData = try container.decodeIfPresent(EngineAdaptedPostboxDecoder.RawObjectData.self, forKey: "bubblelessTheme") {
+            self.bubblelessTheme = PresentationThemeReference(decoder: EnginePostboxDecoder(buffer: EngineMemoryBuffer(data: themeData.data)))
+        } else {
+            self.bubblelessTheme = nil
+        }
+        if let themeData = try container.decodeIfPresent(EngineAdaptedPostboxDecoder.RawObjectData.self, forKey: "bubblelessAutoTheme") {
+            self.bubblelessAutomaticTheme = PresentationThemeReference(decoder: EnginePostboxDecoder(buffer: EngineMemoryBuffer(data: themeData.data)))
+        } else {
+            self.bubblelessAutomaticTheme = nil
+        }
+        self.serifMessageFont = (try container.decodeIfPresent(Int32.self, forKey: "smf") ?? 0) != 0
     }
     
     public func encode(to encoder: Encoder) throws {
@@ -581,6 +614,20 @@ public struct PresentationChatBubbleSettings: Codable, Equatable {
         try container.encode(self.mainRadius, forKey: "mainRadius")
         try container.encode(self.auxiliaryRadius, forKey: "auxiliaryRadius")
         try container.encode((self.mergeBubbleCorners ? 1 : 0) as Int32, forKey: "mergeBubbleCorners")
+        // Written only when they differ from the defaults, so that with bubbles on the stored bytes stay what they were
+        // before the bubble-free mode existed.
+        if !self.bubbleMode {
+            try container.encode(0 as Int32, forKey: "bubbleMode")
+        }
+        if let bubblelessTheme = self.bubblelessTheme {
+            try container.encode(EnginePostboxEncoder().encodeObjectToRawData(bubblelessTheme), forKey: "bubblelessTheme")
+        }
+        if let bubblelessAutomaticTheme = self.bubblelessAutomaticTheme {
+            try container.encode(EnginePostboxEncoder().encodeObjectToRawData(bubblelessAutomaticTheme), forKey: "bubblelessAutoTheme")
+        }
+        if self.serifMessageFont {
+            try container.encode(1 as Int32, forKey: "smf")
+        }
     }
 }
 
@@ -617,12 +664,12 @@ public struct PresentationThemeSettings: Codable {
     public var largeEmoji: Bool
     public var reduceMotion: Bool
     
-    private func wallpaperResources(_ wallpaper: TelegramWallpaper) -> [MediaResourceId] {
+    private func wallpaperResources(_ wallpaper: TelegramWallpaper) -> [EngineRawMediaResourceId] {
         switch wallpaper {
             case let .image(representations, _):
                 return representations.map { $0.resource.id }
             case let .file(file):
-                var resources: [MediaResourceId] = []
+                var resources: [EngineRawMediaResourceId] = []
                 resources.append(file.file.resource.id)
                 resources.append(contentsOf: file.file.previewRepresentations.map { $0.resource.id })
                 return resources
@@ -631,8 +678,8 @@ public struct PresentationThemeSettings: Codable {
         }
     }
     
-    public var relatedResources: [MediaResourceId] {
-        var resources: [MediaResourceId] = []
+    public var relatedResources: [EngineRawMediaResourceId] {
+        var resources: [EngineRawMediaResourceId] = []
         for (_, chatWallpaper) in self.themeSpecificChatWallpapers {
             resources.append(contentsOf: wallpaperResources(chatWallpaper))
         }
@@ -649,11 +696,32 @@ public struct PresentationThemeSettings: Codable {
                     resources.append(contentsOf: wallpaperResources(chatWallpaper))
                 }
         }
+        if let bubblelessTheme = self.chatBubbleSettings.bubblelessTheme {
+            switch bubblelessTheme {
+                case .builtin:
+                    break
+                case let .local(theme):
+                    resources.append(theme.resource.id)
+                case let .cloud(theme):
+                    if let file = theme.theme.file {
+                        resources.append(file.resource.id)
+                    }
+                    if let chatWallpaper = theme.resolvedWallpaper {
+                        resources.append(contentsOf: wallpaperResources(chatWallpaper))
+                    }
+            }
+        }
         return resources
     }
     
+    #if targetEnvironment(macCatalyst)
+    private static let defaultUseSystemFont = false
+    #else
+    private static let defaultUseSystemFont = true
+    #endif
+
     public static var defaultSettings: PresentationThemeSettings {
-        return PresentationThemeSettings(theme: .builtin(.dayClassic), themePreferredBaseTheme: [:], themeSpecificAccentColors: [:], themeSpecificChatWallpapers: [:], useSystemFont: true, fontSize: .regular, listsFontSize: .regular, chatBubbleSettings: .default, automaticThemeSwitchSetting: AutomaticThemeSwitchSetting(force: false, trigger: .system, theme: .builtin(.night)), largeEmoji: true, reduceMotion: false)
+        return PresentationThemeSettings(theme: .builtin(.dayClassic), themePreferredBaseTheme: [:], themeSpecificAccentColors: [:], themeSpecificChatWallpapers: [:], useSystemFont: defaultUseSystemFont, fontSize: .regular, listsFontSize: .regular, chatBubbleSettings: .default, automaticThemeSwitchSetting: AutomaticThemeSwitchSetting(force: false, trigger: .system, theme: .builtin(.night)), largeEmoji: true, reduceMotion: false)
     }
     
     public init(theme: PresentationThemeReference, themePreferredBaseTheme: [Int64: TelegramBaseTheme], themeSpecificAccentColors: [Int64: PresentationThemeAccentColor], themeSpecificChatWallpapers: [Int64: TelegramWallpaper], useSystemFont: Bool, fontSize: PresentationFontSize, listsFontSize: PresentationFontSize, chatBubbleSettings: PresentationChatBubbleSettings, automaticThemeSwitchSetting: AutomaticThemeSwitchSetting, largeEmoji: Bool, reduceMotion: Bool) {
@@ -673,8 +741,8 @@ public struct PresentationThemeSettings: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: StringCodingKey.self)
 
-        if let themeData = try container.decodeIfPresent(AdaptedPostboxDecoder.RawObjectData.self, forKey: "t") {
-            self.theme = PresentationThemeReference(decoder: PostboxDecoder(buffer: MemoryBuffer(data: themeData.data)))
+        if let themeData = try container.decodeIfPresent(EngineAdaptedPostboxDecoder.RawObjectData.self, forKey: "t") {
+            self.theme = PresentationThemeReference(decoder: EnginePostboxDecoder(buffer: EngineMemoryBuffer(data: themeData.data)))
         } else {
             self.theme = .builtin(.dayClassic)
         }
@@ -695,15 +763,15 @@ public struct PresentationThemeSettings: Codable {
         }
         self.themeSpecificChatWallpapers = mappedThemeSpecificChatWallpapers
 
-        let themeSpecificAccentColorsDict = try container.decode([DictionaryKey: AdaptedPostboxDecoder.RawObjectData].self, forKey: "themeSpecificAccentColors")
+        let themeSpecificAccentColorsDict = try container.decode([DictionaryKey: EngineAdaptedPostboxDecoder.RawObjectData].self, forKey: "themeSpecificAccentColors")
         var mappedThemeSpecificAccentColors: [Int64: PresentationThemeAccentColor] = [:]
         for (key, value) in themeSpecificAccentColorsDict {
-            let innerDecoder = PostboxDecoder(buffer: MemoryBuffer(data: value.data))
+            let innerDecoder = EnginePostboxDecoder(buffer: EngineMemoryBuffer(data: value.data))
             mappedThemeSpecificAccentColors[key.key] = PresentationThemeAccentColor(decoder: innerDecoder)
         }
         self.themeSpecificAccentColors = mappedThemeSpecificAccentColors
         
-        self.useSystemFont = (try container.decodeIfPresent(Int32.self, forKey: "useSystemFont") ?? 1) != 0
+        self.useSystemFont = try container.decodeIfPresent(Int32.self, forKey: "useSystemFont").map { $0 != 0 } ?? Self.defaultUseSystemFont
 
         let fontSize = PresentationFontSize(rawValue: try container.decodeIfPresent(Int32.self, forKey: "f") ?? PresentationFontSize.regular.rawValue) ?? .regular
         self.fontSize = fontSize
@@ -719,7 +787,7 @@ public struct PresentationThemeSettings: Codable {
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: StringCodingKey.self)
 
-        try container.encode(PostboxEncoder().encodeObjectToRawData(self.theme), forKey: "t")
+        try container.encode(EnginePostboxEncoder().encodeObjectToRawData(self.theme.legacyStorable), forKey: "t")
 
         var mappedThemePreferredBaseTheme: [Int64: Int64] = [:]
         for (key, value) in self.themePreferredBaseTheme {
@@ -727,9 +795,9 @@ public struct PresentationThemeSettings: Codable {
         }
         try container.encode(mappedThemePreferredBaseTheme, forKey: "themePreferredBaseTheme")
         
-        var mappedThemeSpecificAccentColors: [DictionaryKey: AdaptedPostboxEncoder.RawObjectData] = [:]
+        var mappedThemeSpecificAccentColors: [DictionaryKey: EngineAdaptedPostboxEncoder.RawObjectData] = [:]
         for (key, value) in self.themeSpecificAccentColors {
-            mappedThemeSpecificAccentColors[DictionaryKey(key)] = PostboxEncoder().encodeObjectToRawData(value)
+            mappedThemeSpecificAccentColors[DictionaryKey(key)] = EnginePostboxEncoder().encodeObjectToRawData(value)
         }
         try container.encode(mappedThemeSpecificAccentColors, forKey: "themeSpecificAccentColors")
 
@@ -802,7 +870,7 @@ public func updatePresentationThemeSettingsInteractively(accountManager: Account
             } else {
                 currentSettings = PresentationThemeSettings.defaultSettings
             }
-            return PreferencesEntry(f(currentSettings))
+            return EnginePreferencesEntry(f(currentSettings))
         })
     }
 }

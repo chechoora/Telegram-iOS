@@ -1,7 +1,6 @@
 import Foundation
 import UIKit
 import TelegramCore
-import Postbox
 import Display
 import AccountContext
 import Emoji
@@ -10,17 +9,12 @@ import ChatPresentationInterfaceState
 import SwiftSignalKit
 import TextFormat
 import ChatContextQuery
+import ChatTextInputPanelNode
 
 func serviceTasksForChatPresentationIntefaceState(context: AccountContext, chatPresentationInterfaceState: ChatPresentationInterfaceState, updateState: @escaping ((ChatPresentationInterfaceState) -> ChatPresentationInterfaceState) -> Void) -> [AnyHashable: () -> Disposable] {
-    var missingEmoji = Set<Int64>()
-    let inputText = chatPresentationInterfaceState.interfaceState.composeInputState.inputText
-    inputText.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: inputText.length), using: { value, _, _ in
-        if let value = value as? ChatTextInputTextCustomEmojiAttribute {
-            if value.file == nil {
-                missingEmoji.insert(value.fileId)
-            }
-        }
-    })
+    // Read the STRUCTURAL model, not the derived `inputText`: the flat projection drops whole blocks
+    // (table cells, collapsed quotes, media captions), so emoji living in them were never resolved.
+    let missingEmoji = chatPresentationInterfaceState.interfaceState.composeInputState.content.unresolvedCustomEmojiFileIds()
     
     var result: [AnyHashable: () -> Disposable] = [:]
     for id in missingEmoji {
@@ -31,19 +25,17 @@ func serviceTasksForChatPresentationIntefaceState(context: AccountContext, chatP
                     updateState({ state -> ChatPresentationInterfaceState in
                         return state.updatedInterfaceState { interfaceState -> ChatInterfaceState in
                             var inputState = interfaceState.composeInputState
-                            let text = NSMutableAttributedString(attributedString: inputState.inputText)
-                            
-                            inputState.inputText.enumerateAttribute(ChatTextInputAttributes.customEmoji, in: NSRange(location: 0, length: inputText.length), using: { value, range, _ in
-                                if let value = value as? ChatTextInputTextCustomEmojiAttribute {
-                                    if value.fileId == id {
-                                        text.removeAttribute(ChatTextInputAttributes.customEmoji, range: range)
-                                        text.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: file.fileId.id, file: file), range: range)
-                                    }
-                                }
-                            })
-                            
-                            inputState.inputText = text
-                            
+                            // Fill the file in ON THE MODEL. This used to rebuild the state from a mutated
+                            // `inputText` via `ChatTextInputState(inputText:selectionRange:)`, which re-derives
+                            // the content from a FLATTENED `NSAttributedString` — so every heading, list, quote,
+                            // table and media block in the composer was silently retyped as a body paragraph the
+                            // moment a sticker resolved. That is what made a pasted rich message show its
+                            // headings and then lose them a beat later.
+                            //
+                            // `resolvingCustomEmojiFiles` is attribute-only (no text, no structure change), so
+                            // the existing structural `selection` stays valid and is deliberately left untouched.
+                            inputState.content = inputState.content.resolvingCustomEmojiFiles([id: file])
+
                             return interfaceState.withUpdatedComposeInputState(inputState)
                         }
                     })
@@ -60,6 +52,8 @@ func inputContextQueriesForChatPresentationIntefaceState(_ chatPresentationInter
         case .hashTagSearch:
             return []
         case .quickReplyMessageInput:
+            break
+        case .welcomeMessages:
             break
         case .businessLinkSetup:
             return []
@@ -93,7 +87,7 @@ func inputContextQueriesForChatPresentationIntefaceState(_ chatPresentationInter
     return result
 }
 
-func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext) -> ChatTextInputPanelState {
+func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, controller: ChatControllerImpl) -> ChatTextInputPanelState {
     var contextPlaceholder: NSAttributedString?
     loop: for (_, result) in chatPresentationInterfaceState.inputQueryResults {
         if case let .contextRequestResult(peer, _) = result, case let .user(botUser) = peer, let botInfo = botUser.botInfo, let inlinePlaceholder = botInfo.inlinePlaceholder {
@@ -171,7 +165,10 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                 return ChatTextInputPanelState(accessoryItems: accessoryItems, contextPlaceholder: contextPlaceholder, mediaRecordingState: chatPresentationInterfaceState.inputTextPanelState.mediaRecordingState)
             } else {
                 var accessoryItems: [ChatTextInputAccessoryItem] = []
-                let isTextEmpty = chatPresentationInterfaceState.interfaceState.composeInputState.inputText.length == 0
+                var isTextEmpty = chatPresentationInterfaceState.interfaceState.composeInputState.isEmpty
+                if controller.isUpdatingChatLocationThread {
+                    isTextEmpty = true
+                }
                 let hasForward = chatPresentationInterfaceState.interfaceState.forwardMessageIds != nil
                   
                 var extendedSearchLayout = false
@@ -184,9 +181,9 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                 if !extendedSearchLayout {
                     if case .scheduledMessages = chatPresentationInterfaceState.subject {
                     } else if chatPresentationInterfaceState.renderedPeer?.peerId != context.account.peerId {
-                        if let peer = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramSecretChat, chatPresentationInterfaceState.interfaceState.composeInputState.inputText.length == 0 {
+                        if let peer = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramSecretChat, chatPresentationInterfaceState.interfaceState.composeInputState.isEmpty {
                             accessoryItems.append(.messageAutoremoveTimeout(peer.messageAutoremoveTimeout))
-                        } else if currentAutoremoveTimeout != nil && chatPresentationInterfaceState.interfaceState.composeInputState.inputText.length == 0 {
+                        } else if currentAutoremoveTimeout != nil && chatPresentationInterfaceState.interfaceState.composeInputState.isEmpty {
                             accessoryItems.append(.messageAutoremoveTimeout(currentAutoremoveTimeout))
                         }
                     }
@@ -217,7 +214,7 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                 var stickersEnabled = true
                 var stickersAreEmoji = !isTextEmpty
                 if let peer = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel {
-                    if isTextEmpty, case .broadcast = peer.info, canSendMessagesToPeer(peer) {
+                    if isTextEmpty, case .broadcast = peer.info, canSendMessagesToPeer(EnginePeer(peer)) {
                         accessoryItems.append(.silentPost(chatPresentationInterfaceState.interfaceState.silentPosting))
                     }
                     if let boostsToUnrestrict = chatPresentationInterfaceState.boostsToUnrestrict, boostsToUnrestrict > 0 {
@@ -244,6 +241,8 @@ func inputTextPanelStateForChatPresentationInterfaceState(_ chatPresentationInte
                     case .hashTagSearch:
                         break
                     case .quickReplyMessageInput:
+                        break
+                    case .welcomeMessages:
                         break
                     case .businessLinkSetup:
                         stickersEnabled = false

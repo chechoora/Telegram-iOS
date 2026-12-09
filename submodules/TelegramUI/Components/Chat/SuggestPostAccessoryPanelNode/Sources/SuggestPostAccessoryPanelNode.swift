@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import AsyncDisplayKit
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import Display
 import TelegramPresentationData
@@ -52,6 +51,7 @@ public final class SuggestPostAccessoryPanelNode: AccessoryPanelNode {
         
         self.closeButton = HighlightableButtonNode()
         self.closeButton.accessibilityLabel = strings.VoiceOver_DiscardPreparedContent
+        self.closeButton.accessibilityTraits = [.button]
         self.closeButton.hitTestSlop = UIEdgeInsets(top: -8.0, left: -8.0, bottom: -8.0, right: -8.0)
         self.closeButton.setImage(PresentationResourcesChat.chatInputPanelCloseIconImage(theme), for: [])
         self.closeButton.displaysAsynchronously = false
@@ -134,11 +134,11 @@ public final class SuggestPostAccessoryPanelNode: AccessoryPanelNode {
                     let updatedText = NSMutableAttributedString(attributedString: text)
                     updatedText.addAttribute(.foregroundColor, value: theme.chat.inputPanel.panelControlAccentColor, range: NSRange(location: 0, length: updatedText.length))
                     return .text(updatedText)
-                case let .icon(icon):
+                case let .icon(icon, offset):
                     if let iconImage = generateTintedImage(image: icon, color: theme.chat.inputPanel.panelControlAccentColor) {
-                        return .icon(iconImage)
+                        return .icon(iconImage, offset)
                     } else {
-                        return .icon(icon)
+                        return .icon(icon, offset)
                     }
                 }
             }

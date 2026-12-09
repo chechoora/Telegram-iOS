@@ -53,6 +53,16 @@ public final class RoundedRectangle: Component {
     public final class View: UIImageView {
         var component: RoundedRectangle?
         
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            // A drawn shape (a background, a badge plate): never read by VoiceOver.
+            self.accessibilityElementsHidden = true
+        }
+        
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+        
         func update(component: RoundedRectangle, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
             let size = component.size ?? availableSize
             if self.component != component {
@@ -78,6 +88,7 @@ public final class RoundedRectangle: Component {
                             context.fillEllipse(in: CGRect(origin: CGPoint(), size: imageSize).insetBy(dx: stroke, dy: stroke))
                         }
                     }
+                    
                     self.image = UIGraphicsGetImageFromCurrentImageContext()?.stretchableImage(withLeftCapWidth: Int(cornerRadius), topCapHeight: Int(cornerRadius))
                     UIGraphicsEndImageContext()
                 } else if component.colors.count > 1 {
@@ -117,7 +128,7 @@ public final class RoundedRectangle: Component {
     }
     
     public func makeView() -> View {
-        return View()
+        return View(frame: CGRect())
     }
     
     public func update(view: View, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
@@ -169,6 +180,8 @@ public final class FilledRoundedRectangleComponent: Component {
         
         override init(frame: CGRect) {
             super.init(frame: frame)
+            // A drawn shape: never read by VoiceOver.
+            self.accessibilityElementsHidden = true
         }
         
         required init?(coder: NSCoder) {
@@ -192,7 +205,7 @@ public final class FilledRoundedRectangleComponent: Component {
                 }
             } else {
                 if component.smoothCorners {
-                    let size = CGSize(width: cornerRadius * 2.0 + 10.0, height: cornerRadius * 2.0 + 10.0)
+                    let size = CGSize(width: cornerRadius * 2.0 + 8.0, height: cornerRadius * 2.0 + 8.0)
                     if let cornerImage = self.cornerImage, cornerImage.size == size {
                     } else {
                         self.cornerImage = generateImage(size, rotatedContext: { size, context in
@@ -224,7 +237,7 @@ public final class FilledRoundedRectangleComponent: Component {
             let cornerRadius: CGFloat
             switch component.cornerRadius {
             case let .value(value):
-                cornerRadius = value
+                cornerRadius = min(value, availableSize.width * 0.5, availableSize.height * 0.5)
             case .minEdge:
                 cornerRadius = min(availableSize.width, availableSize.height) * 0.5
             }

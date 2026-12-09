@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
@@ -16,11 +15,13 @@ import ComponentDisplayAdapters
 import ItemListPeerItem
 import ItemListUI
 import ChatListHeaderComponent
+import NavigationBarComponent
 import PlainButtonComponent
 import MultilineTextComponent
 import SearchBarNode
 import BalancedTextComponent
 import ChatListSearchItemHeader
+import SideColumnLayout
 
 final class MiniAppListScreenComponent: Component {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
@@ -113,7 +114,7 @@ final class MiniAppListScreenComponent: Component {
         }
     }
     
-    private final class ContentListNode: ListView {
+    private final class ContentListNode: ListViewImpl {
         weak var parentView: View?
         let context: AccountContext
         var presentationData: PresentationData
@@ -180,6 +181,11 @@ final class MiniAppListScreenComponent: Component {
         private var emptySearchState: ComponentView<Empty>?
         
         private let navigationBarView = ComponentView<Empty>()
+
+        /// The chat-list-style header, for navigation transitions.
+        var navigationTransitionHeader: ChatListNavigationBar.View? {
+            return self.navigationBarView.view as? ChatListNavigationBar.View
+        }
         private var navigationHeight: CGFloat?
         
         private let sectionHeader = ComponentView<Empty>()
@@ -227,10 +233,11 @@ final class MiniAppListScreenComponent: Component {
                 return
             }
             
-            if let peerInfoScreen = component.context.sharedContext.makePeerInfoController(context: component.context, updatedPresentationData: nil, peer: peer._asPeer(), mode: .generic, avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
+            component.context.sharedContext.pushPeerInfoController(context: component.context, peer: peer, source: controller, push: { [weak controller] peerInfoScreen in
+                // `.modal` before the push.
                 peerInfoScreen.navigationPresentation = .modal
-                controller.push(peerInfoScreen)
-            }
+                controller?.push(peerInfoScreen)
+            })
         }
         
         private func updateNavigationBar(
@@ -240,23 +247,22 @@ final class MiniAppListScreenComponent: Component {
             size: CGSize,
             insets: UIEdgeInsets,
             statusBarHeight: CGFloat,
+            trailingButtonsInset: CGFloat,
             isModal: Bool,
             transition: ComponentTransition,
             deferScrollApplication: Bool
         ) -> CGFloat {
-            let rightButtons: [AnyComponentWithIdentity<NavigationButtonComponentEnvironment>] = []
+            let rightButtons: [NavigationBarComponent.Button] = []
             
             let titleText: String = strings.MiniAppList_Title
             
-            let closeTitle: String = strings.Common_Close
             let headerContent: ChatListHeaderComponent.Content? = ChatListHeaderComponent.Content(
                 title: titleText,
-                navigationBackTitle: nil,
                 titleComponent: nil,
                 chatListTitle: nil,
-                leftButton: isModal ? AnyComponentWithIdentity(id: "close", component: AnyComponent(NavigationButtonComponent(
-                    content: .text(title: closeTitle, isBold: false),
-                    pressed: { [weak self] _ in
+                leftButton: isModal ? NavigationBarComponent.Button(id: "close",
+                    content: .icon(imageName: "Navigation/Close"),
+                    action: { [weak self] _ in
                         guard let self else {
                             return
                         }
@@ -264,10 +270,9 @@ final class MiniAppListScreenComponent: Component {
                             self.environment?.controller()?.dismiss()
                         }
                     }
-                ))) : nil,
+                ) : nil,
                 rightButtons: rightButtons,
-                backTitle: isModal ? nil : strings.Common_Back,
-                backPressed: { [weak self] in
+                backPressed: isModal ? nil : { [weak self] in
                     guard let self else {
                         return
                     }
@@ -285,15 +290,18 @@ final class MiniAppListScreenComponent: Component {
                     theme: theme,
                     strings: strings,
                     statusBarHeight: statusBarHeight,
-                    sideInset: insets.left,
-                    isSearchActive: self.isSearchDisplayControllerActive,
-                    isSearchEnabled: true,
+                    leftInset: insets.left,
+                    rightInset: insets.right,
+                    trailingButtonsInset: trailingButtonsInset,
+                    search: ChatListNavigationBar.Search(isEnabled: true),
+                    activeSearch: self.isSearchDisplayControllerActive ? ChatListNavigationBar.ActiveSearch(isExternal: false) : nil,
                     primaryContent: headerContent,
                     secondaryContent: nil,
                     secondaryTransition: 0.0,
                     storySubscriptions: nil,
                     storiesIncludeHidden: false,
                     uploadProgress: [:],
+                    headerPanels: nil,
                     tabsNode: nil,
                     tabsNodeIsSearch: false,
                     accessoryPanelContainer: nil,
@@ -309,17 +317,24 @@ final class MiniAppListScreenComponent: Component {
                     openStatusSetup: { _ in
                     },
                     allowAutomaticOrder: {
-                    }
+                    },
+                    // iPhone Duo: the back and icon buttons go into the side strip, as the chat list's do.
+                    sideColumn: pushedScreenSideColumnRegion(layout: self.environment?.controller()?.currentlyAppliedLayout)
                 )),
                 environment: {},
                 containerSize: size
             )
             
+            // iPhone Duo: when the side insets differ (one is the side strip) the title keeps to the band the rows below
+            // lay out in; equal insets keep the old full-width header.
+            let sectionHeaderInsetsDiffer = insets.left != insets.right
             let sectionHeaderSize = self.sectionHeader.update(
                 transition: transition,
                 component: AnyComponent(ListHeaderComponent(
                     theme: theme,
-                    title: strings.MiniAppList_ListSectionHeader
+                    title: strings.MiniAppList_ListSectionHeader,
+                    leftInset: sectionHeaderInsetsDiffer ? insets.left : 0.0,
+                    rightInset: sectionHeaderInsetsDiffer ? insets.right : 0.0
                 )),
                 environment: {},
                 containerSize: CGSize(width: size.width, height: 1000.0)
@@ -443,6 +458,7 @@ final class MiniAppListScreenComponent: Component {
                 size: availableSize,
                 insets: environment.safeInsets,
                 statusBarHeight: statusBarHeight,
+                trailingButtonsInset: environment.navigationBarTrailingButtonsInset,
                 isModal: isModal,
                 transition: transition,
                 deferScrollApplication: true
@@ -460,8 +476,9 @@ final class MiniAppListScreenComponent: Component {
                     let searchBarTheme = SearchBarNodeTheme(theme: environment.theme, hasSeparator: false)
                     searchBarNode = SearchBarNode(
                         theme: searchBarTheme,
+                        presentationTheme: environment.theme,
                         strings: environment.strings,
-                        fieldStyle: .modern,
+                        fieldStyle: .glass,
                         displayBackground: false
                     )
                     searchBarNode.placeholderString = NSAttributedString(string: environment.strings.Common_Search, font: Font.regular(17.0), textColor: searchBarTheme.placeholder)
@@ -503,12 +520,16 @@ final class MiniAppListScreenComponent: Component {
                         let timingFunction: String
                         switch curve {
                         case .easeInOut:
-                            timingFunction = CAMediaTimingFunctionName.easeOut.rawValue
+                            timingFunction = CAMediaTimingFunctionName.easeInEaseOut.rawValue
+                        case .easeIn:
+                            timingFunction = CAMediaTimingFunctionName.easeIn.rawValue
                         case .linear:
                             timingFunction = CAMediaTimingFunctionName.linear.rawValue
                         case .spring:
                             timingFunction = kCAMediaTimingFunctionSpring
                         case .custom:
+                            timingFunction = kCAMediaTimingFunctionSpring
+                        case .bounce:
                             timingFunction = kCAMediaTimingFunctionSpring
                         }
                         
@@ -530,7 +551,7 @@ final class MiniAppListScreenComponent: Component {
                 contentListNode = ContentListNode(parentView: self, context: component.context)
                 self.contentListNode = contentListNode
                 
-                contentListNode.visibleContentOffsetChanged = { [weak self] offset in
+                contentListNode.visibleContentOffsetChanged = { [weak self] offset, _ in
                     guard let self else {
                         return
                     }
@@ -592,6 +613,10 @@ final class MiniAppListScreenComponent: Component {
                     emptySearchState = ComponentView()
                     self.emptySearchState = emptySearchState
                 }
+                // Centred in the band between the side insets when they differ (iPhone Duo's side strip), as the list
+                // rows are; equal insets keep the full width.
+                let emptySearchStateBandMinX: CGFloat = environment.safeInsets.left != environment.safeInsets.right ? environment.safeInsets.left : 0.0
+                let emptySearchStateBandWidth: CGFloat = environment.safeInsets.left != environment.safeInsets.right ? availableSize.width - environment.safeInsets.left - environment.safeInsets.right : availableSize.width
                 let emptySearchStateSize = emptySearchState.update(
                     transition: .immediate,
                     component: AnyComponent(BalancedTextComponent(
@@ -600,11 +625,11 @@ final class MiniAppListScreenComponent: Component {
                         maximumNumberOfLines: 0
                     )),
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - 16.0 * 2.0, height: availableSize.height)
+                    containerSize: CGSize(width: emptySearchStateBandWidth - 16.0 * 2.0, height: availableSize.height)
                 )
                 var emptySearchStateBottomInset = listBottomInset
                 emptySearchStateBottomInset = max(emptySearchStateBottomInset, environment.inputHeight)
-                let emptySearchStateFrame = CGRect(origin: CGPoint(x: floor((availableSize.width - emptySearchStateSize.width) * 0.5), y: navigationHeight + floor((availableSize.height - emptySearchStateBottomInset - navigationHeight) * 0.5)), size: emptySearchStateSize)
+                let emptySearchStateFrame = CGRect(origin: CGPoint(x: emptySearchStateBandMinX + floor((emptySearchStateBandWidth - emptySearchStateSize.width) * 0.5), y: navigationHeight + floor((availableSize.height - emptySearchStateBottomInset - navigationHeight) * 0.5)), size: emptySearchStateSize)
                 if let emptySearchStateView = emptySearchState.view {
                     if emptySearchStateView.superview == nil {
                         if let navigationBarComponentView = self.navigationBarView.view {
@@ -659,6 +684,14 @@ final class MiniAppListScreenComponent: Component {
 }
 
 public final class MiniAppListScreen: ViewControllerComponentContainer {
+
+    /// Draws its own header (no Display bar); it takes part in navigation transitions itself.
+    override public var navigationBarTransitionSource: NavigationBarTransitionSource? {
+        guard self.isNodeLoaded else {
+            return nil
+        }
+        return (self.node.hostView.componentView as? MiniAppListScreenComponent.View)?.navigationTransitionHeader
+    }
     public final class InitialData: MiniAppListScreenInitialData {
         let recommendedAppPeers: [EnginePeer]
         
@@ -739,20 +772,32 @@ public final class MiniAppListScreen: ViewControllerComponentContainer {
 private final class ListHeaderComponent: Component {
     let theme: PresentationTheme
     let title: String
-    
+    let leftInset: CGFloat
+    let rightInset: CGFloat
+
     init(
         theme: PresentationTheme,
-        title: String
+        title: String,
+        leftInset: CGFloat,
+        rightInset: CGFloat
     ) {
         self.theme = theme
         self.title = title
+        self.leftInset = leftInset
+        self.rightInset = rightInset
     }
-    
+
     static func ==(lhs: ListHeaderComponent, rhs: ListHeaderComponent) -> Bool {
         if lhs.theme !== rhs.theme {
             return false
         }
         if lhs.title != rhs.title {
+            return false
+        }
+        if lhs.leftInset != rhs.leftInset {
+            return false
+        }
+        if lhs.rightInset != rhs.rightInset {
             return false
         }
         return true
@@ -776,7 +821,7 @@ private final class ListHeaderComponent: Component {
                 self.backgroundColor = component.theme.chatList.sectionHeaderFillColor
             }
             
-            let insets = UIEdgeInsets(top: 7.0, left: 16.0, bottom: 7.0, right: 16.0)
+            let insets = UIEdgeInsets(top: 7.0, left: 16.0 + component.leftInset, bottom: 7.0, right: 16.0 + component.rightInset)
             
             let titleString = component.title
             

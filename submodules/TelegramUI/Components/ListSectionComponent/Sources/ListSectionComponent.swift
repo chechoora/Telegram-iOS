@@ -7,7 +7,21 @@ import DynamicCornerRadiusView
 
 public protocol ListSectionComponentChildView: AnyObject {
     var customUpdateIsHighlighted: ((Bool) -> Void)? { get set }
+    var enumerateSiblings: (((UIView) -> Void) -> Void)? { get set }
     var separatorInset: CGFloat { get }
+    var separatorAlpha: CGFloat { get }
+}
+
+public extension ListSectionComponentChildView {
+    var separatorAlpha: CGFloat {
+        return 1.0
+    }
+}
+
+// Swipe surfaces fade both bordering separators without relaying out the section.
+public protocol ListSectionComponentChildRevealView: ListSectionComponentChildView {
+    var revealOptionsSeparatorAlpha: CGFloat { get }
+    var revealOptionsSeparatorAlphaUpdated: (() -> Void)? { get set }
 }
 
 public final class ListSectionContentView: UIView {
@@ -41,23 +55,29 @@ public final class ListSectionContentView: UIView {
     
     public final class Configuration {
         public let theme: PresentationTheme
+        public let style: ListSectionComponent.Style
         public let isModal: Bool
         public let displaySeparators: Bool
         public let extendsItemHighlightToSection: Bool
         public let background: ListSectionComponent.Background
+        public let backgroundColor: UIColor?
         
         public init(
             theme: PresentationTheme,
+            style: ListSectionComponent.Style = .legacy,
             isModal: Bool = false,
             displaySeparators: Bool,
             extendsItemHighlightToSection: Bool,
-            background: ListSectionComponent.Background
+            background: ListSectionComponent.Background,
+            backgroundColor: UIColor? = nil
         ) {
             self.theme = theme
+            self.style = style
             self.isModal = isModal
             self.displaySeparators = displaySeparators
             self.extendsItemHighlightToSection = extendsItemHighlightToSection
             self.background = background
+            self.backgroundColor = backgroundColor
         }
     }
     
@@ -79,6 +99,7 @@ public final class ListSectionContentView: UIView {
     public var automaticallyLayoutExternalContentBackgroundView = true
     
     public var itemViews: [AnyHashable: ItemView] = [:]
+    private var orderedItemIds: [AnyHashable] = []
     private var highlightedItemId: AnyHashable?
     
     private var configuration: Configuration?
@@ -120,7 +141,7 @@ public final class ListSectionContentView: UIView {
                 backgroundColor = configuration.theme.list.itemHighlightedBackgroundColor
             } else {
                 transition = .easeInOut(duration: 0.2)
-                backgroundColor = configuration.isModal ? configuration.theme.list.itemModalBlocksBackgroundColor : configuration.theme.list.itemBlocksBackgroundColor
+                backgroundColor = configuration.backgroundColor ?? (configuration.isModal ? configuration.theme.list.itemModalBlocksBackgroundColor : configuration.theme.list.itemBlocksBackgroundColor)
             }
             
             self.externalContentBackgroundView.updateColor(color: backgroundColor, transition: transition)
@@ -133,9 +154,30 @@ public final class ListSectionContentView: UIView {
             }
         }
     }
+
+    private func revealSeparatorAlpha(at index: Int) -> CGFloat {
+        var alpha: CGFloat = 1.0
+        for adjacentIndex in index ... min(index + 1, self.orderedItemIds.count - 1) {
+            if let view = self.itemViews[self.orderedItemIds[adjacentIndex]]?.contents.view as? ListSectionComponentChildRevealView {
+                alpha = min(alpha, view.revealOptionsSeparatorAlpha)
+            }
+        }
+        return alpha
+    }
+
+    private func updateRevealSeparatorAlphas() {
+        guard let configuration = self.configuration else { return }
+        for (index, id) in self.orderedItemIds.enumerated() {
+            guard let itemView = self.itemViews[id] else { continue }
+            let baseAlpha = (itemView.contents.view as? ListSectionComponentChildView)?.separatorAlpha ?? 1.0
+            let alpha = configuration.displaySeparators && index != self.orderedItemIds.count - 1 ? baseAlpha * self.revealSeparatorAlpha(at: index) : 0.0
+            ComponentTransition.immediate.setAlpha(layer: itemView.separatorLayer, alpha: alpha)
+        }
+    }
     
     public func update(configuration: Configuration, width: CGFloat, leftInset: CGFloat, readyItems: [ReadyItem], transition: ComponentTransition) -> UpdateResult {
         self.configuration = configuration
+        self.orderedItemIds = readyItems.map(\.id)
         
         switch configuration.background {
         case .all, .range:
@@ -148,9 +190,25 @@ public final class ListSectionContentView: UIView {
         if self.highlightedItemId != nil && configuration.extendsItemHighlightToSection {
             backgroundColor = configuration.theme.list.itemHighlightedBackgroundColor
         } else {
-            backgroundColor = configuration.isModal ? configuration.theme.list.itemModalBlocksBackgroundColor : configuration.theme.list.itemBlocksBackgroundColor
+            if let customBackgroundColor = configuration.backgroundColor {
+                backgroundColor = customBackgroundColor
+            } else if case .plain = configuration.style {
+                backgroundColor = configuration.theme.list.plainBackgroundColor
+            } else {
+                backgroundColor = configuration.isModal ? configuration.theme.list.itemModalBlocksBackgroundColor : configuration.theme.list.itemBlocksBackgroundColor
+            }
         }
         self.externalContentBackgroundView.updateColor(color: backgroundColor, transition: transition)
+        
+        let cornerRadius: CGFloat
+        switch configuration.style {
+        case .glass:
+            cornerRadius = 26.0
+        case .legacy:
+            cornerRadius = 11.0
+        case .plain:
+            cornerRadius = 0.0
+        }
         
         var innerContentHeight: CGFloat = 0.0
         var validItemIds: [AnyHashable] = []
@@ -179,14 +237,32 @@ public final class ListSectionContentView: UIView {
                             }
                             self.updateHighlightedItem(itemId: isHighlighted ? itemId : nil)
                         }
+                        itemComponentView.enumerateSiblings = { [weak self, weak itemComponentView] f in
+                            guard let self, let itemComponentView else {
+                                return
+                            }
+                            for (_, itemView) in self.itemViews {
+                                if let otherItemView = itemView.contents.view, otherItemView !== itemComponentView {
+                                    f(otherItemView)
+                                }
+                            }
+                        }
+                    }
+                    if let itemComponentView = itemComponentView as? ListSectionComponentChildRevealView {
+                        itemComponentView.revealOptionsSeparatorAlphaUpdated = { [weak self] in
+                            self?.updateRevealSeparatorAlphas()
+                        }
                     }
                 }
                 var separatorInset: CGFloat = 0.0
+                var itemSeparatorAlpha: CGFloat = 1.0
+                let separatorRightInset: CGFloat = [.glass, .plain].contains(configuration.style) ? 16.0 : 0.0
                 if let itemComponentView = itemComponentView as? ListSectionComponentChildView {
                     separatorInset = itemComponentView.separatorInset
+                    itemSeparatorAlpha = itemComponentView.separatorAlpha
                 }
                 
-                let itemSeparatorFrame = CGRect(origin: CGPoint(x: separatorInset, y: itemFrame.maxY - UIScreenPixel), size: CGSize(width: width - separatorInset, height: UIScreenPixel))
+                let itemSeparatorFrame = CGRect(origin: CGPoint(x: separatorInset, y: itemFrame.maxY - UIScreenPixel), size: CGSize(width: width - separatorInset - separatorRightInset, height: UIScreenPixel))
                 
                 if isAdded && itemComponentView is ListSubSectionComponent.View {
                     readyItem.itemView.frame = itemFrame
@@ -215,7 +291,7 @@ public final class ListSectionContentView: UIView {
                 let separatorAlpha: CGFloat
                 if configuration.displaySeparators {
                     if index != readyItems.count - 1 {
-                        separatorAlpha = 1.0
+                        separatorAlpha = itemSeparatorAlpha * self.revealSeparatorAlpha(at: index)
                     } else {
                         separatorAlpha = 0.0
                     }
@@ -232,6 +308,7 @@ public final class ListSectionContentView: UIView {
         for (id, itemView) in self.itemViews {
             if !validItemIds.contains(id) {
                 removedItemIds.append(id)
+                (itemView.contents.view as? ListSectionComponentChildRevealView)?.revealOptionsSeparatorAlphaUpdated = nil
                 
                 if let itemComponentView = itemView.contents.view, itemComponentView is ListSubSectionComponent.View {
                     itemView.clipsToBounds = true
@@ -264,18 +341,18 @@ public final class ListSectionContentView: UIView {
         
         let backgroundFrame: CGRect
         var backgroundAlpha: CGFloat = 1.0
-        var contentCornerRadius: CGFloat = 11.0
+        var contentCornerRadius: CGFloat = cornerRadius
         switch configuration.background {
         case let .none(clipped):
             backgroundFrame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: size)
             backgroundAlpha = 0.0
-            self.externalContentBackgroundView.update(size: backgroundFrame.size, corners: DynamicCornerRadiusView.Corners(minXMinY: 11.0, maxXMinY: 11.0, minXMaxY: 11.0, maxXMaxY: 11.0), transition: transition)
+            self.externalContentBackgroundView.update(size: backgroundFrame.size, corners: DynamicCornerRadiusView.Corners(minXMinY: cornerRadius, maxXMinY: cornerRadius, minXMaxY: cornerRadius, maxXMaxY: cornerRadius), transition: transition)
             if !clipped {
                 contentCornerRadius = 0.0
             }
         case .all:
             backgroundFrame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: size)
-            self.externalContentBackgroundView.update(size: backgroundFrame.size, corners: DynamicCornerRadiusView.Corners(minXMinY: 11.0, maxXMinY: 11.0, minXMaxY: 11.0, maxXMaxY: 11.0), transition: transition)
+            self.externalContentBackgroundView.update(size: backgroundFrame.size, corners: DynamicCornerRadiusView.Corners(minXMinY: cornerRadius, maxXMinY: cornerRadius, minXMaxY: cornerRadius, maxXMaxY: cornerRadius), transition: transition)
         case let .range(from, corners):
             if let itemView = self.itemViews[from], itemView.frame.minY < size.height {
                 backgroundFrame = CGRect(origin: CGPoint(x: 0.0, y: itemView.frame.minY), size: CGSize(width: size.width, height: size.height - itemView.frame.minY))
@@ -300,14 +377,30 @@ public final class ListSectionContentView: UIView {
 public final class ListSectionComponent: Component {
     public typealias ChildView = ListSectionComponentChildView
     
+    public final class TransitionHint {
+        public let forceUpdate: Bool
+        
+        public init(forceUpdate: Bool) {
+            self.forceUpdate = forceUpdate
+        }
+    }
+    
     public enum Background: Equatable {
         case none(clipped: Bool)
         case all
         case range(from: AnyHashable, corners: DynamicCornerRadiusView.Corners)
     }
     
+    public enum Style {
+        case glass
+        case legacy
+        case plain
+    }
+    
     public let theme: PresentationTheme
+    public let style: Style
     public let background: Background
+    public let backgroundColor: UIColor?
     public let header: AnyComponent<Empty>?
     public let footer: AnyComponent<Empty>?
     public let items: [AnyComponentWithIdentity<Empty>]
@@ -317,7 +410,9 @@ public final class ListSectionComponent: Component {
     
     public init(
         theme: PresentationTheme,
+        style: Style = .legacy,
         background: Background = .all,
+        backgroundColor: UIColor? = nil,
         header: AnyComponent<Empty>?,
         footer: AnyComponent<Empty>?,
         items: [AnyComponentWithIdentity<Empty>],
@@ -326,7 +421,9 @@ public final class ListSectionComponent: Component {
         extendsItemHighlightToSection: Bool = false
     ) {
         self.theme = theme
+        self.style = style
         self.background = background
+        self.backgroundColor = backgroundColor
         self.header = header
         self.footer = footer
         self.items = items
@@ -339,7 +436,13 @@ public final class ListSectionComponent: Component {
         if lhs.theme !== rhs.theme {
             return false
         }
+        if lhs.style != rhs.style {
+            return false
+        }
         if lhs.background != rhs.background {
+            return false
+        }
+        if lhs.backgroundColor != rhs.backgroundColor {
             return false
         }
         if lhs.header != rhs.header {
@@ -392,8 +495,51 @@ public final class ListSectionComponent: Component {
             return self.contentView.itemViews[id]?.contents.view
         }
         
+        /// What `applyTextAccessibility` last described for the header and the footer.
+        private var headerAccessibilitySource: (component: AnyComponent<Empty>, view: UIView)?
+        private var footerAccessibilitySource: (component: AnyComponent<Empty>, view: UIView)?
+        
+        /// A header or footer shows text and VoiceOver reads it as one element, a header with the `.header` trait. A view
+        /// that holds something interactive (a link, a button) is left as it is.
+        fileprivate static func applyTextAccessibility(to view: UIView, traits: UIAccessibilityTraits) {
+            // A text with links ("… Invite >") is one element too: activating it follows its link, and with several
+            // links each is a custom action named by its words.
+            if let textView = view as? ImmediateTextView, textView.tapAttributeAction != nil {
+                let links = textView.accessibilityLinks()
+                textView.isAccessibilityElement = true
+                textView.accessibilityLabel = textView.accessibilityDisplayedText
+                textView.accessibilityTraits = links.isEmpty ? traits : traits.union(.link)
+                if links.count > 1 {
+                    textView.accessibilityCustomActions = links.map { link in
+                        return UIAccessibilityCustomAction(name: link.text, actionHandler: { [weak textView] _ in
+                            guard let textView, let tapAttributeAction = textView.tapAttributeAction else {
+                                return false
+                            }
+                            tapAttributeAction(link.attributes, link.index)
+                            return true
+                        })
+                    }
+                } else {
+                    textView.accessibilityCustomActions = nil
+                }
+                return
+            }
+            let content = view.accessibilityDisplayedContent()
+            if content.hasInteractiveContent || content.texts.isEmpty {
+                return
+            }
+            view.isAccessibilityElement = true
+            view.accessibilityLabel = content.texts.joined(separator: "\n")
+            view.accessibilityTraits = traits
+        }
+        
         func update(component: ListSectionComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
             self.component = component
+            
+            var forceUpdate = false
+            if let hint = transition.userData(TransitionHint.self) {
+                forceUpdate = hint.forceUpdate
+            }
             
             let headerSideInset: CGFloat = 16.0
             
@@ -421,11 +567,17 @@ public final class ListSectionComponent: Component {
                         self.addSubview(headerView)
                     }
                     headerTransition.setFrame(view: headerView, frame: CGRect(origin: CGPoint(x: headerSideInset, y: contentHeight), size: headerSize))
+                    // Only when the header content or view changes, not on every update.
+                    if self.headerAccessibilitySource?.component != headerValue || self.headerAccessibilitySource?.view !== headerView {
+                        self.headerAccessibilitySource = (headerValue, headerView)
+                        View.applyTextAccessibility(to: headerView, traits: .header)
+                    }
                 }
                 contentHeight += headerSize.height
             } else {
                 if let header = self.header {
                     self.header = nil
+                    self.headerAccessibilitySource = nil
                     header.view?.removeFromSuperview()
                 }
             }
@@ -450,6 +602,7 @@ public final class ListSectionComponent: Component {
                     transition: itemTransition,
                     component: item.component,
                     environment: {},
+                    forceUpdate: forceUpdate,
                     containerSize: CGSize(width: availableSize.width, height: availableSize.height)
                 )
                 
@@ -464,10 +617,12 @@ public final class ListSectionComponent: Component {
             let contentResult = self.contentView.update(
                 configuration: ListSectionContentView.Configuration(
                     theme: component.theme,
+                    style: component.style,
                     isModal: component.isModal,
                     displaySeparators: component.displaySeparators,
                     extendsItemHighlightToSection: component.extendsItemHighlightToSection,
-                    background: component.background
+                    background: component.background,
+                    backgroundColor: component.backgroundColor
                 ),
                 width: availableSize.width,
                 leftInset: 0.0,
@@ -504,18 +659,23 @@ public final class ListSectionComponent: Component {
                     containerSize: CGSize(width: availableSize.width - headerSideInset * 2.0, height: availableSize.height)
                 )
                 if contentHeight != 0.0 {
-                    contentHeight += 7.0
+                    contentHeight += 8.0 - UIScreenPixel
                 }
                 if let footerView = footer.view {
                     if footerView.superview == nil {
                         self.addSubview(footerView)
                     }
                     footerTransition.setFrame(view: footerView, frame: CGRect(origin: CGPoint(x: headerSideInset, y: contentHeight), size: footerSize))
+                    if self.footerAccessibilitySource?.component != footerValue || self.footerAccessibilitySource?.view !== footerView {
+                        self.footerAccessibilitySource = (footerValue, footerView)
+                        View.applyTextAccessibility(to: footerView, traits: .staticText)
+                    }
                 }
                 contentHeight += footerSize.height
             } else {
                 if let footer = self.footer {
                     self.footer = nil
+                    self.footerAccessibilitySource = nil
                     footer.view?.removeFromSuperview()
                 }
             }
@@ -581,6 +741,7 @@ public final class ListSubSectionComponent: Component {
         private var component: ListSubSectionComponent?
         
         public var customUpdateIsHighlighted: ((Bool) -> Void)?
+        public var enumerateSiblings: (((UIView) -> Void) -> Void)?
         public var separatorInset: CGFloat = 0.0
         
         public override init(frame: CGRect) {
@@ -638,6 +799,7 @@ public final class ListSubSectionComponent: Component {
             let contentResult = self.contentView.update(
                 configuration: ListSectionContentView.Configuration(
                     theme: component.theme,
+                    style: .legacy,
                     isModal: component.isModal,
                     displaySeparators: component.displaySeparators,
                     extendsItemHighlightToSection: false,
@@ -670,4 +832,3 @@ public final class ListSubSectionComponent: Component {
         return view.update(component: self, availableSize: availableSize, state: state, environment: environment, transition: transition)
     }
 }
-

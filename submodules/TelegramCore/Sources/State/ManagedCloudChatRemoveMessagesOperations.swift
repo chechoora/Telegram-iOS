@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 
@@ -65,7 +65,24 @@ private func withTakenOperation(postbox: Postbox, peerId: PeerId, tagLocalIndex:
     } |> switchToLatest
 }
 
-func managedCloudChatRemoveMessagesOperations(postbox: Postbox, network: Network, stateManager: AccountStateManager) -> Signal<Void, NoError> {
+/// On the core path (the Lean sync core on, in the main app: `mainApp`; the share extension and Siri keep this loop, A5)
+/// the entries go to the outbox's machine, each of a peer in order (append, M6b); otherwise each runs here.
+func managedCloudChatRemoveMessagesOperations(postbox: Postbox, network: Network, stateManager: AccountStateManager, mainApp: Bool = true) -> Signal<Void, NoError> {
+    if mainApp && stateManager.usesLeanSyncCore {
+        return syncCoreOutboxLoop(postbox: postbox, stateManager: stateManager, tag: .cloudRemove, runner: SyncCoreOutboxRunner(pick: .oldest, run: { transaction, entries, _, attempt in
+            guard let entry = entries.first, let peer = transaction.getPeer(entry.peerId) else {
+                return .complete()
+            }
+            if let operation = entry.contents as? CloudChatRemoveMessagesOperation {
+                return removeMessages(postbox: postbox, network: network, stateManager: stateManager, peer: peer, operation: operation, once: attempt)
+            } else if let operation = entry.contents as? CloudChatRemoveChatOperation {
+                return removeChat(transaction: transaction, postbox: postbox, network: network, stateManager: stateManager, peer: peer, operation: operation, once: attempt)
+            } else if let operation = entry.contents as? CloudChatClearHistoryOperation {
+                return _internal_clearHistory(transaction: transaction, postbox: postbox, network: network, stateManager: stateManager, peer: peer, operation: operation, once: attempt)
+            }
+            return .complete()
+        }))
+    }
     return Signal { _ in
         let helper = Atomic<ManagedCloudChatRemoveMessagesOperationsHelper>(value: ManagedCloudChatRemoveMessagesOperationsHelper())
         
@@ -125,7 +142,7 @@ func managedCloudChatRemoveMessagesOperations(postbox: Postbox, network: Network
     }
 }
 
-private func removeMessages(postbox: Postbox, network: Network, stateManager: AccountStateManager, peer: Peer, operation: CloudChatRemoveMessagesOperation) -> Signal<Void, NoError> {
+private func removeMessages(postbox: Postbox, network: Network, stateManager: AccountStateManager, peer: Peer, operation: CloudChatRemoveMessagesOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
     var isScheduled = false
     var isQuickReply = false
     for id in operation.messageIds {
@@ -143,7 +160,7 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
             var signal: Signal<Void, NoError> = .complete()
             for s in stride(from: 0, to: operation.messageIds.count, by: 100) {
                 let ids = Array(operation.messageIds[s ..< min(s + 100, operation.messageIds.count)])
-                let partSignal = network.request(Api.functions.messages.deleteScheduledMessages(peer: inputPeer, id: ids.map { $0.id }))
+                let partSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteScheduledMessages(peer: inputPeer, id: ids.map { $0.id })), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteScheduledMessages" })
                     |> map { result -> Api.Updates? in
                         return result
                     }
@@ -169,7 +186,7 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
             var signal: Signal<Void, NoError> = .complete()
             for s in stride(from: 0, to: operation.messageIds.count, by: 100) {
                 let ids = Array(operation.messageIds[s ..< min(s + 100, operation.messageIds.count)])
-                let partSignal = network.request(Api.functions.messages.deleteQuickReplyMessages(shortcutId: Int32(clamping: threadId), id: ids.map(\.id)))
+                let partSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteQuickReplyMessages(shortcutId: Int32(clamping: threadId), id: ids.map(\.id))), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteQuickReplyMessages" })
                     |> map { result -> Api.Updates? in
                         return result
                     }
@@ -195,7 +212,7 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
             var signal: Signal<Void, NoError> = .complete()
             for s in stride(from: 0, to: operation.messageIds.count, by: 100) {
                 let ids = Array(operation.messageIds[s ..< min(s + 100, operation.messageIds.count)])
-                let partSignal = network.request(Api.functions.channels.deleteMessages(channel: inputChannel, id: ids.map { $0.id }))
+                let partSignal = requestRetryingTransientErrors(network.request(Api.functions.channels.deleteMessages(channel: inputChannel, id: ids.map { $0.id })), once: once, logTag: "CloudChatRemoveMessages", describe: { "channels.deleteMessages" })
                 |> map { result -> Api.messages.AffectedMessages? in
                     return result
                 }
@@ -205,7 +222,8 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
                 |> mapToSignal { result -> Signal<Void, NoError> in
                     if let result = result {
                         switch result {
-                        case let .affectedMessages(pts, ptsCount):
+                        case let .affectedMessages(affectedMessagesData):
+                            let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
                             stateManager.addUpdateGroups([.updateChannelPts(channelId: peer.id.id._internalGetInt64Value(), pts: pts, ptsCount: ptsCount)])
                         }
                     }
@@ -230,7 +248,7 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
         var signal: Signal<Void, NoError> = .complete()
         for s in stride(from: 0, to: operation.messageIds.count, by: 100) {
             let ids = Array(operation.messageIds[s ..< min(s + 100, operation.messageIds.count)])
-            let partSignal = network.request(Api.functions.messages.deleteMessages(flags: flags, id: ids.map { $0.id }))
+            let partSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteMessages(flags: flags, id: ids.map { $0.id })), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteMessages" })
                 |> map { result -> Api.messages.AffectedMessages? in
                     return result
                 }
@@ -240,13 +258,14 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
                 |> mapToSignal { result -> Signal<Void, NoError> in
                     if let result = result {
                         switch result {
-                        case let .affectedMessages(pts, ptsCount):
+                        case let .affectedMessages(affectedMessagesData):
+                            let (pts, ptsCount) = (affectedMessagesData.pts, affectedMessagesData.ptsCount)
                             stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
                         }
                     }
                     return .complete()
             }
-            
+
             signal = signal
             |> then(partSignal)
         }
@@ -254,22 +273,22 @@ private func removeMessages(postbox: Postbox, network: Network, stateManager: Ac
     }
 }
 
-private func removeChat(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, peer: Peer, operation: CloudChatRemoveChatOperation) -> Signal<Void, NoError> {
+private func removeChat(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, peer: Peer, operation: CloudChatRemoveChatOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
     if peer.id.namespace == Namespaces.Peer.CloudChannel {
         if let inputChannel = apiInputChannel(peer) {
             let signal: Signal<Api.Updates, MTRpcError>
             if operation.deleteGloballyIfPossible {
-                signal = network.request(Api.functions.channels.deleteChannel(channel: inputChannel))
+                signal = requestRetryingTransientErrors(network.request(Api.functions.channels.deleteChannel(channel: inputChannel)), once: once, logTag: "CloudChatRemoveMessages", describe: { "channels.deleteChannel" })
                 |> `catch` { _ -> Signal<Api.Updates, MTRpcError> in
-                    return network.request(Api.functions.channels.leaveChannel(channel: inputChannel))
+                    return requestRetryingTransientErrors(network.request(Api.functions.channels.leaveChannel(channel: inputChannel)), once: once, logTag: "CloudChatRemoveMessages", describe: { "channels.leaveChannel" })
                 }
             } else {
-                signal = network.request(Api.functions.channels.leaveChannel(channel: inputChannel))
+                signal = requestRetryingTransientErrors(network.request(Api.functions.channels.leaveChannel(channel: inputChannel)), once: once, logTag: "CloudChatRemoveMessages", describe: { "channels.leaveChannel" })
             }
             
             let reportSignal: Signal<Api.Bool, NoError>
             if let inputPeer = apiInputPeer(peer), operation.reportChatSpam {
-                reportSignal = network.request(Api.functions.messages.reportSpam(peer: inputPeer))
+                reportSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.reportSpam(peer: inputPeer)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.reportSpam" })
                 |> `catch` { _ -> Signal<Api.Bool, NoError> in
                     return .single(.boolFalse)
                 }
@@ -296,7 +315,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
     } else if peer.id.namespace == Namespaces.Peer.CloudGroup {
         let deleteUser: Signal<Void, NoError>
         if operation.deleteGloballyIfPossible {
-            deleteUser = network.request(Api.functions.messages.deleteChat(chatId: peer.id.id._internalGetInt64Value()))
+            deleteUser = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteChat(chatId: peer.id.id._internalGetInt64Value())), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteChat" })
             |> `catch` { _ in
                 return .single(.boolFalse)
             }
@@ -304,7 +323,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
                 return .complete()
             }
         } else {
-            deleteUser = network.request(Api.functions.messages.deleteChatUser(flags: 0, chatId: peer.id.id._internalGetInt64Value(), userId: Api.InputUser.inputUserSelf))
+            deleteUser = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteChatUser(flags: 0, chatId: peer.id.id._internalGetInt64Value(), userId: Api.InputUser.inputUserSelf)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteChatUser" })
                 |> map { result -> Api.Updates? in
                     return result
                 }
@@ -320,7 +339,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
         }
         let reportSignal: Signal<Void, NoError>
         if let inputPeer = apiInputPeer(peer), operation.reportChatSpam {
-            reportSignal = network.request(Api.functions.messages.reportSpam(peer: inputPeer))
+            reportSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.reportSpam(peer: inputPeer)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.reportSpam" })
             |> mapToSignal { _ -> Signal<Void, MTRpcError> in
                 return .complete()
             }
@@ -332,7 +351,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
         }
         let deleteMessages: Signal<Void, NoError>
         if let inputPeer = apiInputPeer(peer), let topMessageId = operation.topMessageId ?? transaction.getTopPeerMessageId(peerId: peer.id, namespace: Namespaces.Message.Cloud) {
-            deleteMessages = requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: topMessageId.id, justClear: false, minTimestamp: nil, maxTimestamp: nil, type: operation.deleteGloballyIfPossible ? .forEveryone : .forLocalPeer)
+            deleteMessages = requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: topMessageId.id, justClear: false, minTimestamp: nil, maxTimestamp: nil, type: operation.deleteGloballyIfPossible ? .forEveryone : .forLocalPeer, once: once)
         } else {
             deleteMessages = .complete()
         }
@@ -346,7 +365,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
         if let inputPeer = apiInputPeer(peer) {
             let reportSignal: Signal<Void, NoError>
             if let inputPeer = apiInputPeer(peer), operation.reportChatSpam {
-                reportSignal = network.request(Api.functions.messages.reportSpam(peer: inputPeer))
+                reportSignal = requestRetryingTransientErrors(network.request(Api.functions.messages.reportSpam(peer: inputPeer)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.reportSpam" })
                 |> mapToSignal { _ -> Signal<Void, MTRpcError> in
                     return .complete()
                 }
@@ -356,7 +375,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
             } else {
                 reportSignal = .complete()
             }
-            return requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: operation.topMessageId?.id ?? Int32.max - 1, justClear: false, minTimestamp: nil, maxTimestamp: nil, type: operation.deleteGloballyIfPossible ? .forEveryone : .forLocalPeer)
+            return requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: operation.topMessageId?.id ?? Int32.max - 1, justClear: false, minTimestamp: nil, maxTimestamp: nil, type: operation.deleteGloballyIfPossible ? .forEveryone : .forLocalPeer, once: once)
             |> then(reportSignal)
             |> then(postbox.transaction { transaction -> Void in
                 _internal_clearHistory(transaction: transaction, mediaBox: postbox.mediaBox, peerId: peer.id, threadId: nil, namespaces: .not(Namespaces.Message.allNonRegular))
@@ -369,7 +388,7 @@ private func removeChat(transaction: Transaction, postbox: Postbox, network: Net
     }
 }
 
-private func requestClearHistory(postbox: Postbox, network: Network, stateManager: AccountStateManager, inputPeer: Api.InputPeer, maxId: Int32, justClear: Bool, minTimestamp: Int32?, maxTimestamp: Int32?, type: CloudChatClearHistoryType) -> Signal<Void, NoError> {
+private func requestClearHistory(postbox: Postbox, network: Network, stateManager: AccountStateManager, inputPeer: Api.InputPeer, maxId: Int32, justClear: Bool, minTimestamp: Int32?, maxTimestamp: Int32?, type: CloudChatClearHistoryType, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
     var flags: Int32 = 0
     if justClear {
         flags |= 1 << 0
@@ -386,7 +405,7 @@ private func requestClearHistory(postbox: Postbox, network: Network, stateManage
         flags |= 1 << 3
         updatedMaxId = 0
     }
-    let signal = network.request(Api.functions.messages.deleteHistory(flags: flags, peer: inputPeer, maxId: updatedMaxId, minDate: minTimestamp, maxDate: maxTimestamp))
+    let signal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteHistory(flags: flags, peer: inputPeer, maxId: updatedMaxId, minDate: minTimestamp, maxDate: maxTimestamp)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteHistory" })
     |> map { result -> Api.messages.AffectedHistory? in
         return result
     }
@@ -396,7 +415,8 @@ private func requestClearHistory(postbox: Postbox, network: Network, stateManage
     |> mapToSignal { result -> Signal<Void, Bool> in
         if let result = result {
             switch result {
-                case let .affectedHistory(pts, ptsCount, offset):
+                case let .affectedHistory(affectedHistoryData):
+                    let (pts, ptsCount, offset) = (affectedHistoryData.pts, affectedHistoryData.ptsCount, affectedHistoryData.offset)
                     stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
                     if offset == 0 {
                         return .fail(true)
@@ -414,14 +434,14 @@ private func requestClearHistory(postbox: Postbox, network: Network, stateManage
     }
 }
 
-private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, peer: Peer, operation: CloudChatClearHistoryOperation) -> Signal<Void, NoError> {
+private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, network: Network, stateManager: AccountStateManager, peer: Peer, operation: CloudChatClearHistoryOperation, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
     if peer.id.namespace == Namespaces.Peer.CloudGroup || peer.id.namespace == Namespaces.Peer.CloudUser {
         if case .quickReplyMessages = operation.type {
             guard let threadId = operation.threadId else {
                 return .complete()
             }
             
-            let signal = network.request(Api.functions.messages.deleteQuickReplyShortcut(shortcutId: Int32(clamping: threadId)))
+            let signal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteQuickReplyShortcut(shortcutId: Int32(clamping: threadId))), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteQuickReplyShortcut" })
             |> map { result -> Api.Bool? in
                 return result
             }
@@ -453,7 +473,7 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                     flags |= 1 << 3
                     updatedMaxId = 0
                 }
-                let signal = network.request(Api.functions.messages.deleteSavedHistory(flags: flags, parentPeer: nil, peer: inputSubPeer, maxId: updatedMaxId, minDate: operation.minTimestamp, maxDate: operation.maxTimestamp))
+                let signal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteSavedHistory(flags: flags, parentPeer: nil, peer: inputSubPeer, maxId: updatedMaxId, minDate: operation.minTimestamp, maxDate: operation.maxTimestamp)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteSavedHistory" })
                 |> map { result -> Api.messages.AffectedHistory? in
                     return result
                 }
@@ -463,7 +483,8 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                 |> mapToSignal { result -> Signal<Void, Bool> in
                     if let result = result {
                         switch result {
-                        case let .affectedHistory(pts, ptsCount, offset):
+                        case let .affectedHistory(affectedHistoryData):
+                            let (pts, ptsCount, offset) = (affectedHistoryData.pts, affectedHistoryData.ptsCount, affectedHistoryData.offset)
                             stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
                             if offset == 0 {
                                 return .fail(true)
@@ -479,13 +500,38 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                 |> `catch` { _ -> Signal<Void, NoError> in
                     return .complete()
                 }
+            } else if let threadId = operation.threadId {
+                guard let inputPeer = apiInputPeer(peer) else {
+                    return .complete()
+                }
+                return requestRetryingTransientErrors(network.request(Api.functions.messages.deleteTopicHistory(peer: inputPeer, topMsgId: Int32(clamping: threadId))), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteTopicHistory" })
+                |> map(Optional.init)
+                |> `catch` { _ -> Signal<Api.messages.AffectedHistory?, NoError> in
+                    return .single(nil)
+                }
+                |> mapToSignal { result -> Signal<Void, NoError> in
+                    if let result = result {
+                        switch result {
+                        case let .affectedHistory(affectedHistoryData):
+                            let (pts, ptsCount) = (affectedHistoryData.pts, affectedHistoryData.ptsCount)
+                            stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
+                            return .complete()
+                        }
+                    } else {
+                        return .complete()
+                    }
+                }
             } else {
-                return requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: operation.topMessageId.id, justClear: true, minTimestamp: operation.minTimestamp, maxTimestamp: operation.maxTimestamp, type: operation.type)
+                return requestClearHistory(postbox: postbox, network: network, stateManager: stateManager, inputPeer: inputPeer, maxId: operation.topMessageId.id, justClear: true, minTimestamp: operation.minTimestamp, maxTimestamp: operation.maxTimestamp, type: operation.type, once: once)
             }
         } else {
             return .complete()
         }
-    } else if peer.id.namespace == Namespaces.Peer.CloudChannel, let inputChannel = apiInputChannel(peer) {
+    } else if peer.id.namespace == Namespaces.Peer.CloudChannel {
+        // As for a user or group without an input peer above: a channel with no access hash cannot be asked about.
+        guard let inputChannel = apiInputChannel(peer) else {
+            return .complete()
+        }
         if operation.minTimestamp != nil {
             return .complete()
         } else {
@@ -509,7 +555,7 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                         updatedMaxId = 0
                     }
                     flags |= 1 << 0
-                    let signal = network.request(Api.functions.messages.deleteSavedHistory(flags: flags, parentPeer: inputPeer, peer: inputSubPeer, maxId: updatedMaxId, minDate: operation.minTimestamp, maxDate: operation.maxTimestamp))
+                    let signal = requestRetryingTransientErrors(network.request(Api.functions.messages.deleteSavedHistory(flags: flags, parentPeer: inputPeer, peer: inputSubPeer, maxId: updatedMaxId, minDate: operation.minTimestamp, maxDate: operation.maxTimestamp)), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteSavedHistory" })
                     |> map { result -> Api.messages.AffectedHistory? in
                         return result
                     }
@@ -519,7 +565,8 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                     |> mapToSignal { result -> Signal<Void, Bool> in
                         if let result = result {
                             switch result {
-                            case let .affectedHistory(pts, ptsCount, offset):
+                            case let .affectedHistory(affectedHistoryData):
+                                let (pts, ptsCount, offset) = (affectedHistoryData.pts, affectedHistoryData.ptsCount, affectedHistoryData.offset)
                                 stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
                                 if offset == 0 {
                                     return .fail(true)
@@ -536,7 +583,10 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                         return .complete()
                     }
                 } else {
-                    return network.request(Api.functions.channels.deleteTopicHistory(channel: inputChannel, topMsgId: Int32(clamping: threadId)))
+                    guard let inputPeer = apiInputPeer(peer) else {
+                        return .complete()
+                    }
+                    return requestRetryingTransientErrors(network.request(Api.functions.messages.deleteTopicHistory(peer: inputPeer, topMsgId: Int32(clamping: threadId))), once: once, logTag: "CloudChatRemoveMessages", describe: { "messages.deleteTopicHistory" })
                     |> map(Optional.init)
                     |> `catch` { _ -> Signal<Api.messages.AffectedHistory?, NoError> in
                         return .single(nil)
@@ -552,7 +602,7 @@ private func _internal_clearHistory(transaction: Transaction, postbox: Postbox, 
                 if operation.type == .forEveryone {
                     flags |= 1 << 0
                 }
-                return network.request(Api.functions.channels.deleteHistory(flags: flags, channel: inputChannel, maxId: operation.topMessageId.id))
+                return requestRetryingTransientErrors(network.request(Api.functions.channels.deleteHistory(flags: flags, channel: inputChannel, maxId: operation.topMessageId.id)), once: once, logTag: "CloudChatRemoveMessages", describe: { "channels.deleteHistory" })
                 |> map(Optional.init)
                 |> `catch` { _ -> Signal<Api.Updates?, NoError> in
                     return .single(nil)

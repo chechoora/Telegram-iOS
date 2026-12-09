@@ -17,10 +17,25 @@ import InviteLinksUI
 import UndoUI
 import TelegramCallsUI
 import TelegramUIPreferences
+import SideColumnLayout
 
 public enum CallListControllerMode {
     case tab
     case navigation
+}
+
+public enum CallListEntryTag: ItemListItemTag, Equatable {
+    case edit
+    case showTab
+    case missed
+
+    public func isEqual(to other: ItemListItemTag) -> Bool {
+        if let other = other as? CallListEntryTag, self == other {
+            return true
+        } else {
+            return false
+        }
+    }
 }
 
 private final class DeleteAllButtonNode: ASDisplayNode {
@@ -43,7 +58,7 @@ private final class DeleteAllButtonNode: ASDisplayNode {
         self.buttonNode.addSubnode(self.titleNode)
         self.contentNode.contentNode.addSubnode(self.buttonNode)
         
-        self.titleNode.attributedText = NSAttributedString(string: presentationData.strings.CallList_DeleteAll, font: Font.regular(17.0), textColor: presentationData.theme.rootController.navigationBar.accentTextColor)
+        self.titleNode.attributedText = NSAttributedString(string: presentationData.strings.CallList_DeleteAll, font: Font.medium(17.0), textColor: presentationData.theme.chat.inputPanel.panelControlColor)
         
         //self.buttonNode.addTarget(self, action: #selector(self.buttonPressed), forControlEvents: .touchUpInside)
     }
@@ -54,9 +69,10 @@ private final class DeleteAllButtonNode: ASDisplayNode {
     
     override public func calculateSizeThatFits(_ constrainedSize: CGSize) -> CGSize {
         let titleSize = self.titleNode.updateLayout(constrainedSize)
-        self.titleNode.frame = CGRect(origin: CGPoint(), size: titleSize)
-        self.buttonNode.frame = CGRect(origin: CGPoint(), size: titleSize)
-        return titleSize
+        let size = CGSize(width: 10.0 * 2.0 + titleSize.width, height: 44.0)
+        self.titleNode.frame = CGRect(origin: CGPoint(x: 10.0, y: floorToScreenPixels((size.height - titleSize.height) * 0.5)), size: titleSize)
+        self.buttonNode.frame = CGRect(origin: CGPoint(), size: size)
+        return size
     }
     
     override public func layout() {
@@ -67,6 +83,8 @@ private final class DeleteAllButtonNode: ASDisplayNode {
         self.contentNode.contentRect = CGRect(origin: CGPoint(), size: size)
     }
 }
+
+
 
 public final class CallListController: TelegramBaseController {
     private var controllerNode: CallListControllerNode {
@@ -80,6 +98,7 @@ public final class CallListController: TelegramBaseController {
     
     private let context: AccountContext
     private let mode: CallListControllerMode
+    private let focusOnItemTag: CallListEntryTag?
     
     private var presentationData: PresentationData
     private var presentationDataDisposable: Disposable?
@@ -90,27 +109,35 @@ public final class CallListController: TelegramBaseController {
     
     private var isEmpty: Bool?
     private var editingMode: Bool = false
+    /// iPhone Duo: the tab's side strip region, and whether the new-call button sits there instead of the bar.
+    private var currentSideColumn: SideColumnRegion?
+    private var callButtonInSideColumn: Bool = false
     
     private let createActionDisposable = MetaDisposable()
     private let clearDisposable = MetaDisposable()
     private var createConferenceCallDisposable: Disposable?
     
-    public init(context: AccountContext, mode: CallListControllerMode) {
+    public init(
+        context: AccountContext,
+        mode: CallListControllerMode,
+        focusOnItemTag: CallListEntryTag? = nil
+    ) {
         self.context = context
         self.mode = mode
+        self.focusOnItemTag = focusOnItemTag
+        
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
         self.segmentedTitleView = ItemListControllerSegmentedTitleView(theme: self.presentationData.theme, segments: [self.presentationData.strings.Calls_All, self.presentationData.strings.Calls_Missed], selectedIndex: 0)
         
-        super.init(context: context, navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentationData), mediaAccessoryPanelVisibility: .none, locationBroadcastPanelSource: .none, groupCallPanelSource: .none)
+        super.init(context: context, navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentationData))
         
         self.tabBarItemContextActionType = .always
         
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
         
         if case .tab = self.mode {
-            //self.navigationItem.rightBarButtonItem = UIBarButtonItem(image: PresentationResourcesRootController.navigationCallIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.callPressed))
-            self.navigationItem.rightBarButtonItem = nil
+            self.navigationItem.rightBarButtonItem = self.tabCallBarButtonItem()
             
             let icon: UIImage?
             if useSpecialTabBarIcons() {
@@ -187,23 +214,23 @@ public final class CallListController: TelegramBaseController {
                 if let isEmpty = self.isEmpty, isEmpty {
                 } else {
                     if self.editingMode {
-                        self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Done, style: .done, target: self, action: #selector(self.donePressed))
+                        self.navigationItem.leftBarButtonItem = self.editingDoneBarButtonItem()
                     } else {
                         self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed))
                     }
                 }
                 
-                //self.navigationItem.rightBarButtonItem = UIBarButtonItem(image: PresentationResourcesRootController.navigationCallIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.callPressed))
+                self.navigationItem.rightBarButtonItem = self.tabCallBarButtonItem()
             case .navigation:
                 if self.editingMode {
-                    self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Done, style: .done, target: self, action: #selector(self.donePressed))
+                    self.navigationItem.rightBarButtonItem = self.editingDoneBarButtonItem()
                 } else {
                     self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed))
                 }
         }
         
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
-        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData))
+        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData), transition: .immediate)
         
         if self.isNodeLoaded {
             self.controllerNode.updateThemeAndStrings(presentationData: self.presentationData)
@@ -346,8 +373,10 @@ public final class CallListController: TelegramBaseController {
                     TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)
                 )
                 |> deliverOnMainQueue).startStandalone(next: { peer in
-                    if let strongSelf = self, let peer = peer, let controller = strongSelf.context.sharedContext.makePeerInfoController(context: strongSelf.context, updatedPresentationData: nil, peer: peer._asPeer(), mode: .calls(messages: messages.map({ $0._asMessage() })), avatarInitiallyExpanded: false, fromChat: false, requestsContext: nil) {
-                        (strongSelf.navigationController as? NavigationController)?.pushViewController(controller)
+                    if let strongSelf = self, let peer = peer {
+                        strongSelf.context.sharedContext.pushPeerInfoController(context: strongSelf.context, peer: peer, mode: .calls(messages: messages), source: strongSelf, push: { [weak strongSelf] controller in
+                            (strongSelf?.navigationController as? NavigationController)?.pushViewController(controller)
+                        })
                     }
                 })
             }
@@ -359,10 +388,10 @@ public final class CallListController: TelegramBaseController {
                     if empty {
                         switch strongSelf.mode {
                             case .tab:
-                                strongSelf.navigationItem.setLeftBarButton(nil, animated: true)
-                                strongSelf.navigationItem.setRightBarButton(nil, animated: true)
+                            strongSelf.navigationItem.setLeftBarButton(nil, animated: strongSelf.controllerNode.didSetReady)
+                                strongSelf.navigationItem.setRightBarButton(nil, animated: strongSelf.controllerNode.didSetReady)
                             case .navigation:
-                                strongSelf.navigationItem.setRightBarButton(nil, animated: true)
+                                strongSelf.navigationItem.setRightBarButton(nil, animated: strongSelf.controllerNode.didSetReady)
                         }
                     } else {
                         var pressedImpl: (() -> Void)?
@@ -379,25 +408,24 @@ public final class CallListController: TelegramBaseController {
                         switch strongSelf.mode {
                             case .tab:
                                 if strongSelf.editingMode {
-                                    strongSelf.navigationItem.setLeftBarButton(UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Done, style: .done, target: strongSelf, action: #selector(strongSelf.donePressed)), animated: true)
-                                    strongSelf.navigationItem.setRightBarButton(UIBarButtonItem(customDisplayNode: buttonNode), animated: true)
+                                    strongSelf.navigationItem.setLeftBarButton(strongSelf.editingDoneBarButtonItem(), animated: strongSelf.controllerNode.didSetReady)
+                                    strongSelf.navigationItem.setRightBarButton(strongSelf.deleteAllBarButtonItem(buttonNode), animated: strongSelf.controllerNode.didSetReady)
                                     strongSelf.navigationItem.rightBarButtonItem?.setCustomAction({
                                         pressedImpl?()
                                     })
                                 } else {
-                                    strongSelf.navigationItem.setLeftBarButton(UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Edit, style: .plain, target: strongSelf, action: #selector(strongSelf.editPressed)), animated: true)
-                                    //strongSelf.navigationItem.setRightBarButton(UIBarButtonItem(image: PresentationResourcesRootController.navigationCallIcon(strongSelf.presentationData.theme), style: .plain, target: self, action: #selector(strongSelf.callPressed)), animated: true)
-                                    strongSelf.navigationItem.setRightBarButton(nil, animated: true)
+                                    strongSelf.navigationItem.setLeftBarButton(UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Edit, style: .plain, target: strongSelf, action: #selector(strongSelf.editPressed)), animated: strongSelf.controllerNode.didSetReady)
+                                    strongSelf.navigationItem.setRightBarButton(strongSelf.tabCallBarButtonItem(), animated: strongSelf.controllerNode.didSetReady)
                                 }
                             case .navigation:
                                 if strongSelf.editingMode {
-                                    strongSelf.navigationItem.setLeftBarButton(UIBarButtonItem(customDisplayNode: buttonNode), animated: true)
+                                    strongSelf.navigationItem.setLeftBarButton(strongSelf.deleteAllBarButtonItem(buttonNode), animated: strongSelf.controllerNode.didSetReady)
                                     strongSelf.navigationItem.leftBarButtonItem?.setCustomAction({
                                         pressedImpl?()
                                     })
-                                    strongSelf.navigationItem.setRightBarButton(UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Done, style: .done, target: strongSelf, action: #selector(strongSelf.donePressed)), animated: true)
+                                    strongSelf.navigationItem.setRightBarButton(strongSelf.editingDoneBarButtonItem(), animated: strongSelf.controllerNode.didSetReady)
                                 } else {
-                                    strongSelf.navigationItem.setRightBarButton(UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Edit, style: .plain, target: strongSelf, action: #selector(strongSelf.editPressed)), animated: true)
+                                    strongSelf.navigationItem.setRightBarButton(UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Edit, style: .plain, target: strongSelf, action: #selector(strongSelf.editPressed)), animated: strongSelf.controllerNode.didSetReady)
                                 }
                         }
                     }
@@ -407,11 +435,10 @@ public final class CallListController: TelegramBaseController {
             if let strongSelf = self {
                 strongSelf.callPressed()
             }
-        })
+        }, focusOnItemTag: self.focusOnItemTag)
         
         if case .navigation = self.mode {
             self.controllerNode.navigationBar = self.navigationBar
-            self.navigationBar?.updateBackgroundAlpha(0.0, transition: .immediate)
         }
         
         self.controllerNode.startNewCall = { [weak self] in
@@ -419,12 +446,55 @@ public final class CallListController: TelegramBaseController {
         }
         self._ready.set(self.controllerNode.ready)
         self.displayNodeDidLoad()
+        
+        switch self.focusOnItemTag {
+        case .edit:
+            self.editPressed()
+        case .missed:
+            Queue.mainQueue().after(0.1) {
+                self.segmentedTitleView.index = 1
+                self.controllerNode.updateType(.missed)
+            }
+        default:
+            break
+        }
+    }
+    
+    override public var navigationEdgeEffectExtension: CGFloat {
+        return self.controllerNode.navigationEdgeEffectExtension
     }
     
     override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
         
-        self.controllerNode.containerLayoutUpdated(layout, navigationBarHeight: self.navigationLayout(layout: layout).navigationFrame.maxY, transition: transition)
+        let navigationLayout = self.navigationLayout(layout: layout)
+        self.controllerNode.containerLayoutUpdated(layout, navigationBarHeight: navigationLayout.navigationFrame.maxY, transition: transition)
+        
+        // iPhone Duo: the tab's new-call button goes into the side strip, above the vertical tab bar.
+        var sideColumn: SideColumnRegion?
+        if case .tab = self.mode {
+            sideColumn = sideColumnRegion(layout: layout, minY: (layout.statusBarHeight ?? 0.0) + 8.0, reservedBelow: (self.parent as? TabBarController)?.verticalTabBarFrame(for: layout))
+        }
+        self.currentSideColumn = sideColumn
+        let callButtonInSideColumn = sideColumn != nil
+        if self.callButtonInSideColumn != callButtonInSideColumn {
+            self.callButtonInSideColumn = callButtonInSideColumn
+            if case .tab = self.mode, !self.editingMode {
+                self.navigationItem.setRightBarButton(self.tabCallBarButtonItem(), animated: false)
+            }
+        }
+        self.controllerNode.updateSideColumn(region: sideColumn, isHidden: self.editingMode, transition: transition)
+    }
+    
+    /// The tab's new-call button for the navigation bar: a template image, so the glass bar draws it in its
+    /// primary button colour like its other buttons; nil while the button is in iPhone Duo's side strip.
+    private func tabCallBarButtonItem() -> UIBarButtonItem? {
+        if self.callButtonInSideColumn {
+            return nil
+        }
+        let item = UIBarButtonItem(image: PresentationResourcesRootController.navigationCallIcon(self.presentationData.theme)?.withRenderingMode(.alwaysTemplate), style: .plain, target: self, action: #selector(self.callPressed))
+        item.accessibilityLabel = self.presentationData.strings.CallList_NewCall
+        return item
     }
     
     @objc func callPressed() {
@@ -486,31 +556,20 @@ public final class CallListController: TelegramBaseController {
             beginClear(true)
         })))
         
-        final class ExtractedContentSourceImpl: ContextExtractedContentSource {
-            var keepInPlace: Bool
-            let ignoreContentTouches: Bool = true
-            let blurBackground: Bool
+        final class ReferenceContentSourceImpl: ContextReferenceContentSource {
+            private let sourceView: UIView
             
-            private let controller: ViewController
-            private let sourceNode: ContextExtractedContentContainingNode
-            
-            init(controller: ViewController, sourceNode: ContextExtractedContentContainingNode, keepInPlace: Bool, blurBackground: Bool) {
-                self.controller = controller
-                self.sourceNode = sourceNode
-                self.keepInPlace = keepInPlace
-                self.blurBackground = blurBackground
+            init(sourceView: UIView) {
+                self.sourceView = sourceView
             }
             
-            func takeView() -> ContextControllerTakeViewInfo? {
-                return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds)
-            }
-            
-            func putBack() -> ContextControllerPutBackViewInfo? {
-                return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+            func transitionInfo() -> ContextControllerReferenceViewInfo? {
+                return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
             }
         }
     
-        let contextController = ContextController(presentationData: self.presentationData, source: .extracted(ExtractedContentSourceImpl(controller: self, sourceNode: buttonNode.contentNode, keepInPlace: false, blurBackground: false)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
+        let sourceView = self.navigationBar?.navigationButtonContextContainer(sourceView: buttonNode.view) ?? buttonNode.view
+        let contextController = makeContextController(presentationData: self.presentationData, source: .reference(ReferenceContentSourceImpl(sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
         self.presentInGlobalOverlay(contextController)
     }
     
@@ -621,6 +680,21 @@ public final class CallListController: TelegramBaseController {
         return false
     }
     
+    /// The "Delete All" node is hosted as is; the item carries its text for VoiceOver.
+    private func deleteAllBarButtonItem(_ buttonNode: DeleteAllButtonNode) -> UIBarButtonItem? {
+        let item = UIBarButtonItem(customDisplayNode: buttonNode)
+        item?.accessibilityLabel = self.presentationData.strings.CallList_DeleteAll
+        return item
+    }
+    
+    /// The Done of the Edit/Done toggle: the accent checkmark, kept in the bar's row where Edit is (on iPhone Duo it would
+    /// otherwise move into the side column).
+    private func editingDoneBarButtonItem() -> UIBarButtonItem {
+        let item = UIBarButtonItem(title: "___done", style: .done, target: self, action: #selector(self.donePressed))
+        item.staysInRow = true
+        return item
+    }
+
     @objc func editPressed() {
         self.editingMode = true
         
@@ -637,24 +711,25 @@ public final class CallListController: TelegramBaseController {
         
         switch self.mode {
             case .tab:
-                self.navigationItem.setLeftBarButton(UIBarButtonItem(title: self.presentationData.strings.Common_Done, style: .done, target: self, action: #selector(self.donePressed)), animated: true)
+                self.navigationItem.setLeftBarButton(self.editingDoneBarButtonItem(), animated: true)
                
-                self.navigationItem.setRightBarButton(UIBarButtonItem(customDisplayNode: buttonNode), animated: true)
+                self.navigationItem.setRightBarButton(self.deleteAllBarButtonItem(buttonNode), animated: true)
                 self.navigationItem.rightBarButtonItem?.setCustomAction({
                     pressedImpl?()
                 })
             case .navigation:
-                self.navigationItem.setLeftBarButton(UIBarButtonItem(customDisplayNode: buttonNode), animated: true)
+                self.navigationItem.setLeftBarButton(self.deleteAllBarButtonItem(buttonNode), animated: true)
                 self.navigationItem.leftBarButtonItem?.setCustomAction({
                     pressedImpl?()
                 })
             
-                self.navigationItem.setRightBarButton(UIBarButtonItem(title: self.presentationData.strings.Common_Done, style: .done, target: self, action: #selector(self.donePressed)), animated: true)
+                self.navigationItem.setRightBarButton(self.editingDoneBarButtonItem(), animated: true)
         }
         
         self.controllerNode.updateState { state in
             return state.withUpdatedEditing(true)
         }
+        self.controllerNode.updateSideColumn(region: self.currentSideColumn, isHidden: true, transition: .animated(duration: 0.3, curve: .easeInOut))
     }
     
     @objc func donePressed() {
@@ -662,8 +737,7 @@ public final class CallListController: TelegramBaseController {
         switch self.mode {
             case .tab:
                 self.navigationItem.setLeftBarButton(UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed)), animated: true)
-                self.navigationItem.setRightBarButton(nil, animated: true)
-                //self.navigationItem.setRightBarButton(UIBarButtonItem(image: PresentationResourcesRootController.navigationCallIcon(self.presentationData.theme), style: .plain, target: self, action: #selector(self.callPressed)), animated: true)
+                self.navigationItem.setRightBarButton(self.tabCallBarButtonItem(), animated: true)
             case .navigation:
                 self.navigationItem.setLeftBarButton(nil, animated: true)
                 self.navigationItem.setRightBarButton(UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed)), animated: true)
@@ -672,6 +746,7 @@ public final class CallListController: TelegramBaseController {
         self.controllerNode.updateState { state in
             return state.withUpdatedEditing(false).withUpdatedMessageIdWithRevealedOptions(nil)
         }
+        self.controllerNode.updateSideColumn(region: self.currentSideColumn, isHidden: false, transition: .animated(duration: 0.3, curve: .easeInOut))
     }
     
     private func call(_ peerId: EnginePeer.Id, isVideo: Bool, began: (() -> Void)? = nil) {
@@ -750,7 +825,7 @@ public final class CallListController: TelegramBaseController {
         })
     }
     
-    override public func tabBarItemContextAction(sourceNode: ContextExtractedContentContainingNode, gesture: ContextGesture) {
+    override public func tabBarItemContextAction(sourceView: ContextExtractedContentContainingView, gesture: ContextGesture) {
         var items: [ContextMenuItem] = []
         items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.Calls_StartNewCall, icon: { theme in
             return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/AddUser"), color: theme.contextMenu.primaryColor)
@@ -775,30 +850,31 @@ public final class CallListController: TelegramBaseController {
             })
         })))
         
-        let controller = ContextController(presentationData: self.presentationData, source: .extracted(CallListTabBarContextExtractedContentSource(controller: self, sourceNode: sourceNode)), items: .single(ContextController.Items(content: .list(items))), recognizer: nil, gesture: gesture)
+        let controller = makeContextController(presentationData: self.presentationData, source: .reference(CallListTabBarContextReferenceContentSource(controller: self, sourceView: sourceView)), items: .single(ContextController.Items(content: .list(items))), recognizer: nil, gesture: gesture)
         self.context.sharedContext.mainWindow?.presentInGlobalOverlay(controller)
+    }
+    
+    override public func tabBarActivateSearch() {
+        self.beginCallImpl()
     }
 }
 
-private final class CallListTabBarContextExtractedContentSource: ContextExtractedContentSource {
+private final class CallListTabBarContextReferenceContentSource: ContextReferenceContentSource {
     let keepInPlace: Bool = true
-    let ignoreContentTouches: Bool = true
-    let blurBackground: Bool = true
-    let actionsHorizontalAlignment: ContextActionsHorizontalAlignment = .center
     
     private let controller: ViewController
-    private let sourceNode: ContextExtractedContentContainingNode
+    private let sourceView: ContextExtractedContentContainingView
     
-    init(controller: ViewController, sourceNode: ContextExtractedContentContainingNode) {
+    init(controller: ViewController, sourceView: ContextExtractedContentContainingView) {
         self.controller = controller
-        self.sourceNode = sourceNode
+        self.sourceView = sourceView
     }
     
-    func takeView() -> ContextControllerTakeViewInfo? {
-        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds)
-    }
-    
-    func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        return ContextControllerReferenceViewInfo(
+            referenceView: self.sourceView.contentView,
+            contentAreaInScreenSpace: mainWindowScreenBounds,
+            actionsPosition: .top
+        )
     }
 }

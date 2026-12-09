@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
@@ -11,6 +10,7 @@ import ItemListUI
 import PresentationDataUtils
 import AccountContext
 import AlertUI
+import AlertComponent
 import PresentationDataUtils
 import NotificationSoundSelectionUI
 import TelegramStringFormatting
@@ -549,12 +549,9 @@ public func threadNotificationExceptionsScreen(context: AccountContext, peerId: 
         }
     }, removeAllExceptions: {
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-        let actionSheet = ActionSheetController(presentationData: presentationData)
-        actionSheet.setItemGroups([ActionSheetItemGroup(items: [
-            ActionSheetTextItem(title: presentationData.strings.Notification_Exceptions_DeleteAllConfirmation),
-            ActionSheetButtonItem(title: presentationData.strings.Notification_Exceptions_DeleteAll, color: .destructive, action: { [weak actionSheet] in
-                actionSheet?.dismissAnimated()
-                
+        let alertController = AlertScreen(context: context, text: presentationData.strings.Notification_Exceptions_DeleteAllConfirmation, actions: [
+            AlertScreen.Action(title: presentationData.strings.Common_Cancel),
+            AlertScreen.Action(title: presentationData.strings.Notification_Exceptions_DeleteAll, type: .defaultDestructive, action: {
                 var threadIds: [Int64] = []
                 updateState { current in
                     var current = current
@@ -565,12 +562,8 @@ public func threadNotificationExceptionsScreen(context: AccountContext, peerId: 
                 updated(stateValue.with({ $0 }).notificationExceptions)
                 let _ = context.engine.peers.removeCustomThreadNotificationSettings(peerId: peerId, threadIds: threadIds).start()
             })
-        ]), ActionSheetItemGroup(items: [
-            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                actionSheet?.dismissAnimated()
-            })
-        ])])
-        presentControllerImpl?(actionSheet, nil)
+        ])
+        presentControllerImpl?(alertController, nil)
     }, updateRevealedThreadId: { threadId in
         updateState { current in
             var current = current
@@ -614,7 +607,7 @@ public func threadNotificationExceptionsScreen(context: AccountContext, peerId: 
         if !state.notificationExceptions.isEmpty {
             if state.editing {
                 leftNavigationButton = ItemListNavigationButton(content: .none, style: .regular, enabled: false, action: {})
-                rightNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Done), style: .bold, enabled: true, action: {
+                rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: true, staysInRow: true, action: {
                     updateState { value in
                         var value = value
                         value.editing = false

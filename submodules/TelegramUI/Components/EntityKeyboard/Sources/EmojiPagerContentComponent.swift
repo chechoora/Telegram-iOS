@@ -2,10 +2,10 @@ import Foundation
 import UIKit
 import Display
 import ComponentFlow
+import EdgeEffect
 import PagerComponent
 import TelegramPresentationData
 import TelegramCore
-import Postbox
 import MultiAnimationRenderer
 import AnimationCache
 import AccountContext
@@ -20,7 +20,8 @@ import StickerResources
 import AppBundle
 import UndoUI
 import AudioToolbox
-import SolidRoundedButtonComponent
+import ButtonComponent
+import LottieComponent
 import EmojiTextAttachmentView
 import EmojiStatusComponent
 import TelegramNotices
@@ -38,8 +39,8 @@ public struct EmojiComponentReactionItem: Equatable {
 
 public final class EntityKeyboardAnimationData: Equatable {
     public enum Id: Hashable {
-        case file(MediaId)
-        case stickerPackThumbnail(ItemCollectionId)
+        case file(EngineMedia.Id)
+        case stickerPackThumbnail(EngineItemCollectionId)
         case gift(String)
     }
     
@@ -126,7 +127,7 @@ public final class EntityKeyboardAnimationData: Equatable {
         var file: TelegramMediaFile?
         var color: UIColor?
         for attribute in gift.attributes {
-            if case let .model(_, fileValue, _) = attribute {
+            if case let .model(_, fileValue, _, _) = attribute {
                 file = fileValue
             } else if case let .backdrop(_, _, innerColor, outerColor, _, _, _) = attribute {
                 color = UIColor(rgb: UInt32(bitPattern: innerColor))
@@ -233,11 +234,16 @@ public final class EmojiPagerContentComponent: Component {
     
     public final class ExternalBackground {
         public let effectContainerView: UIView?
+        /// The host shows the tint layers (`effectContainerView`) as vibrancy in the dark theme as well, so there the
+        /// group titles and the search field draw only a faint base over it. Otherwise they are opaque in the dark theme.
+        public let isVibrantInDarkTheme: Bool
         
         public init(
-            effectContainerView: UIView?
+            effectContainerView: UIView?,
+            isVibrantInDarkTheme: Bool = false
         ) {
             self.effectContainerView = effectContainerView
+            self.isVibrantInDarkTheme = isVibrantInDarkTheme
         }
     }
     
@@ -255,7 +261,7 @@ public final class EmojiPagerContentComponent: Component {
         public let openFeatured: (() -> Void)?
         public let openSearch: () -> Void
         public let addGroupAction: (AnyHashable, Bool, Bool) -> Void
-        public let clearGroup: (AnyHashable) -> Void
+        public let clearGroup: (AnyHashable, UIView, CGRect) -> Void
         public let editAction: (AnyHashable) -> Void
         public let pushController: (ViewController) -> Void
         public let presentController: (ViewController) -> Void
@@ -266,7 +272,8 @@ public final class EmojiPagerContentComponent: Component {
         public let updateScrollingToItemGroup: () -> Void
         public let externalCancel: (() -> Void)?
         public let onScroll: () -> Void
-        public let chatPeerId: PeerId?
+        public let loadMore: (() -> Void)?
+        public let chatPeerId: EnginePeer.Id?
         public let peekBehavior: EmojiContentPeekBehavior?
         public let customLayout: CustomLayout?
         public let externalBackground: ExternalBackground?
@@ -277,6 +284,10 @@ public final class EmojiPagerContentComponent: Component {
         public let scrollingStickersGridPromise = ValuePromise<Bool>(false)
         public let stateContext: StateContext?
         public let addImage: (() -> Void)?
+        /// VoiceOver: the grid's items and group titles become elements (emoji named by their emoji, the chosen one
+        /// `.selected`, activation = the tap's item action). Off unless a host turns it on: the chat's emoji and
+        /// sticker input share this component and keeps its earlier tree until the chat's own pass.
+        public var exposesItemsToAccessibility: Bool = false
         
         public init(
             performItemAction: @escaping (AnyHashable, Item, UIView, CGRect, CALayer, Bool) -> Void,
@@ -285,7 +296,7 @@ public final class EmojiPagerContentComponent: Component {
             openFeatured: (() -> Void)?,
             openSearch: @escaping () -> Void,
             addGroupAction: @escaping (AnyHashable, Bool, Bool) -> Void,
-            clearGroup: @escaping (AnyHashable) -> Void,
+            clearGroup: @escaping (AnyHashable, UIView, CGRect) -> Void,
             editAction: @escaping (AnyHashable) -> Void,
             pushController: @escaping (ViewController) -> Void,
             presentController: @escaping (ViewController) -> Void,
@@ -296,7 +307,8 @@ public final class EmojiPagerContentComponent: Component {
             updateScrollingToItemGroup: @escaping () -> Void,
             externalCancel: (() -> Void)? = nil,
             onScroll: @escaping () -> Void,
-            chatPeerId: PeerId?,
+            loadMore: (() -> Void)? = nil,
+            chatPeerId: EnginePeer.Id?,
             peekBehavior: EmojiContentPeekBehavior?,
             customLayout: CustomLayout?,
             externalBackground: ExternalBackground?,
@@ -324,6 +336,7 @@ public final class EmojiPagerContentComponent: Component {
             self.updateScrollingToItemGroup = updateScrollingToItemGroup
             self.externalCancel = externalCancel
             self.onScroll = onScroll
+            self.loadMore = loadMore
             self.chatPeerId = chatPeerId
             self.peekBehavior = peekBehavior
             self.customLayout = customLayout
@@ -610,6 +623,12 @@ public final class EmojiPagerContentComponent: Component {
         }
     }
     
+    public enum MaskEdgeMode {
+        case none
+        case fade
+        case clip
+    }
+    
     public let id: AnyHashable
     public let context: AccountContext
     public let avatarPeer: EnginePeer?
@@ -620,9 +639,11 @@ public final class EmojiPagerContentComponent: Component {
     public let contentItemGroups: [ItemGroup]
     public let itemLayoutType: ItemLayoutType
     public let itemContentUniqueId: ContentId?
+    public let canLoadMore: Bool
     public let searchState: SearchState
     public let warpContentsOnEdges: Bool
     public let hideBackground: Bool
+    public let maskEdge: MaskEdgeMode
     public let displaySearchWithPlaceholder: String?
     public let searchCategories: EmojiSearchCategories?
     public let searchInitiallyHidden: Bool
@@ -633,6 +654,7 @@ public final class EmojiPagerContentComponent: Component {
     public let enableLongPress: Bool
     public let selectedItems: Set<AnyHashable>
     public let customTintColor: UIColor?
+    public let selectedItemOrder: [AnyHashable: Int]?
     
     public init(
         id: AnyHashable,
@@ -645,9 +667,11 @@ public final class EmojiPagerContentComponent: Component {
         contentItemGroups: [ItemGroup],
         itemLayoutType: ItemLayoutType,
         itemContentUniqueId: ContentId?,
+        canLoadMore: Bool = false,
         searchState: SearchState,
         warpContentsOnEdges: Bool,
         hideBackground: Bool,
+        maskEdge: MaskEdgeMode,
         displaySearchWithPlaceholder: String?,
         searchCategories: EmojiSearchCategories?,
         searchInitiallyHidden: Bool,
@@ -657,7 +681,8 @@ public final class EmojiPagerContentComponent: Component {
         emptySearchResults: EmptySearchResults?,
         enableLongPress: Bool,
         selectedItems: Set<AnyHashable>,
-        customTintColor: UIColor?
+        customTintColor: UIColor?,
+        selectedItemOrder: [AnyHashable: Int]? = nil
     ) {
         self.id = id
         self.context = context
@@ -669,9 +694,11 @@ public final class EmojiPagerContentComponent: Component {
         self.contentItemGroups = contentItemGroups
         self.itemLayoutType = itemLayoutType
         self.itemContentUniqueId = itemContentUniqueId
+        self.canLoadMore = canLoadMore
         self.searchState = searchState
         self.warpContentsOnEdges = warpContentsOnEdges
         self.hideBackground = hideBackground
+        self.maskEdge = maskEdge
         self.displaySearchWithPlaceholder = displaySearchWithPlaceholder
         self.searchCategories = searchCategories
         self.searchInitiallyHidden = searchInitiallyHidden
@@ -682,9 +709,10 @@ public final class EmojiPagerContentComponent: Component {
         self.enableLongPress = enableLongPress
         self.selectedItems = selectedItems
         self.customTintColor = customTintColor
+        self.selectedItemOrder = selectedItemOrder
     }
     
-    public func withUpdatedItemGroups(panelItemGroups: [ItemGroup], contentItemGroups: [ItemGroup], itemContentUniqueId: ContentId?, emptySearchResults: EmptySearchResults?, searchState: SearchState) -> EmojiPagerContentComponent {
+    public func withUpdatedItemGroups(panelItemGroups: [ItemGroup], contentItemGroups: [ItemGroup], itemContentUniqueId: ContentId?, emptySearchResults: EmptySearchResults?, searchState: SearchState, canLoadMore: Bool? = nil) -> EmojiPagerContentComponent {
         return EmojiPagerContentComponent(
             id: self.id,
             context: self.context,
@@ -696,9 +724,11 @@ public final class EmojiPagerContentComponent: Component {
             contentItemGroups: contentItemGroups,
             itemLayoutType: self.itemLayoutType,
             itemContentUniqueId: itemContentUniqueId,
+            canLoadMore: canLoadMore ?? self.canLoadMore,
             searchState: searchState,
             warpContentsOnEdges: self.warpContentsOnEdges,
             hideBackground: self.hideBackground,
+            maskEdge: self.maskEdge,
             displaySearchWithPlaceholder: self.displaySearchWithPlaceholder,
             searchCategories: self.searchCategories,
             searchInitiallyHidden: self.searchInitiallyHidden,
@@ -708,11 +738,12 @@ public final class EmojiPagerContentComponent: Component {
             emptySearchResults: emptySearchResults,
             enableLongPress: self.enableLongPress,
             selectedItems: self.selectedItems,
-            customTintColor: self.customTintColor
+            customTintColor: self.customTintColor,
+            selectedItemOrder: self.selectedItemOrder
         )
     }
     
-    public func withSelectedItems(_ selectedItems: Set<MediaId>) -> EmojiPagerContentComponent {
+    public func withSelectedItems(_ selectedItems: Set<EngineMedia.Id>) -> EmojiPagerContentComponent {
         return EmojiPagerContentComponent(
             id: self.id,
             context: self.context,
@@ -724,9 +755,11 @@ public final class EmojiPagerContentComponent: Component {
             contentItemGroups: contentItemGroups,
             itemLayoutType: self.itemLayoutType,
             itemContentUniqueId: itemContentUniqueId,
+            canLoadMore: self.canLoadMore,
             searchState: searchState,
             warpContentsOnEdges: self.warpContentsOnEdges,
             hideBackground: self.hideBackground,
+            maskEdge: self.maskEdge,
             displaySearchWithPlaceholder: self.displaySearchWithPlaceholder,
             searchCategories: self.searchCategories,
             searchInitiallyHidden: self.searchInitiallyHidden,
@@ -736,7 +769,8 @@ public final class EmojiPagerContentComponent: Component {
             emptySearchResults: emptySearchResults,
             enableLongPress: self.enableLongPress,
             selectedItems: selectedItems,
-            customTintColor: self.customTintColor
+            customTintColor: self.customTintColor,
+            selectedItemOrder: self.selectedItemOrder
         )
     }
     
@@ -752,9 +786,11 @@ public final class EmojiPagerContentComponent: Component {
             contentItemGroups: contentItemGroups,
             itemLayoutType: self.itemLayoutType,
             itemContentUniqueId: itemContentUniqueId,
+            canLoadMore: self.canLoadMore,
             searchState: searchState,
             warpContentsOnEdges: self.warpContentsOnEdges,
             hideBackground: self.hideBackground,
+            maskEdge: self.maskEdge,
             displaySearchWithPlaceholder: self.displaySearchWithPlaceholder,
             searchCategories: self.searchCategories,
             searchInitiallyHidden: self.searchInitiallyHidden,
@@ -764,7 +800,39 @@ public final class EmojiPagerContentComponent: Component {
             emptySearchResults: emptySearchResults,
             enableLongPress: self.enableLongPress,
             selectedItems: self.selectedItems,
-            customTintColor: customTintColor
+            customTintColor: customTintColor,
+            selectedItemOrder: self.selectedItemOrder
+        )
+    }
+    
+    public func withSelection(items selectedItems: Set<AnyHashable>, order selectedItemOrder: [AnyHashable: Int]?) -> EmojiPagerContentComponent {
+        return EmojiPagerContentComponent(
+            id: self.id,
+            context: self.context,
+            avatarPeer: self.avatarPeer,
+            animationCache: self.animationCache,
+            animationRenderer: self.animationRenderer,
+            inputInteractionHolder: self.inputInteractionHolder,
+            panelItemGroups: panelItemGroups,
+            contentItemGroups: contentItemGroups,
+            itemLayoutType: self.itemLayoutType,
+            itemContentUniqueId: itemContentUniqueId,
+            canLoadMore: self.canLoadMore,
+            searchState: searchState,
+            warpContentsOnEdges: self.warpContentsOnEdges,
+            hideBackground: self.hideBackground,
+            maskEdge: self.maskEdge,
+            displaySearchWithPlaceholder: self.displaySearchWithPlaceholder,
+            searchCategories: self.searchCategories,
+            searchInitiallyHidden: self.searchInitiallyHidden,
+            searchAlwaysActive: self.searchAlwaysActive,
+            searchIsPlaceholderOnly: self.searchIsPlaceholderOnly,
+            searchUnicodeEmojiOnly: self.searchUnicodeEmojiOnly,
+            emptySearchResults: emptySearchResults,
+            enableLongPress: self.enableLongPress,
+            selectedItems: selectedItems,
+            customTintColor: self.customTintColor,
+            selectedItemOrder: selectedItemOrder
         )
     }
     
@@ -802,6 +870,9 @@ public final class EmojiPagerContentComponent: Component {
         if lhs.itemContentUniqueId != rhs.itemContentUniqueId {
             return false
         }
+        if lhs.canLoadMore != rhs.canLoadMore {
+            return false
+        }
         if lhs.searchState != rhs.searchState {
             return false
         }
@@ -809,6 +880,9 @@ public final class EmojiPagerContentComponent: Component {
             return false
         }
         if lhs.hideBackground != rhs.hideBackground {
+            return false
+        }
+        if lhs.maskEdge != rhs.maskEdge {
             return false
         }
         if lhs.displaySearchWithPlaceholder != rhs.displaySearchWithPlaceholder {
@@ -836,6 +910,9 @@ public final class EmojiPagerContentComponent: Component {
             return false
         }
         if lhs.customTintColor != rhs.customTintColor {
+            return false
+        }
+        if lhs.selectedItemOrder != rhs.selectedItemOrder {
             return false
         }
         
@@ -984,8 +1061,9 @@ public final class EmojiPagerContentComponent: Component {
                 }
                 
                 let actualContentWidth = self.visibleItemSize * CGFloat(self.itemsPerRow) + self.horizontalSpacing * CGFloat(self.itemsPerRow - 1)
-                self.itemInsets.left = floorToScreenPixels((width - actualContentWidth) / 2.0)
-                self.itemInsets.right = self.itemInsets.left
+                let gridSideInsets = entityKeyboardGridSideInsets(width: width, gridWidth: actualContentWidth, leftInset: containerInsets.left, rightInset: containerInsets.right)
+                self.itemInsets.left = gridSideInsets.left
+                self.itemInsets.right = gridSideInsets.right
                 
                 self.itemInsets.top += self.customContentHeight
                 
@@ -1248,6 +1326,8 @@ public final class EmojiPagerContentComponent: Component {
         
         private final class ItemSelectionLayer: PassthroughLayer {
             let tintContainerLayer: SimpleLayer
+            private var orderBadgeLayer: SimpleLayer?
+            private var orderBadgeValue: (Int, UIColor)?
             
             override init() {
                 self.tintContainerLayer = SimpleLayer()
@@ -1255,6 +1335,97 @@ public final class EmojiPagerContentComponent: Component {
                 super.init()
                 
                 self.mirrorLayer = self.tintContainerLayer
+            }
+            
+            override func removeFromSuperlayer() {
+                self.orderBadgeLayer?.removeFromSuperlayer()
+                
+                super.removeFromSuperlayer()
+            }
+            
+            func animateIn() {
+                for layer in [self, self.tintContainerLayer] {
+                    layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
+                    layer.animateSpring(from: 0.5 as NSNumber, to: 1.0 as NSNumber, keyPath: "transform.scale", duration: 0.4)
+                }
+                if let orderBadgeLayer = self.orderBadgeLayer {
+                    ItemSelectionLayer.animateBadgeIn(orderBadgeLayer)
+                }
+            }
+
+            func animateOutAndRemove() {
+                let tintContainerLayer = self.tintContainerLayer
+                for layer in [self, tintContainerLayer] {
+                    layer.animateAlpha(from: CGFloat(layer.opacity), to: 0.0, duration: 0.2, removeOnCompletion: false)
+                    layer.animateScale(from: 1.0, to: 0.5, duration: 0.2, removeOnCompletion: false)
+                }
+                if let orderBadgeLayer = self.orderBadgeLayer {
+                    self.orderBadgeLayer = nil
+                    self.orderBadgeValue = nil
+                    ItemSelectionLayer.animateBadgeOutAndRemove(orderBadgeLayer)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: { [weak self, weak tintContainerLayer] in
+                    self?.removeFromSuperlayer()
+                    tintContainerLayer?.removeFromSuperlayer()
+                })
+            }
+
+            private static func animateBadgeIn(_ layer: CALayer) {
+                layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
+                layer.animateSpring(from: 0.01 as NSNumber, to: 1.0 as NSNumber, keyPath: "transform.scale", duration: 0.4)
+            }
+
+            private static func animateBadgeOutAndRemove(_ layer: CALayer) {
+                layer.animateAlpha(from: CGFloat(layer.opacity), to: 0.0, duration: 0.2, removeOnCompletion: false, completion: { [weak layer] _ in
+                    layer?.removeFromSuperlayer()
+                })
+                layer.animateScale(from: 1.0, to: 0.01, duration: 0.2, removeOnCompletion: false)
+            }
+
+            func updateOrderBadge(order: Int?, color: UIColor, itemFrame: CGRect, container: CALayer, animated: Bool) {
+                guard let order else {
+                    if let orderBadgeLayer = self.orderBadgeLayer {
+                        self.orderBadgeLayer = nil
+                        self.orderBadgeValue = nil
+                        if animated {
+                            ItemSelectionLayer.animateBadgeOutAndRemove(orderBadgeLayer)
+                        } else {
+                            orderBadgeLayer.removeFromSuperlayer()
+                        }
+                    }
+                    return
+                }
+                let badgeSide: CGFloat = 15.0
+                let orderBadgeLayer: SimpleLayer
+                var isNewBadge = false
+                if let current = self.orderBadgeLayer {
+                    orderBadgeLayer = current
+                } else {
+                    orderBadgeLayer = SimpleLayer()
+                    orderBadgeLayer.zPosition = 10.0
+                    self.orderBadgeLayer = orderBadgeLayer
+                    isNewBadge = true
+                }
+                if orderBadgeLayer.superlayer !== container {
+                    container.addSublayer(orderBadgeLayer)
+                }
+                if self.orderBadgeValue?.0 != order || self.orderBadgeValue?.1 != color {
+                    self.orderBadgeValue = (order, color)
+                    orderBadgeLayer.contents = generateImage(CGSize(width: badgeSide, height: badgeSide), rotatedContext: { size, context in
+                        context.clear(CGRect(origin: CGPoint(), size: size))
+                        context.setFillColor(color.cgColor)
+                        context.fillEllipse(in: CGRect(origin: CGPoint(), size: size))
+                        let string = NSAttributedString(string: "\(order)", font: Font.with(size: 10.0, design: .round, weight: .bold), textColor: .white)
+                        let stringSize = string.boundingRect(with: size, options: .usesLineFragmentOrigin, context: nil).size
+                        UIGraphicsPushContext(context)
+                        string.draw(at: CGPoint(x: floorToScreenPixels((size.width - stringSize.width) / 2.0), y: floorToScreenPixels((size.height - stringSize.height) / 2.0)))
+                        UIGraphicsPopContext()
+                    })?.cgImage
+                }
+                orderBadgeLayer.frame = CGRect(x: itemFrame.maxX - badgeSide + 4.0, y: itemFrame.minY - 4.0, width: badgeSide, height: badgeSide)
+                if isNewBadge && animated {
+                    ItemSelectionLayer.animateBadgeIn(orderBadgeLayer)
+                }
             }
             
             override func action(forKey event: String) -> CAAction? {
@@ -1357,6 +1528,191 @@ public final class EmojiPagerContentComponent: Component {
             override func touchesShouldCancel(in view: UIView) -> Bool {
                 return true
             }
+            
+            weak var accessibilityOwner: View?
+            
+            override var accessibilityElements: [Any]? {
+                get {
+                    if let elements = self.accessibilityOwner?.itemAccessibilityElements(in: self) {
+                        return elements
+                    }
+                    return super.accessibilityElements
+                } set(value) {
+                    super.accessibilityElements = value
+                }
+            }
+        }
+        
+        private final class ItemAccessibilityElement: UIAccessibilityElement {
+            var activate: (() -> Bool)?
+            var moreAction: UIAccessibilityCustomAction?
+            
+            override func accessibilityActivate() -> Bool {
+                return self.activate?() ?? false
+            }
+        }
+        
+        /// One element object per visible item, group heading and group control, kept while its key stays visible:
+        /// VoiceOver keeps its place by element identity, and walking past the edge row scrolls the grid. A scroll only
+        /// drops the ordered list; the objects are reused and updated in place when VoiceOver asks again.
+        private var itemAccessibilityElementsByKey: [EmojiKeyboardItemLayer.Key: ItemAccessibilityElement] = [:]
+        private var headerAccessibilityElementsByGroup: [AnyHashable: UIAccessibilityElement] = [:]
+        private var clearAccessibilityElementsByGroup: [AnyHashable: ItemAccessibilityElement] = [:]
+        private var cachedItemAccessibilityElements: [Any]?
+        
+        /// The visible items and group titles of the grid, row by row, plus one row beyond each edge (as ListView's
+        /// edge rows). Built only when VoiceOver asks; nil when the host has not opted in.
+        fileprivate func itemAccessibilityElements(in scrollView: UIScrollView) -> [Any]? {
+            guard let component = self.component, let inputInteraction = component.inputInteractionHolder.inputInteraction, inputInteraction.exposesItemsToAccessibility else {
+                return nil
+            }
+            if let cachedItemAccessibilityElements = self.cachedItemAccessibilityElements {
+                return cachedItemAccessibilityElements
+            }
+            let strings = component.context.sharedContext.currentPresentationData.with { $0 }.strings
+            let visibleBounds = scrollView.bounds.insetBy(dx: 0.0, dy: -60.0)
+            var entries: [(frame: CGRect, element: Any)] = []
+            
+            // The grid's own views in the scroll view (the search header, the "+N" expand buttons) keep their elements.
+            for subview in scrollView.subviews {
+                if subview is GroupHeaderLayer || subview.isHidden || subview.alpha <= 0.01 || !subview.frame.intersects(visibleBounds) {
+                    continue
+                }
+                entries.append((subview.frame, subview))
+            }
+            
+            var validHeaderIds = Set<AnyHashable>()
+            var validClearIds = Set<AnyHashable>()
+            for (groupId, groupHeader) in self.visibleGroupHeaders {
+                guard groupHeader.frame.intersects(visibleBounds), !groupHeader.isHidden, groupHeader.alpha > 0.01 else {
+                    continue
+                }
+                if let title = component.contentItemGroups.first(where: { $0.groupId == groupId })?.title, !title.isEmpty {
+                    let element: UIAccessibilityElement
+                    if let current = self.headerAccessibilityElementsByGroup[groupId] {
+                        element = current
+                    } else {
+                        element = UIAccessibilityElement(accessibilityContainer: scrollView)
+                        element.accessibilityTraits = [.staticText, .header]
+                        self.headerAccessibilityElementsByGroup[groupId] = element
+                    }
+                    validHeaderIds.insert(groupId)
+                    element.accessibilityLabel = title
+                    element.accessibilityFrameInContainerSpace = groupHeader.frame
+                    entries.append((groupHeader.frame, element))
+                }
+                // The header's own controls: its action button ("Add", "Unlock") and the clear glyph of recents.
+                if let actionButton = groupHeader.accessibilityActionButton, !actionButton.isHidden, actionButton.alpha > 0.01 {
+                    entries.append((groupHeader.convert(actionButton.frame, to: scrollView), actionButton))
+                }
+                if let clearIconLayer = groupHeader.clearIconLayer, !clearIconLayer.isHidden {
+                    let element: ItemAccessibilityElement
+                    if let current = self.clearAccessibilityElementsByGroup[groupId] {
+                        element = current
+                    } else {
+                        element = ItemAccessibilityElement(accessibilityContainer: scrollView)
+                        element.accessibilityTraits = .button
+                        self.clearAccessibilityElementsByGroup[groupId] = element
+                    }
+                    validClearIds.insert(groupId)
+                    element.accessibilityLabel = strings.WebSearch_RecentSectionClear
+                    let clearFrame = groupHeader.convert(clearIconLayer.frame, to: scrollView).insetBy(dx: -8.0, dy: -8.0)
+                    element.accessibilityFrameInContainerSpace = clearFrame
+                    element.activate = { [weak self, weak groupHeader] in
+                        guard let self, let groupHeader, let clearIconLayer = groupHeader.clearIconLayer else {
+                            return false
+                        }
+                        self.component?.inputInteractionHolder.inputInteraction?.clearGroup(groupId, groupHeader, clearIconLayer.frame)
+                        return true
+                    }
+                    entries.append((clearFrame, element))
+                }
+            }
+            
+            var validItemKeys = Set<EmojiKeyboardItemLayer.Key>()
+            for (itemKey, itemLayer) in self.visibleItemLayers {
+                guard itemLayer.frame.intersects(visibleBounds), !itemLayer.isHidden, itemLayer.opacity > 0.01, !itemLayer.displayPlaceholder else {
+                    continue
+                }
+                let item = itemLayer.item
+                let label: String?
+                var isSelected = false
+                switch item.content {
+                case let .staticEmoji(emoji):
+                    label = emoji
+                    isSelected = component.selectedItems.contains(emoji)
+                case .animation:
+                    if let itemFile = item.itemFile {
+                        label = itemFile.customEmojiAlt ?? itemFile.stickerDisplayText
+                        isSelected = component.selectedItems.contains(itemFile.fileId)
+                    } else {
+                        label = nil
+                    }
+                case let .icon(icon):
+                    switch icon {
+                    case .premiumStar:
+                        label = strings.Premium_Title
+                    case let .topic(title, _):
+                        label = title
+                    case .add:
+                        label = strings.VoiceOver_Common_Add
+                    case .stop:
+                        label = strings.VoiceOver_EmojiPicker_None
+                    }
+                }
+                guard let label, !label.isEmpty else {
+                    continue
+                }
+                let element: ItemAccessibilityElement
+                if let current = self.itemAccessibilityElementsByKey[itemKey] {
+                    element = current
+                } else {
+                    element = ItemAccessibilityElement(accessibilityContainer: scrollView)
+                    // The layer for a key can be replaced; activation looks it up when it runs.
+                    element.activate = { [weak self] in
+                        guard let self, let component = self.component, let itemLayer = self.visibleItemLayers[itemKey], !itemLayer.displayPlaceholder else {
+                            return false
+                        }
+                        component.inputInteractionHolder.inputInteraction?.performItemAction(itemKey.groupId, itemLayer.item, self, self.scrollView.convert(itemLayer.frame, to: self), itemLayer, false)
+                        return true
+                    }
+                    self.itemAccessibilityElementsByKey[itemKey] = element
+                }
+                validItemKeys.insert(itemKey)
+                element.accessibilityLabel = label
+                element.accessibilityTraits = isSelected ? [.button, .selected] : .button
+                element.accessibilityFrameInContainerSpace = itemLayer.frame
+                // The long-press path (a status's duration menu, a sticker's preview) while the gesture is on.
+                if component.enableLongPress {
+                    if element.moreAction == nil {
+                        element.moreAction = UIAccessibilityCustomAction(name: strings.Common_More, actionHandler: { [weak self] _ in
+                            guard let self, let component = self.component, component.enableLongPress, let itemLayer = self.visibleItemLayers[itemKey], !itemLayer.displayPlaceholder else {
+                                return false
+                            }
+                            component.inputInteractionHolder.inputInteraction?.performItemAction(itemKey.groupId, itemLayer.item, self, self.scrollView.convert(itemLayer.frame, to: self), itemLayer, true)
+                            return true
+                        })
+                    }
+                    element.accessibilityCustomActions = element.moreAction.flatMap { [$0] }
+                } else {
+                    element.accessibilityCustomActions = nil
+                }
+                entries.append((itemLayer.frame, element))
+            }
+            
+            self.itemAccessibilityElementsByKey = self.itemAccessibilityElementsByKey.filter { validItemKeys.contains($0.key) }
+            self.headerAccessibilityElementsByGroup = self.headerAccessibilityElementsByGroup.filter { validHeaderIds.contains($0.key) }
+            self.clearAccessibilityElementsByGroup = self.clearAccessibilityElementsByGroup.filter { validClearIds.contains($0.key) }
+            
+            entries.sort { lhs, rhs in
+                if abs(lhs.frame.minY - rhs.frame.minY) > 4.0 {
+                    return lhs.frame.minY < rhs.frame.minY
+                }
+                return lhs.frame.minX < rhs.frame.minX
+            }
+            let elements = entries.map(\.element)
+            self.cachedItemAccessibilityElements = elements
+            return elements
         }
         
         private enum VisualItemKey: Hashable {
@@ -1374,9 +1730,13 @@ public final class EmojiPagerContentComponent: Component {
         private let backgroundView: BlurredBackgroundView
         private let backgroundTintView: UIView
         private var fadingMaskLayer: FadingMaskLayer?
+        private var tintFadingMaskLayer: FadingMaskLayer?
+        private var topPanelSeparator: (colorLayer: SimpleLayer, tintLayer: SimpleLayer)?
+        private var topPanelHeight: CGFloat = 0.0
         private var vibrancyClippingView: UIView
         private var vibrancyEffectView: UIView?
         public private(set) var mirrorContentClippingView: UIView?
+        private let mirrorScrollViewClippingView: UIView
         private let mirrorContentScrollView: UIView
         private var warpView: WarpView?
         private var mirrorContentWarpView: WarpView?
@@ -1400,6 +1760,7 @@ public final class EmojiPagerContentComponent: Component {
         private var visibleGroupPremiumButtons: [AnyHashable: ComponentView<Empty>] = [:]
         private var visibleGroupExpandActionButtons: [AnyHashable: GroupExpandActionButton] = [:]
         private var expandedGroupIds: Set<AnyHashable> = Set()
+        private var requestedLoadMoreContentId: ContentId?
         private var ignoreScrolling: Bool = false
         private var keepTopPanelVisibleUntilScrollingInput: Bool = false
         
@@ -1427,6 +1788,13 @@ public final class EmojiPagerContentComponent: Component {
         private var tapRecognizer: UITapGestureRecognizer?
         private var longTapRecognizer: UILongPressGestureRecognizer?
         
+        private func hasSameContentId(_ lhs: ContentId?, _ rhs: ContentId?) -> Bool {
+            if let rhs, rhs.version < 2 {
+                return false
+            }
+            return lhs?.id == rhs?.id
+        }
+        
         override init(frame: CGRect) {
             self.backgroundView = BlurredBackgroundView(color: nil)
             self.backgroundTintView = UIView()
@@ -1445,6 +1813,9 @@ public final class EmojiPagerContentComponent: Component {
             self.scrollViewClippingView = UIView()
             self.scrollViewClippingView.clipsToBounds = true
             
+            self.mirrorScrollViewClippingView = UIView()
+            self.mirrorScrollViewClippingView.clipsToBounds = true
+            
             self.mirrorContentScrollView = UIView()
             self.mirrorContentScrollView.layer.anchorPoint = CGPoint()
             self.mirrorContentScrollView.clipsToBounds = true
@@ -1454,6 +1825,8 @@ public final class EmojiPagerContentComponent: Component {
             self.placeholdersContainerView = UIView()
             
             super.init(frame: frame)
+            
+            self.scrollView.accessibilityOwner = self
             
             self.backgroundView.addSubview(self.backgroundTintView)
             self.addSubview(self.backgroundView)
@@ -1483,6 +1856,8 @@ public final class EmojiPagerContentComponent: Component {
             self.scrollView.scrollsToTop = false
             self.addSubview(self.scrollViewClippingView)
             self.scrollViewClippingView.addSubview(self.scrollView)
+            
+            self.mirrorScrollViewClippingView.addSubview(self.mirrorContentScrollView)
             
             self.scrollView.addSubview(self.placeholdersContainerView)
             
@@ -1574,7 +1949,7 @@ public final class EmojiPagerContentComponent: Component {
                     if groupHeader.frame.insetBy(dx: -10.0, dy: -6.0).contains(locationInScrollView) {
                         let groupHeaderPoint = self.scrollView.convert(locationInScrollView, to: groupHeader)
                         if let clearIconLayer = groupHeader.clearIconLayer, clearIconLayer.frame.insetBy(dx: -4.0, dy: -4.0).contains(groupHeaderPoint) {
-                            component.inputInteractionHolder.inputInteraction?.clearGroup(id)
+                            component.inputInteractionHolder.inputInteraction?.clearGroup(id, groupHeader, clearIconLayer.frame)
                             return
                         } else {
                             if groupHeader.tapGesture(point: self.convert(point, to: groupHeader)) {
@@ -1623,6 +1998,16 @@ public final class EmojiPagerContentComponent: Component {
             fatalError("init(coder:) has not been implemented")
         }
         
+        private var mirrorOverlayContainerView: UIView? {
+            if let mirrorContentClippingView = self.mirrorContentClippingView {
+                return mirrorContentClippingView
+            } else if let vibrancyEffectView = self.vibrancyEffectView {
+                return vibrancyEffectView
+            } else {
+                return nil
+            }
+        }
+        
         func updateIsWarpEnabled(isEnabled: Bool) {
             if isEnabled {
                 if self.warpView == nil {
@@ -1636,6 +2021,7 @@ public final class EmojiPagerContentComponent: Component {
                     let mirrorContentWarpView = WarpView(frame: CGRect())
                     self.mirrorContentWarpView = mirrorContentWarpView
                     
+                    self.mirrorScrollViewClippingView.addSubview(mirrorContentWarpView)
                     mirrorContentWarpView.contentView.addSubview(self.mirrorContentScrollView)
                 }
             } else {
@@ -1648,12 +2034,7 @@ public final class EmojiPagerContentComponent: Component {
                 if let mirrorContentWarpView = self.mirrorContentWarpView {
                     self.mirrorContentWarpView = nil
                     
-                    if let mirrorContentClippingView = self.mirrorContentClippingView {
-                        mirrorContentClippingView.addSubview(self.mirrorContentScrollView)
-                    } else if let vibrancyEffectView = self.vibrancyEffectView {
-                        vibrancyEffectView.addSubview(self.mirrorContentScrollView)
-                    }
-                    
+                    self.mirrorScrollViewClippingView.addSubview(self.mirrorContentScrollView)
                     mirrorContentWarpView.removeFromSuperview()
                 }
             }
@@ -1696,7 +2077,7 @@ public final class EmojiPagerContentComponent: Component {
             }
         }
         
-        public func animateInReactionSelection(sourceItems: [MediaId: (frame: CGRect, cornerRadius: CGFloat, frameIndex: Int, placeholder: UIImage)]) {
+        public func animateInReactionSelection(sourceItems: [EngineMedia.Id: (frame: CGRect, cornerRadius: CGFloat, frameIndex: Int, placeholder: UIImage)]) {
             guard let component = self.component, let itemLayout = self.itemLayout else {
                 return
             }
@@ -1772,7 +2153,16 @@ public final class EmojiPagerContentComponent: Component {
                 return nil
             }
         }
-        
+
+        public func clearGroupButtonReference(groupId: AnyHashable) -> (view: UIView, insets: UIEdgeInsets)? {
+            guard let groupHeader = self.visibleGroupHeaders[groupId], let clearIconLayer = groupHeader.clearIconLayer else {
+                return nil
+            }
+            let bounds = groupHeader.bounds
+            let clearFrame = clearIconLayer.frame
+            return (groupHeader, UIEdgeInsets(top: clearFrame.minY - bounds.minY, left: clearFrame.minX - bounds.minX, bottom: bounds.maxY - clearFrame.maxY, right: bounds.maxX - clearFrame.maxX))
+        }
+
         public func scrollToTop() {
             guard let _ = self.component, let _ = self.pagerEnvironment, let itemLayout = self.itemLayout else {
                 return
@@ -2730,7 +3120,7 @@ public final class EmojiPagerContentComponent: Component {
                         if groupHeader.frame.insetBy(dx: -10.0, dy: -6.0).contains(locationInScrollView) {
                             let groupHeaderPoint = self.scrollView.convert(locationInScrollView, to: groupHeader)
                             if let clearIconLayer = groupHeader.clearIconLayer, clearIconLayer.frame.insetBy(dx: -4.0, dy: -4.0).contains(groupHeaderPoint) {
-                                component.inputInteractionHolder.inputInteraction?.clearGroup(id)
+                                component.inputInteractionHolder.inputInteraction?.clearGroup(id, groupHeader, clearIconLayer.frame)
                                 return
                             } else {
                                 if groupHeader.tapGesture(point: recognizer.location(in: groupHeader)) {
@@ -2985,6 +3375,8 @@ public final class EmojiPagerContentComponent: Component {
             if let stateContext = self.component?.inputInteractionHolder.inputInteraction?.stateContext {
                 stateContext.scrollPosition = scrollView.bounds.minY
             }
+            
+            self.maybeLoadMore()
         }
         
         public func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
@@ -3059,6 +3451,7 @@ public final class EmojiPagerContentComponent: Component {
         }
         
         private func updateVisibleItems(transition: ComponentTransition, attemptSynchronousLoads: Bool, previousItemPositions: [VisualItemKey: CGPoint]?, previousAbsoluteItemPositions: [VisualItemKey: CGPoint]? = nil, updatedItemPositions: [VisualItemKey: CGPoint]?, hintDisappearingGroupFrame: (groupId: AnyHashable, frame: CGRect)? = nil) {
+            self.cachedItemAccessibilityElements = nil
             guard let component = self.component, let pagerEnvironment = self.pagerEnvironment, let keyboardChildEnvironment = self.keyboardChildEnvironment, let itemLayout = self.itemLayout else {
                 return
             }
@@ -3152,10 +3545,16 @@ public final class EmojiPagerContentComponent: Component {
                     
                     let hasTopSeparator = false
                     
+                    // A header's embedded row scrolls sideways: it spans the band, clear of iPhone Duo's side strip.
+                    let headerStrips = entityKeyboardSideStrips(leftInset: itemLayout.headerInsets.left, rightInset: itemLayout.headerInsets.right)
+                    var embeddedHeaderInsets = itemLayout.headerInsets
+                    embeddedHeaderInsets.left -= headerStrips.left
+                    embeddedHeaderInsets.right -= headerStrips.right
+                    
                     let (groupHeaderSize, centralContentWidth) = groupHeaderView.update(
                         context: component.context,
                         theme: keyboardChildEnvironment.theme,
-                        forceNeedsVibrancy: component.inputInteractionHolder.inputInteraction?.externalBackground != nil,
+                        forceNeedsVibrancy: component.inputInteractionHolder.inputInteraction?.externalBackground?.isVibrantInDarkTheme ?? false,
                         layoutType: itemLayout.layoutType,
                         hasTopSeparator: hasTopSeparator,
                         actionButtonTitle: actionButtonTitle,
@@ -3168,7 +3567,7 @@ public final class EmojiPagerContentComponent: Component {
                         embeddedItems: itemGroup.isEmbedded ? itemGroup.items : nil,
                         isStickers: component.itemLayoutType == .detailed,
                         constrainedSize: CGSize(width: itemLayout.contentSize.width - itemLayout.headerInsets.left - itemLayout.headerInsets.right, height: itemGroupLayout.headerHeight),
-                        insets: itemLayout.headerInsets,
+                        insets: embeddedHeaderInsets,
                         cache: component.animationCache,
                         renderer: component.animationRenderer,
                         attemptSynchronousLoad: attemptSynchronousLoads
@@ -3179,7 +3578,7 @@ public final class EmojiPagerContentComponent: Component {
                     }
                     headerCentralContentWidth = centralContentWidth
                     
-                    let groupHeaderFrame = CGRect(origin: CGPoint(x: floor((itemLayout.contentSize.width - groupHeaderSize.width) / 2.0), y: itemGroupLayout.frame.minY + 1.0), size: groupHeaderSize)
+                    let groupHeaderFrame = CGRect(origin: CGPoint(x: floor(entityKeyboardBandCenteredX(width: groupHeaderSize.width, containerWidth: itemLayout.contentSize.width, leftInset: itemLayout.headerInsets.left, rightInset: itemLayout.headerInsets.right)), y: itemGroupLayout.frame.minY + 1.0), size: groupHeaderSize)
                     groupHeaderView.bounds = CGRect(origin: CGPoint(), size: groupHeaderFrame.size)
                     groupHeaderTransition.setPosition(view: groupHeaderView, position: CGPoint(x: groupHeaderFrame.midX, y: groupHeaderFrame.midY))
                 }
@@ -3200,7 +3599,7 @@ public final class EmojiPagerContentComponent: Component {
                         self.mirrorContentScrollView.layer.addSublayer(groupBorderLayer.tintContainerLayer)
                         
                         let borderColor: UIColor
-                        if keyboardChildEnvironment.theme.overallDarkAppearance && component.inputInteractionHolder.inputInteraction?.externalBackground != nil {
+                        if keyboardChildEnvironment.theme.overallDarkAppearance {
                             borderColor = keyboardChildEnvironment.theme.chat.inputMediaPanel.panelContentVibrantOverlayColor.withMultipliedAlpha(0.2)
                         } else {
                             borderColor = keyboardChildEnvironment.theme.chat.inputMediaPanel.panelContentVibrantOverlayColor
@@ -3217,7 +3616,7 @@ public final class EmojiPagerContentComponent: Component {
                     let groupBorderVerticalTopOffset: CGFloat = 8.0
                     let groupBorderVerticalInset: CGFloat = 6.0
                     
-                    let groupBorderFrame = CGRect(origin: CGPoint(x: groupBorderHorizontalInset, y: itemGroupLayout.frame.minY + groupBorderVerticalTopOffset), size: CGSize(width: itemLayout.width - groupBorderHorizontalInset * 2.0, height: itemGroupLayout.frame.size.height - groupBorderVerticalTopOffset + groupBorderVerticalInset))
+                    let groupBorderFrame = CGRect(origin: CGPoint(x: groupBorderHorizontalInset, y: itemGroupLayout.frame.minY + groupBorderVerticalTopOffset), size: CGSize(width: itemLayout.width - itemLayout.itemInsets.left - itemLayout.itemInsets.right + 8.0, height: itemGroupLayout.frame.size.height - groupBorderVerticalTopOffset + groupBorderVerticalInset))
                     
                     if groupBorderLayer.bounds.size != groupBorderFrame.size || headerSizeUpdated {
                         let headerWidth: CGFloat
@@ -3303,23 +3702,40 @@ public final class EmojiPagerContentComponent: Component {
                             gloss = false
                         }
                         
+                        var groupPremiumButtonItems: [AnyComponentWithIdentity<Empty>] = []
+                        groupPremiumButtonItems.append(AnyComponentWithIdentity(id: "title", component: AnyComponent(ButtonTextContentComponent(
+                            text: title,
+                            badge: 0,
+                            textColor: foregroundColor,
+                            badgeBackground: foregroundColor,
+                            badgeForeground: backgroundColor
+                        ))))
+                        if let animationName {
+                            groupPremiumButtonItems.append(AnyComponentWithIdentity(id: "animation", component: AnyComponent(LottieComponent(
+                                content: LottieComponent.AppBundleContent(name: animationName),
+                                color: foregroundColor,
+                                startingPosition: .begin,
+                                size: CGSize(width: 30.0, height: 30.0),
+                                loop: true
+                            ))))
+                        }
+
                         let groupPremiumButtonSize = groupPremiumButton.update(
                             transition: groupPremiumButtonTransition,
-                            component: AnyComponent(SolidRoundedButtonComponent(
-                                title: title,
-                                theme: SolidRoundedButtonComponent.Theme(
-                                    backgroundColor: backgroundColor,
-                                    backgroundColors: backgroundColors,
-                                    foregroundColor: foregroundColor
+                            component: AnyComponent(ButtonComponent(
+                                background: ButtonComponent.Background(
+                                    style: .glass,
+                                    color: backgroundColor,
+                                    foreground: foregroundColor,
+                                    pressedColor: backgroundColor.withMultipliedAlpha(0.8),
+                                    cornerRadius: itemLayout.premiumButtonHeight * 0.5,
+                                    isShimmering: gloss,
+                                    gradient: backgroundColors.count > 1 ? ButtonComponent.Background.Gradient(colors: backgroundColors) : nil
                                 ),
-                                font: .bold,
-                                fontSize: 17.0,
-                                height: 50.0,
-                                cornerRadius: groupBorderRadius,
-                                gloss: gloss,
-                                animationName: animationName,
-                                iconPosition: .right,
-                                iconSpacing: 4.0,
+                                content: AnyComponentWithIdentity(
+                                    id: AnyHashable("\(title)-\(animationName ?? "")"),
+                                    component: AnyComponent(HStack(groupPremiumButtonItems, spacing: 4.0))
+                                ),
                                 action: { [weak self] in
                                     guard let strongSelf = self, let component = strongSelf.component else {
                                         return
@@ -3411,12 +3827,14 @@ public final class EmojiPagerContentComponent: Component {
                         let itemPlaybackSize = itemDimensions.aspectFitted(CGSize(width: itemGroupLayout.playbackItemSize, height: itemGroupLayout.playbackItemSize))
                         
                         var animateItemIn = false
+                        var isNewItemLayer = false
                         var updateItemLayerPlaceholder = false
                         var itemTransition = transition
                         let itemLayer: EmojiKeyboardItemLayer
                         if let current = self.visibleItemLayers[itemId] {
                             itemLayer = current
                         } else {
+                            isNewItemLayer = true
                             updateItemLayerPlaceholder = true
                             itemTransition = .immediate
                             animateItemIn = !transition.animation.isImmediate
@@ -3598,9 +4016,11 @@ public final class EmojiPagerContentComponent: Component {
                         
                         if isSelected {
                             let itemSelectionLayer: ItemSelectionLayer
+                            var isNewSelection = false
                             if let current = self.visibleItemSelectionLayers[itemId] {
                                 itemSelectionLayer = current
                             } else {
+                                isNewSelection = true
                                 let cornerRadius = isEmoji ? baseItemFrame.width / 2.0 : 8.0
                                 itemSelectionLayer = ItemSelectionLayer()
                                 itemSelectionLayer.cornerRadius = cornerRadius
@@ -3628,12 +4048,34 @@ public final class EmojiPagerContentComponent: Component {
                             
                             itemTransition.setFrame(layer: itemSelectionLayer, frame: baseItemFrame)
                             
+                            if let selectedItemOrder = component.selectedItemOrder {
+                                var order: Int?
+                                if case let .staticEmoji(emoji) = item.content {
+                                    order = selectedItemOrder[emoji]
+                                } else if let itemFile = item.itemFile {
+                                    order = selectedItemOrder[itemFile.fileId]
+                                }
+                                itemSelectionLayer.updateOrderBadge(order: order, color: component.customTintColor ?? keyboardChildEnvironment.theme.list.itemAccentColor, itemFrame: baseItemFrame, container: self.scrollView.layer, animated: !isNewItemLayer && !isNewSelection)
+                            } else {
+                                itemSelectionLayer.updateOrderBadge(order: nil, color: .clear, itemFrame: baseItemFrame, container: self.scrollView.layer, animated: !isNewItemLayer)
+                            }
+                            if isNewSelection && !isNewItemLayer {
+                                itemSelectionLayer.animateIn()
+                            }
+                            
                             if isEmoji {
+                                let wasScaled = !CATransform3DIsIdentity(itemLayer.transform)
                                 itemLayer.transform = CATransform3DMakeScale(0.8, 0.8, 1.0)
+                                if !wasScaled && !isNewItemLayer {
+                                    itemLayer.animateScale(from: 1.0, to: 0.8, duration: 0.2)
+                                }
                             }
                         } else {
-                            if isEmoji {
+                            if case .staticEmoji = item.content, !CATransform3DIsIdentity(itemLayer.transform) {
                                 itemLayer.transform = CATransform3DIdentity
+                                if !isNewItemLayer {
+                                    itemLayer.animateScale(from: 0.8, to: 1.0, duration: 0.2)
+                                }
                             }
                         }
                         
@@ -3806,7 +4248,7 @@ public final class EmojiPagerContentComponent: Component {
             }
             var removedItemSelectionLayerIds: [EmojiKeyboardItemLayer.Key] = []
             for (id, itemSelectionLayer) in self.visibleItemSelectionLayers {
-                var fileId: MediaId?
+                var fileId: EngineMedia.Id?
                 switch id.itemId {
                 case let .animation(id):
                     switch id {
@@ -3823,7 +4265,12 @@ public final class EmojiPagerContentComponent: Component {
                 } else if let fileId = fileId, component.selectedItems.contains(fileId) {
                 } else if case let .staticEmoji(emoji) = id.itemId, component.selectedItems.contains(emoji) {
                 } else {
-                    itemSelectionLayer.removeFromSuperlayer()
+                    if self.visibleItemLayers[id] != nil {
+                        itemSelectionLayer.animateOutAndRemove()
+                    } else {
+                        itemSelectionLayer.removeFromSuperlayer()
+                        itemSelectionLayer.tintContainerLayer.removeFromSuperlayer()
+                    }
                     removedItemSelectionLayerIds.append(id)
                 }
             }
@@ -3998,6 +4445,26 @@ public final class EmojiPagerContentComponent: Component {
             if let fadingMaskLayer = self.fadingMaskLayer {
                 fadingMaskLayer.internalAlpha = max(0.0, min(1.0, self.scrollView.contentOffset.y / 30.0))
             }
+            if let tintFadingMaskLayer = self.tintFadingMaskLayer {
+                tintFadingMaskLayer.internalAlpha = max(0.0, min(1.0, self.scrollView.contentOffset.y / 30.0))
+                
+                self.updateTopPanelSeparator(transition: transition)
+            }
+        }
+        
+        private func updateTopPanelSeparator(transition: ComponentTransition) {
+            if let topPanelSeparator = self.topPanelSeparator {
+                var offset = self.scrollView.contentOffset.y
+                let startOffset: CGFloat = 46.0 - self.topPanelHeight
+                let endOffset: CGFloat = startOffset + 10.0
+                
+                offset = min(max(offset, startOffset), endOffset)
+                offset = (endOffset - offset) / (endOffset - startOffset)
+                let alpha = 1.0 - offset
+                
+                transition.setAlpha(layer: topPanelSeparator.colorLayer, alpha: alpha)
+                transition.setAlpha(layer: topPanelSeparator.tintLayer, alpha: alpha)
+            }
         }
         
         private func updateShimmerIfNeeded() {
@@ -4010,31 +4477,61 @@ public final class EmojiPagerContentComponent: Component {
             }
         }
         
+        private func maybeLoadMore() {
+            guard let component = self.component, !self.isUpdating else {
+                return
+            }
+            guard component.canLoadMore, let contentId = component.itemContentUniqueId else {
+                self.requestedLoadMoreContentId = nil
+                return
+            }
+            guard let loadMore = component.inputInteractionHolder.inputInteraction?.loadMore else {
+                return
+            }
+            
+            let loadMoreBoundary: CGFloat
+            if component.contentItemGroups.first?.groupId == AnyHashable("search"), let itemLayout = self.itemLayout, itemLayout.itemGroupLayouts.count > 1 {
+                loadMoreBoundary = itemLayout.itemGroupLayouts[1].frame.minY
+            } else {
+                loadMoreBoundary = self.scrollView.contentSize.height
+            }
+            
+            let remainingDistance = loadMoreBoundary - self.scrollView.bounds.maxY
+            if remainingDistance > 200.0 {
+                return
+            }
+            if self.requestedLoadMoreContentId == contentId {
+                return
+            }
+            
+            self.requestedLoadMoreContentId = contentId
+            loadMore()
+        }
+        
         private func expandGroup(groupId: AnyHashable) {
             self.expandedGroupIds.insert(groupId)
             
             self.state?.updated(transition: ComponentTransition(animation: .curve(duration: 0.4, curve: .spring)).withUserData(ContentAnimation(type: .groupExpanded(id: groupId))))
         }
         
-        public func pagerUpdateBackground(backgroundFrame: CGRect, topPanelHeight: CGFloat, transition: ComponentTransition) {
+        public func pagerUpdateBackground(backgroundFrame: CGRect, topPanelHeight: CGFloat, bottomPanelHeight: CGFloat, externalTintMaskContainer: UIView?, transition: ComponentTransition) {
             guard let component = self.component, let keyboardChildEnvironment = self.keyboardChildEnvironment, let pagerEnvironment = self.pagerEnvironment else {
                 return
             }
             
-            if let externalBackground = component.inputInteractionHolder.inputInteraction?.externalBackground, let effectContainerView = externalBackground.effectContainerView {
+            if let effectContainerView = externalTintMaskContainer ?? component.inputInteractionHolder.inputInteraction?.externalBackground?.effectContainerView {
                 let mirrorContentClippingView: UIView
                 if let current = self.mirrorContentClippingView {
                     mirrorContentClippingView = current
                 } else {
                     mirrorContentClippingView = UIView()
-                    mirrorContentClippingView.clipsToBounds = true
+                    mirrorContentClippingView.clipsToBounds = false
                     self.mirrorContentClippingView = mirrorContentClippingView
-                    
-                    if let mirrorContentWarpView = self.mirrorContentWarpView {
-                        mirrorContentClippingView.addSubview(mirrorContentWarpView)
-                    } else {
-                        mirrorContentClippingView.addSubview(self.mirrorContentScrollView)
-                    }
+                }
+                if self.mirrorScrollViewClippingView.superview !== mirrorContentClippingView {
+                    mirrorContentClippingView.insertSubview(self.mirrorScrollViewClippingView, at: 0)
+                } else {
+                    mirrorContentClippingView.sendSubviewToBack(self.mirrorScrollViewClippingView)
                 }
                 
                 let clippingFrame = CGRect(origin: CGPoint(x: 0.0, y: pagerEnvironment.containerInsets.top), size: CGSize(width: backgroundFrame.width, height: backgroundFrame.height))
@@ -4058,25 +4555,71 @@ public final class EmojiPagerContentComponent: Component {
                     }
                     self.vibrancyEffectView = vibrancyEffectView
                     self.backgroundTintView.mask = vibrancyEffectView
-                    self.vibrancyClippingView.addSubview(self.mirrorContentScrollView)
                     vibrancyEffectView.addSubview(self.vibrancyClippingView)
+                }
+                if self.mirrorScrollViewClippingView.superview !== self.vibrancyClippingView {
+                    self.vibrancyClippingView.insertSubview(self.mirrorScrollViewClippingView, at: 0)
+                } else {
+                    self.vibrancyClippingView.sendSubviewToBack(self.mirrorScrollViewClippingView)
                 }
             }
             
             if component.hideBackground {
                 self.backgroundView.isHidden = true
                 
-                let maskLayer: FadingMaskLayer
-                if let current = self.fadingMaskLayer {
-                    maskLayer = current
-                } else {
-                    maskLayer = FadingMaskLayer()
-                    self.fadingMaskLayer = maskLayer
+                if component.maskEdge != .none {
+                    let maskLayer: FadingMaskLayer
+                    if let current = self.fadingMaskLayer {
+                        maskLayer = current
+                    } else {
+                        maskLayer = FadingMaskLayer(isHard: component.maskEdge == .clip)
+                        self.fadingMaskLayer = maskLayer
+                    }
+                    
+                    let tintFadingMaskLayer: FadingMaskLayer
+                    if let current = self.tintFadingMaskLayer {
+                        tintFadingMaskLayer = current
+                    } else {
+                        tintFadingMaskLayer = FadingMaskLayer(isHard: component.maskEdge == .clip)
+                        self.tintFadingMaskLayer = tintFadingMaskLayer
+                    }
+                    
+                    if case .clip = component.maskEdge {
+                        let topPanelSeparator: (colorLayer: SimpleLayer, tintLayer: SimpleLayer)
+                        if let current = self.topPanelSeparator {
+                            topPanelSeparator = current
+                        } else {
+                            topPanelSeparator = (SimpleLayer(), SimpleLayer())
+                            self.topPanelSeparator = topPanelSeparator
+                            self.layer.addSublayer(topPanelSeparator.colorLayer)
+                            if let effectContainerView = externalTintMaskContainer ?? component.inputInteractionHolder.inputInteraction?.externalBackground?.effectContainerView {
+                                effectContainerView.layer.addSublayer(topPanelSeparator.tintLayer)
+                            }
+                        }
+                        
+                        topPanelSeparator.colorLayer.backgroundColor = keyboardChildEnvironment.theme.list.itemPlainSeparatorColor.withMultipliedAlpha(0.5).cgColor
+                        topPanelSeparator.tintLayer.backgroundColor = UIColor(white: 0.0, alpha: 0.7).cgColor
+                        
+                        let separatorFrame = CGRect(origin: CGPoint(x: 0.0, y: topPanelHeight - UIScreenPixel), size: CGSize(width: backgroundFrame.width, height: UIScreenPixel))
+                        transition.setFrame(layer: topPanelSeparator.colorLayer, frame: separatorFrame)
+                        transition.setFrame(layer: topPanelSeparator.tintLayer, frame: separatorFrame)
+                        
+                        self.topPanelHeight = topPanelHeight
+                        self.updateTopPanelSeparator(transition: transition)
+                    }
+                    
+                    if self.layer.mask == nil {
+                        self.layer.mask = maskLayer
+                    }
+                    if self.mirrorContentClippingView?.layer.mask != tintFadingMaskLayer {
+                        self.mirrorContentClippingView?.layer.mask = tintFadingMaskLayer
+                    }
+                    let maskFrame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: backgroundFrame.size)
+                    transition.setFrame(layer: maskLayer, frame: maskFrame)
+                    transition.setFrame(layer: tintFadingMaskLayer, frame: maskLayer.frame)
+                    maskLayer.update(size: maskFrame.size, topPanelHeight: topPanelHeight, bottomPanelHeight: bottomPanelHeight, transition: transition)
+                    tintFadingMaskLayer.update(size: maskFrame.size, topPanelHeight: topPanelHeight, bottomPanelHeight: bottomPanelHeight, transition: transition)
                 }
-                if self.layer.mask == nil {
-                    self.layer.mask = maskLayer
-                }
-                maskLayer.frame = CGRect(origin: CGPoint(x: 0.0, y: floorToScreenPixels((topPanelHeight - 34.0) * 0.75)), size: backgroundFrame.size)
             } else if component.warpContentsOnEdges {
                 self.backgroundView.isHidden = true
             } else {
@@ -4203,7 +4746,7 @@ public final class EmojiPagerContentComponent: Component {
             var previousAbsoluteItemPositions: [VisualItemKey: CGPoint] = [:]
             
             var anchorItems: [EmojiKeyboardItemLayer.Key: CGRect] = [:]
-            if let previousComponent = previousComponent, let previousItemLayout = self.itemLayout, previousComponent.contentItemGroups != component.contentItemGroups, previousComponent.itemContentUniqueId == component.itemContentUniqueId {
+            if let previousComponent = previousComponent, let previousItemLayout = self.itemLayout, previousComponent.contentItemGroups != component.contentItemGroups, self.hasSameContentId(previousComponent.itemContentUniqueId, component.itemContentUniqueId) {
                 if !transition.animation.isImmediate {
                     var previousItemPositionsValue: [VisualItemKey: CGPoint] = [:]
                     for groupIndex in 0 ..< previousComponent.contentItemGroups.count {
@@ -4325,7 +4868,7 @@ public final class EmojiPagerContentComponent: Component {
             if previousComponent == nil {
                 isFirstUpdate = true
             }
-            if previousComponent?.itemContentUniqueId != component.itemContentUniqueId {
+            if !self.hasSameContentId(previousComponent?.itemContentUniqueId, component.itemContentUniqueId) {
                 resetScrolling = true
             }
             if resetScrolling {
@@ -4333,8 +4876,8 @@ public final class EmojiPagerContentComponent: Component {
             }
             
             var animateContentCrossfade = false
-            if let previousComponent, previousComponent.itemContentUniqueId != component.itemContentUniqueId, itemTransition.animation.isImmediate {
-                if !(previousComponent.contentItemGroups.contains(where: { $0.fillWithLoadingPlaceholders }) && component.contentItemGroups.contains(where: { $0.fillWithLoadingPlaceholders })) && previousComponent.itemContentUniqueId?.id != component.itemContentUniqueId?.id {
+            if let previousComponent, !self.hasSameContentId(previousComponent.itemContentUniqueId, component.itemContentUniqueId), itemTransition.animation.isImmediate {
+                if !(previousComponent.contentItemGroups.contains(where: { $0.fillWithLoadingPlaceholders }) && component.contentItemGroups.contains(where: { $0.fillWithLoadingPlaceholders })) {
                     animateContentCrossfade = true
                 }
             }
@@ -4421,6 +4964,9 @@ public final class EmojiPagerContentComponent: Component {
             transition.setFrame(view: self.vibrancyClippingView, frame: CGRect(origin: CGPoint(x: 0.0, y: self.isSearchActivated ? clippingTopInset : 0.0), size: availableSize))
             transition.setBounds(view: self.vibrancyClippingView, bounds: CGRect(origin: CGPoint(x: 0.0, y: self.isSearchActivated ? clippingTopInset : 0.0), size: availableSize))
             
+            transition.setFrame(view: self.mirrorScrollViewClippingView, frame: CGRect(origin: CGPoint(x: 0.0, y: self.isSearchActivated ? clippingTopInset : 0.0), size: availableSize))
+            transition.setBounds(view: self.mirrorScrollViewClippingView, bounds: CGRect(origin: CGPoint(x: 0.0, y: self.isSearchActivated ? clippingTopInset : 0.0), size: availableSize))
+            
             let previousSize = self.scrollView.bounds.size
             self.scrollView.bounds = CGRect(origin: self.scrollView.bounds.origin, size: scrollSize)
 
@@ -4431,11 +4977,11 @@ public final class EmojiPagerContentComponent: Component {
             }
             if let warpView = self.warpView {
                 transition.setFrame(view: warpView, frame: CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: availableSize))
-                warpView.update(size: CGSize(width: availableSize.width, height: availableSize.height), topInset: topWarpInset, warpHeight: warpHeight, theme: keyboardChildEnvironment.theme, transition: transition)
+                warpView.update(size: CGSize(width: availableSize.width, height: availableSize.height), topInset: topWarpInset, warpHeight: warpHeight, transition: transition)
             }
             if let mirrorContentWarpView = self.mirrorContentWarpView {
                 transition.setFrame(view: mirrorContentWarpView, frame: CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: availableSize))
-                mirrorContentWarpView.update(size: CGSize(width: availableSize.width, height: availableSize.height), topInset: topWarpInset, warpHeight: warpHeight, theme: keyboardChildEnvironment.theme, transition: transition)
+                mirrorContentWarpView.update(size: CGSize(width: availableSize.width, height: availableSize.height), topInset: topWarpInset, warpHeight: warpHeight, transition: transition)
             }
             
             if scrollSize.height > previousSize.height || transition.animation.isImmediate {
@@ -4510,10 +5056,12 @@ public final class EmojiPagerContentComponent: Component {
                                 }
                                 
                                 let previousBounds = self.scrollView.bounds
-                                self.scrollView.setContentOffset(CGPoint(x: 0.0, y: contentOffsetY), animated: false)
                                 let scrollOffset = previousBounds.minY - contentOffsetY
-                                transition.animateBoundsOrigin(view: self.scrollView, from: CGPoint(x: 0.0, y: scrollOffset), to: CGPoint(), additive: true)
-                                animatedScrollOffset = scrollOffset
+                                if abs(scrollOffset) > 0.5 {
+                                    self.scrollView.setContentOffset(CGPoint(x: 0.0, y: contentOffsetY), animated: false)
+                                    transition.animateBoundsOrigin(view: self.scrollView, from: CGPoint(x: 0.0, y: scrollOffset), to: CGPoint(), additive: true)
+                                    animatedScrollOffset = scrollOffset
+                                }
                                 
                                 break outer
                             }
@@ -4582,11 +5130,9 @@ public final class EmojiPagerContentComponent: Component {
                     if self.isSearchActivated {
                         if visibleSearchHeader.superview != self {
                             self.addSubview(visibleSearchHeader)
-                            if self.mirrorContentClippingView != nil {
-                                self.mirrorContentClippingView?.addSubview(visibleSearchHeader.tintContainerView)
-                            } else {
-                                self.mirrorContentScrollView.superview?.superview?.addSubview(visibleSearchHeader.tintContainerView)
-                            }
+                        }
+                        if let mirrorOverlayContainerView = self.mirrorOverlayContainerView, visibleSearchHeader.tintContainerView.superview !== mirrorOverlayContainerView {
+                            mirrorOverlayContainerView.addSubview(visibleSearchHeader.tintContainerView)
                         }
                     } else {
                         /*if useOpaqueTheme {
@@ -4647,7 +5193,7 @@ public final class EmojiPagerContentComponent: Component {
                     self.visibleSearchHeader = visibleSearchHeader
                     if self.isSearchActivated {
                         self.addSubview(visibleSearchHeader)
-                        self.mirrorContentClippingView?.addSubview(visibleSearchHeader.tintContainerView)
+                        self.mirrorOverlayContainerView?.addSubview(visibleSearchHeader.tintContainerView)
                     } else {
                         self.scrollView.addSubview(visibleSearchHeader)
                         self.mirrorContentScrollView.addSubview(visibleSearchHeader.tintContainerView)
@@ -4655,7 +5201,7 @@ public final class EmojiPagerContentComponent: Component {
                 }
                 
                 let searchHeaderFrame = CGRect(origin: CGPoint(x: itemLayout.searchInsets.left, y: itemLayout.searchInsets.top), size: CGSize(width: itemLayout.width - itemLayout.searchInsets.left - itemLayout.searchInsets.right, height: itemLayout.searchHeight))
-                visibleSearchHeader.update(context: component.context, theme: keyboardChildEnvironment.theme, forceNeedsVibrancy: component.inputInteractionHolder.inputInteraction?.externalBackground != nil, strings: keyboardChildEnvironment.strings, text: displaySearchWithPlaceholder, useOpaqueTheme: useOpaqueTheme, isActive: self.isSearchActivated, size: searchHeaderFrame.size, canFocus: !component.searchIsPlaceholderOnly, searchCategories: component.searchCategories, searchState: component.searchState, transition: transition)
+                visibleSearchHeader.update(context: component.context, theme: keyboardChildEnvironment.theme, forceNeedsVibrancy: component.inputInteractionHolder.inputInteraction?.externalBackground?.isVibrantInDarkTheme ?? false, strings: keyboardChildEnvironment.strings, text: displaySearchWithPlaceholder, useOpaqueTheme: useOpaqueTheme, isActive: self.isSearchActivated, size: searchHeaderFrame.size, canFocus: !component.searchIsPlaceholderOnly, searchCategories: component.searchCategories, searchState: component.searchState, transition: transition)
        
                 transition.setFrame(view: visibleSearchHeader, frame: searchHeaderFrame)
                 // Temporary workaround for status selection; use a separate search container (see GIF)
@@ -4701,7 +5247,9 @@ public final class EmojiPagerContentComponent: Component {
                         vibrancyEffectView.addSubview(visibleEmptySearchResultsView.tintContainerView)
                     }
                 }
-                let emptySearchResultsSize = CGSize(width: availableSize.width, height: availableSize.height - itemLayout.searchInsets.top - itemLayout.searchHeight)
+                // Centred on the band, under the search field: iPhone Duo's side strip is left out of it.
+                let emptySearchResultsStrips = entityKeyboardSideStrips(leftInset: itemLayout.searchInsets.left, rightInset: itemLayout.searchInsets.right)
+                let emptySearchResultsSize = CGSize(width: availableSize.width - emptySearchResultsStrips.left - emptySearchResultsStrips.right, height: availableSize.height - itemLayout.searchInsets.top - itemLayout.searchHeight)
                 visibleEmptySearchResultsView.update(
                     context: component.context,
                     theme: keyboardChildEnvironment.theme,
@@ -4712,7 +5260,7 @@ public final class EmojiPagerContentComponent: Component {
                     searchInitiallyHidden: component.searchInitiallyHidden,
                     transition: emptySearchResultsTransition
                 )
-                emptySearchResultsTransition.setFrame(view: visibleEmptySearchResultsView, frame: CGRect(origin: CGPoint(x: 0.0, y: itemLayout.searchInsets.top + itemLayout.searchHeight), size: emptySearchResultsSize))
+                emptySearchResultsTransition.setFrame(view: visibleEmptySearchResultsView, frame: CGRect(origin: CGPoint(x: emptySearchResultsStrips.left, y: itemLayout.searchInsets.top + itemLayout.searchHeight), size: emptySearchResultsSize))
             } else {
                 if let visibleEmptySearchResultsView = self.visibleEmptySearchResultsView {
                     self.visibleEmptySearchResultsView = nil
@@ -4899,18 +5447,38 @@ private final class FadingMaskLayer: SimpleLayer {
     let fillLayer = SimpleLayer()
     let gradientFillLayer = SimpleLayer()
     
+    private let isHard: Bool
+    
     var internalAlpha: CGFloat = 1.0 {
         didSet {
             self.gradientFillLayer.opacity = Float(1.0 - self.internalAlpha)
         }
     }
     
-    override func layoutSublayers() {
+    init(isHard: Bool) {
+        self.isHard = isHard
+        super.init()
+    }
+    
+    override init(layer: Any) {
+        self.isHard = false
+        super.init(layer: layer)
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    func update(size: CGSize, topPanelHeight: CGFloat, bottomPanelHeight: CGFloat, transition: ComponentTransition) {
         let gradientHeight: CGFloat = 66.0
         if self.gradientLayer.contents == nil {
-            self.addSublayer(self.gradientLayer)
+            if !self.isHard {
+                self.addSublayer(self.gradientLayer)
+            }
             self.addSublayer(self.fillLayer)
-            self.addSublayer(self.gradientFillLayer)
+            if !self.isHard {
+                self.addSublayer(self.gradientFillLayer)
+            }
             
             let gradientImage = generateGradientImage(size: CGSize(width: 1.0, height: gradientHeight), colors: [UIColor.white.withAlphaComponent(0.0), UIColor.white.withAlphaComponent(0.0), UIColor.white, UIColor.white], locations: [0.0, 0.4, 0.9, 1.0], direction: .vertical)
             self.gradientLayer.contents = gradientImage?.cgImage
@@ -4919,9 +5487,13 @@ private final class FadingMaskLayer: SimpleLayer {
             self.gradientFillLayer.backgroundColor = UIColor.white.cgColor
         }
         
-        self.gradientLayer.frame = CGRect(origin: .zero, size: CGSize(width: self.bounds.width, height: gradientHeight))
-        self.gradientFillLayer.frame = self.gradientLayer.frame
-        self.fillLayer.frame = CGRect(origin: CGPoint(x: 0.0, y: gradientHeight), size: CGSize(width: self.bounds.width, height: self.bounds.height - gradientHeight))
+        transition.setFrame(layer: self.gradientLayer, frame: CGRect(origin: .zero, size: CGSize(width: size.width, height: gradientHeight)))
+        transition.setFrame(layer: self.gradientFillLayer, frame: self.gradientLayer.frame)
+        if self.isHard {
+            transition.setFrame(layer: self.fillLayer, frame: CGRect(origin: CGPoint(x: 0.0, y: topPanelHeight), size: CGSize(width: size.width, height: size.height - topPanelHeight - bottomPanelHeight)))
+        } else {
+            transition.setFrame(layer: self.fillLayer, frame: CGRect(origin: CGPoint(x: 0.0, y: gradientHeight + topPanelHeight - 40.0), size: CGSize(width: size.width, height: size.height - gradientHeight)))
+        }
     }
 }
 

@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import ComponentFlow
 import TelegramPresentationData
@@ -13,23 +12,55 @@ import BundleIconComponent
 import MultilineTextComponent
 import GiftItemComponent
 
+/// `Wallet/TransactionExchange` (a white disc with "↓↑" cut out, on a 40pt canvas) cropped to the 28pt canvas of
+/// `Wallet/TransactionArrow`, so that both discs come out the same size.
+private let exchangeTransactionIcon: UIImage? = {
+    guard let image = UIImage(bundleImageName: "Wallet/TransactionExchange") else {
+        return nil
+    }
+    let size = CGSize(width: 28.0, height: 28.0)
+    let format = UIGraphicsImageRendererFormat()
+    format.opaque = false
+    return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        image.draw(in: CGRect(
+            origin: CGPoint(x: (size.width - image.size.width) * 0.5, y: (size.height - image.size.height) * 0.5),
+            size: image.size
+        ))
+    }
+}()
+
 public final class StarsAvatarComponent: Component {
+    public enum Direction: Equatable {
+        case incoming
+        case outgoing
+        /// Value went both ways, e.g. an on-chain gift purchase (Grams out, the gift in).
+        case exchange
+        /// Value went both ways with Grams coming in, e.g. a gift sold through an accepted offer.
+        case incomingExchange
+    }
+
+    public enum Peer: Equatable {
+        case transactionPeer(StarsContext.State.Transaction.Peer)
+        case transaction(Direction)
+        case search
+    }
+    
     let context: AccountContext
     let theme: PresentationTheme
-    let peer: StarsContext.State.Transaction.Peer?
+    let peer: StarsAvatarComponent.Peer?
     let photo: TelegramMediaWebFile?
-    let media: [Media]
-    let uniqueGift: StarGift.UniqueGift?
+    let media: [EngineRawMedia]
+    let gift: StarGift?
     let backgroundColor: UIColor
     let size: CGSize?
 
     public init(
         context: AccountContext,
         theme: PresentationTheme,
-        peer: StarsContext.State.Transaction.Peer?,
+        peer: StarsAvatarComponent.Peer?,
         photo: TelegramMediaWebFile?,
-        media: [Media],
-        uniqueGift: StarGift.UniqueGift?,
+        media: [EngineRawMedia],
+        gift: StarGift?,
         backgroundColor: UIColor,
         size: CGSize? = nil
     ) {
@@ -38,7 +69,7 @@ public final class StarsAvatarComponent: Component {
         self.peer = peer
         self.photo = photo
         self.media = media
-        self.uniqueGift = uniqueGift
+        self.gift = gift
         self.backgroundColor = backgroundColor
         self.size = size
     }
@@ -56,10 +87,10 @@ public final class StarsAvatarComponent: Component {
         if lhs.photo != rhs.photo {
             return false
         }
-        if !areMediaArraysEqual(lhs.media, rhs.media) {
+        if !engineAreMediaArraysEqual(lhs.media, rhs.media) {
             return false
         }
-        if lhs.uniqueGift != rhs.uniqueGift {
+        if lhs.gift != rhs.gift {
             return false
         }
         if lhs.backgroundColor != rhs.backgroundColor {
@@ -72,7 +103,45 @@ public final class StarsAvatarComponent: Component {
     }
 
     public final class View: UIView {
+        private struct AvatarState: Equatable {
+            let context: AccountContext
+            let theme: PresentationTheme
+            let peerId: EnginePeer.Id
+            let isDeleted: Bool
+            let photo: TelegramMediaImageRepresentation?
+            let nameColor: PeerColor?
+            let displayLetters: [String]
+
+            static func ==(lhs: AvatarState, rhs: AvatarState) -> Bool {
+                if lhs.context !== rhs.context {
+                    return false
+                }
+                if lhs.theme !== rhs.theme {
+                    return false
+                }
+                if lhs.peerId != rhs.peerId {
+                    return false
+                }
+                if lhs.isDeleted != rhs.isDeleted {
+                    return false
+                }
+                if lhs.photo != rhs.photo {
+                    return false
+                }
+                if lhs.photo == nil {
+                    if lhs.nameColor != rhs.nameColor {
+                        return false
+                    }
+                    if lhs.displayLetters != rhs.displayLetters {
+                        return false
+                    }
+                }
+                return true
+            }
+        }
+
         private let avatarNode: AvatarNode
+        private var avatarState: AvatarState?
         private let backgroundView = UIImageView()
         private let iconView = UIImageView()
         private var imageNode: TransformImageNode?
@@ -112,12 +181,24 @@ public final class StarsAvatarComponent: Component {
             let size = component.size ?? CGSize(width: 40.0, height: 40.0)
             var iconInset: CGFloat = 3.0
             var iconOffset: CGFloat = 0.0
+            var iconRotation: CGFloat = 0.0
+
+            self.iconView.transform = .identity
             
             var dimensions = size
             
             var didSetup = false
-            if let gift = component.uniqueGift {
+            if let gift = component.gift {
                 let giftFrame = CGRect(origin: .zero, size: size)
+                
+                var subject: GiftItemComponent.Subject
+                switch gift {
+                case let .generic(gift):
+                    subject = .starGift(gift: gift, price: "")
+                case let .unique(gift):
+                    subject = .uniqueGift(gift: gift, price: nil)
+                }
+                
                 let _ = self.giftView.update(
                     transition: .immediate,
                     component: AnyComponent(
@@ -126,7 +207,7 @@ public final class StarsAvatarComponent: Component {
                             theme: component.theme,
                             strings: component.context.sharedContext.currentPresentationData.with { $0 }.strings,
                             peer: nil,
-                            subject: .uniqueGift(gift: gift, price: nil),
+                            subject: subject,
                             mode: .thumbnail
                         )
                     ),
@@ -250,112 +331,183 @@ public final class StarsAvatarComponent: Component {
             switch component.peer {
             case .none:
                 break
-            case let .peer(peer):
-                 if !didSetup {
-                    self.avatarNode.setPeer(
-                        context: component.context,
-                        theme: component.theme,
-                        peer: peer,
-                        synchronousLoad: true
+            case let .transactionPeer(peer):
+                switch peer {
+                case let .peer(peer):
+                    if !didSetup {
+                        let isDeleted = peer.isDeleted
+                        let photo: TelegramMediaImageRepresentation?
+                        if !isDeleted && peer.restrictionText(platform: "ios", contentSettings: component.context.currentContentSettings.with { $0 }) == nil {
+                            photo = peer.smallProfileImage
+                        } else {
+                            photo = nil
+                        }
+                        let avatarState = AvatarState(
+                            context: component.context,
+                            theme: component.theme,
+                            peerId: peer.id,
+                            isDeleted: isDeleted,
+                            photo: photo,
+                            nameColor: peer.nameColor,
+                            displayLetters: peer.displayLetters
+                        )
+                        if self.avatarState != avatarState {
+                            self.avatarNode.setPeer(
+                                context: component.context,
+                                theme: component.theme,
+                                peer: peer,
+                                overrideImage: isDeleted ? .deletedIcon : nil,
+                                synchronousLoad: true
+                            )
+                            self.avatarState = avatarState
+                        }
+                        self.backgroundView.isHidden = true
+                        self.iconView.isHidden = true
+                        self.avatarNode.isHidden = false
+                    }
+                case .appStore:
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0x2a9ef1).cgColor,
+                            UIColor(rgb: 0x72d5fd).cgColor
+                        ],
+                        direction: .mirroredDiagonal
                     )
-                    self.backgroundView.isHidden = true
-                    self.iconView.isHidden = true
-                    self.avatarNode.isHidden = false
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = UIImage(bundleImageName: "Premium/Stars/Apple")
+                case .playMarket:
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0x54cb68).cgColor,
+                            UIColor(rgb: 0xa0de7e).cgColor
+                        ],
+                        direction: .mirroredDiagonal
+                    )
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = UIImage(bundleImageName: "Premium/Stars/Google")
+                case .fragment:
+                    self.backgroundView.image = generateFilledCircleImage(diameter: size.width, color: UIColor(rgb: 0x1b1f24))
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = UIImage(bundleImageName: "Premium/Stars/Fragment")
+                    iconOffset = 2.0
+                case .ads:
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0xffa85c).cgColor,
+                            UIColor(rgb: 0xffcd6a).cgColor
+                        ],
+                        direction: .mirroredDiagonal
+                    )
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat List/Filters/Channel"), color: .white)
+                case .premiumBot:
+                    iconInset = 7.0
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0x6b93ff).cgColor,
+                            UIColor(rgb: 0x6b93ff).cgColor,
+                            UIColor(rgb: 0x8d77ff).cgColor,
+                            UIColor(rgb: 0xb56eec).cgColor,
+                            UIColor(rgb: 0xb56eec).cgColor
+                        ],
+                        direction: .mirroredDiagonal
+                    )
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Media/EntityInputPremiumIcon"), color: .white)
+                case .apiLimitExtension:
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0x32b83b).cgColor,
+                            UIColor(rgb: 0x87d93b).cgColor
+                        ],
+                        direction: .vertical
+                    )
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = UIImage(bundleImageName: "Premium/Stars/PaidBroadcast")
+                case .unsupported:
+                    iconInset = 7.0
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0xb1b1b1).cgColor,
+                            UIColor(rgb: 0xcdcdcd).cgColor
+                        ],
+                        direction: .mirroredDiagonal
+                    )
+                    self.backgroundView.isHidden = false
+                    self.iconView.isHidden = false
+                    self.avatarNode.isHidden = true
+                    self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Media/EntityInputPremiumIcon"), color: .white)
                 }
-            case .appStore:
+            case let .transaction(direction):
+                iconInset = 6.0
+                switch direction {
+                case .incoming, .incomingExchange:
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0x32b83b).cgColor,
+                            UIColor(rgb: 0x87d93b).cgColor
+                        ],
+                        direction: .vertical
+                    )
+                    if case .incoming = direction {
+                        iconRotation = .pi
+                    }
+                case .outgoing, .exchange:
+                    self.backgroundView.image = generateGradientFilledCircleImage(
+                        diameter: size.width,
+                        colors: [
+                            UIColor(rgb: 0x2a9ef1).cgColor,
+                            UIColor(rgb: 0x72d5fd).cgColor
+                        ],
+                        direction: .vertical
+                    )
+                }
+                self.backgroundView.isHidden = false
+                self.iconView.isHidden = false
+                self.avatarNode.isHidden = true
+                if direction == .exchange || direction == .incomingExchange {
+                    self.iconView.image = exchangeTransactionIcon
+                } else {
+                    self.iconView.image = UIImage(bundleImageName: "Wallet/TransactionArrow")
+                }
+            case .search:
+                iconInset = 6.0
                 self.backgroundView.image = generateGradientFilledCircleImage(
                     diameter: size.width,
                     colors: [
                         UIColor(rgb: 0x2a9ef1).cgColor,
                         UIColor(rgb: 0x72d5fd).cgColor
                     ],
-                    direction: .mirroredDiagonal
-                )
-                self.backgroundView.isHidden = false
-                self.iconView.isHidden = false
-                self.avatarNode.isHidden = true
-                self.iconView.image = UIImage(bundleImageName: "Premium/Stars/Apple")
-            case .playMarket:
-                self.backgroundView.image = generateGradientFilledCircleImage(
-                    diameter: size.width,
-                    colors: [
-                        UIColor(rgb: 0x54cb68).cgColor,
-                        UIColor(rgb: 0xa0de7e).cgColor
-                    ],
-                    direction: .mirroredDiagonal
-                )
-                self.backgroundView.isHidden = false
-                self.iconView.isHidden = false
-                self.avatarNode.isHidden = true
-                self.iconView.image = UIImage(bundleImageName: "Premium/Stars/Google")
-            case .fragment:
-                self.backgroundView.image = generateFilledCircleImage(diameter: size.width, color: UIColor(rgb: 0x1b1f24))
-                self.backgroundView.isHidden = false
-                self.iconView.isHidden = false
-                self.avatarNode.isHidden = true
-                self.iconView.image = UIImage(bundleImageName: "Premium/Stars/Fragment")
-                iconOffset = 2.0
-            case .ads:
-                self.backgroundView.image = generateGradientFilledCircleImage(
-                    diameter: size.width,
-                    colors: [
-                        UIColor(rgb: 0xffa85c).cgColor,
-                        UIColor(rgb: 0xffcd6a).cgColor
-                    ],
-                    direction: .mirroredDiagonal
-                )
-                self.backgroundView.isHidden = false
-                self.iconView.isHidden = false
-                self.avatarNode.isHidden = true
-                self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat List/Filters/Channel"), color: .white)
-            case .premiumBot:
-                iconInset = 7.0
-                self.backgroundView.image = generateGradientFilledCircleImage(
-                    diameter: size.width,
-                    colors: [
-                        UIColor(rgb: 0x6b93ff).cgColor,
-                        UIColor(rgb: 0x6b93ff).cgColor,
-                        UIColor(rgb: 0x8d77ff).cgColor,
-                        UIColor(rgb: 0xb56eec).cgColor,
-                        UIColor(rgb: 0xb56eec).cgColor
-                    ],
-                    direction: .mirroredDiagonal
-                )
-                self.backgroundView.isHidden = false
-                self.iconView.isHidden = false
-                self.avatarNode.isHidden = true
-                self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Media/EntityInputPremiumIcon"), color: .white)
-            case .apiLimitExtension:
-                self.backgroundView.image = generateGradientFilledCircleImage(
-                    diameter: size.width,
-                    colors: [
-                        UIColor(rgb: 0x32b83b).cgColor,
-                        UIColor(rgb: 0x87d93b).cgColor
-                    ],
                     direction: .vertical
                 )
                 self.backgroundView.isHidden = false
                 self.iconView.isHidden = false
                 self.avatarNode.isHidden = true
-                self.iconView.image = UIImage(bundleImageName: "Premium/Stars/PaidBroadcast")
-            case .unsupported:
-                iconInset = 7.0
-                self.backgroundView.image = generateGradientFilledCircleImage(
-                    diameter: size.width,
-                    colors: [
-                        UIColor(rgb: 0xb1b1b1).cgColor,
-                        UIColor(rgb: 0xcdcdcd).cgColor
-                    ],
-                    direction: .mirroredDiagonal
-                )
-                self.backgroundView.isHidden = false
-                self.iconView.isHidden = false
-                self.avatarNode.isHidden = true
-                self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Media/EntityInputPremiumIcon"), color: .white)
+                self.iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat List/SearchInlineButtonIcon"), color: .white)
             }
             
             self.avatarNode.frame = CGRect(origin: .zero, size: size)
             self.iconView.frame = CGRect(origin: .zero, size: size).insetBy(dx: iconInset, dy: iconInset).offsetBy(dx: 0.0, dy: iconOffset)
+            self.iconView.transform = CGAffineTransform(rotationAngle: iconRotation)
             self.backgroundView.frame = CGRect(origin: .zero, size: size)
 
             return size

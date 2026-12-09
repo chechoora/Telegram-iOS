@@ -11,21 +11,17 @@ import LegacyComponents
 import ItemListUI
 import PresentationDataUtils
 import AccountContext
+import AlertComponent
 import AlertUI
 import PresentationDataUtils
 import MediaResources
 import PhotoResources
-import LocationResources
 import LegacyUI
-import LocationUI
 import ItemListPeerItem
 import ItemListAvatarAndNameInfoItem
-import WebSearchUI
 import Geocoding
 import PeerInfoUI
 import MapResourceToAvatarSizes
-import ItemListAddressItem
-import ItemListVenueItem
 import LegacyMediaPickerUI
 import ContextUI
 import ChatTimerScreen
@@ -34,6 +30,10 @@ import TextFormat
 import AvatarEditorScreen
 import SendInviteLinkScreen
 import OldChannelsController
+import MediaEditor
+import MediaEditorScreen
+import CameraScreen
+import Photos
 import AVFoundation
 
 private struct CreateGroupArguments {
@@ -42,8 +42,6 @@ private struct CreateGroupArguments {
     let updateEditingName: (ItemListAvatarAndNameInfoItemName) -> Void
     let done: () -> Void
     let changeProfilePhoto: () -> Void
-    let changeLocation: () -> Void
-    let updateWithVenue: (TelegramMediaMap) -> Void
     let updateAutoDelete: () -> Void
     let updatePublicLinkText: (String) -> Void
     let openAuction: (String) -> Void
@@ -55,8 +53,6 @@ private enum CreateGroupSection: Int32 {
     case topics
     case autoDelete
     case members
-    case location
-    case venues
 }
 
 private enum CreateGroupEntryTag: ItemListItemTag {
@@ -84,12 +80,6 @@ private enum CreateGroupEntry: ItemListNodeEntry {
     case autoDelete(title: String, value: String)
     case autoDeleteInfo(String)
     case member(Int32, PresentationTheme, PresentationStrings, PresentationDateTimeFormat, PresentationPersonNameOrder, Peer, PeerPresence?)
-    case locationHeader(PresentationTheme, String)
-    case location(PresentationTheme, PeerGeoLocation)
-    case changeLocation(PresentationTheme, String)
-    case locationInfo(PresentationTheme, String)
-    case venueHeader(PresentationTheme, String)
-    case venue(Int32, PresentationTheme, TelegramMediaMap)
     
     var section: ItemListSectionId {
         switch self {
@@ -103,10 +93,6 @@ private enum CreateGroupEntry: ItemListNodeEntry {
                 return CreateGroupSection.autoDelete.rawValue
             case .member:
                 return CreateGroupSection.members.rawValue
-            case .locationHeader, .location, .changeLocation, .locationInfo:
-                return CreateGroupSection.location.rawValue
-            case .venueHeader, .venue:
-                return CreateGroupSection.venues.rawValue
         }
     }
     
@@ -134,18 +120,6 @@ private enum CreateGroupEntry: ItemListNodeEntry {
                 return 9
             case let .member(index, _, _, _, _, _, _):
                 return 10 + index
-            case .locationHeader:
-                return 10000
-            case .location:
-                return 10001
-            case .changeLocation:
-                return 10002
-            case .locationInfo:
-                return 10003
-            case .venueHeader:
-                return 10004
-            case let .venue(index, _, _):
-                return 10005 + index
         }
     }
     
@@ -265,51 +239,6 @@ private enum CreateGroupEntry: ItemListNodeEntry {
                 } else {
                     return false
                 }
-            case let .locationHeader(lhsTheme, lhsTitle):
-                if case let .locationHeader(rhsTheme, rhsTitle) = rhs, lhsTheme === rhsTheme, lhsTitle == rhsTitle {
-                    return true
-                } else {
-                    return false
-                }
-            case let .location(lhsTheme, lhsLocation):
-                if case let .location(rhsTheme, rhsLocation) = rhs, lhsTheme === rhsTheme, lhsLocation == rhsLocation {
-                    return true
-                } else {
-                    return false
-                }
-            case let .changeLocation(lhsTheme, lhsTitle):
-                if case let .changeLocation(rhsTheme, rhsTitle) = rhs, lhsTheme === rhsTheme, lhsTitle == rhsTitle {
-                    return true
-                } else {
-                    return false
-                }
-            case let .locationInfo(lhsTheme, lhsText):
-                if case let .locationInfo(rhsTheme, rhsText) = rhs, lhsTheme === rhsTheme, lhsText == rhsText {
-                    return true
-                } else {
-                    return false
-                }
-            case let .venueHeader(lhsTheme, lhsTitle):
-                if case let .venueHeader(rhsTheme, rhsTitle) = rhs, lhsTheme === rhsTheme, lhsTitle == rhsTitle {
-                    return true
-                } else {
-                    return false
-                }
-            case let .venue(lhsIndex, lhsTheme, lhsVenue):
-                if case let .venue(rhsIndex, rhsTheme, rhsVenue) = rhs {
-                    if lhsIndex != rhsIndex {
-                        return false
-                    }
-                    if lhsTheme !== rhsTheme {
-                        return false
-                    }
-                    if !lhsVenue.isEqual(to: rhsVenue) {
-                        return false
-                    }
-                    return true
-                } else {
-                    return false
-                }
         }
     }
     
@@ -321,7 +250,7 @@ private enum CreateGroupEntry: ItemListNodeEntry {
         let arguments = arguments as! CreateGroupArguments
         switch self {
             case let .groupInfo(_, _, dateTimeFormat, peer, state, avatar):
-                return ItemListAvatarAndNameInfoItem(itemContext: .accountContext(arguments.context), presentationData: presentationData, dateTimeFormat: dateTimeFormat, mode: .editSettings, peer: peer.flatMap(EnginePeer.init), presence: nil, memberCount: nil, state: state, sectionId: ItemListSectionId(self.section), style: .blocks(withTopInset: false, withExtendedBottomInset: false), editingNameUpdated: { editingName in
+                return ItemListAvatarAndNameInfoItem(itemContext: .accountContext(arguments.context), presentationData: presentationData, systemStyle: .glass, dateTimeFormat: dateTimeFormat, mode: .editSettings, peer: peer.flatMap(EnginePeer.init), presence: nil, memberCount: nil, state: state, sectionId: ItemListSectionId(self.section), style: .blocks(withTopInset: false, withExtendedBottomInset: false), editingNameUpdated: { editingName in
                     arguments.updateEditingName(editingName)
                 }, editingNameCompleted: {
                     arguments.done()
@@ -329,13 +258,13 @@ private enum CreateGroupEntry: ItemListNodeEntry {
                     arguments.changeProfilePhoto()
                 }, updatingImage: avatar, tag: CreateGroupEntryTag.info)
             case let .setProfilePhoto(_, text):
-                return ItemListActionItem(presentationData: presentationData, title: text, kind: .generic, alignment: .natural, sectionId: ItemListSectionId(self.section), style: .blocks, action: {
+                return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: text, kind: .generic, alignment: .natural, sectionId: ItemListSectionId(self.section), style: .blocks, action: {
                     arguments.changeProfilePhoto()
                 })
             case let .usernameHeader(_, title):
                 return ItemListSectionHeaderItem(presentationData: presentationData, text: title, sectionId: self.section)
             case let .username(theme, placeholder, text):
-                return ItemListSingleLineInputItem(presentationData: presentationData, title: NSAttributedString(string: "t.me/", textColor: theme.list.itemPrimaryTextColor), text: text, placeholder: placeholder, type: .username, clearType: .always, tag: nil, sectionId: self.section, textUpdated: { updatedText in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(string: "t.me/", textColor: theme.list.itemPrimaryTextColor), text: text, placeholder: placeholder, type: .username, clearType: .always, tag: nil, sectionId: self.section, textUpdated: { updatedText in
                     arguments.updatePublicLinkText(updatedText)
                 }, action: {
                 })
@@ -364,34 +293,17 @@ private enum CreateGroupEntry: ItemListNodeEntry {
             case let .usernameInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .markdown(text), sectionId: self.section)
             case let .topics(_, text):
-                return ItemListSwitchItem(presentationData: presentationData, icon: UIImage(bundleImageName: "Settings/Menu/Topics")?.precomposed(), title: text, value: true, enabled: false, sectionId: self.section, style: .blocks, updated: { _ in })
+                return ItemListSwitchItem(presentationData: presentationData, systemStyle: .glass, icon: PresentationResourcesSettings.topics, title: text, value: true, enabled: false, sectionId: self.section, style: .blocks, updated: { _ in })
             case let .topicsInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
             case let .autoDelete(text, value):
-                return ItemListDisclosureItem(presentationData: presentationData, title: text, label: value, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
+                return ItemListDisclosureItem(presentationData: presentationData, systemStyle: .glass, title: text, label: value, sectionId: self.section, style: .blocks, disclosureStyle: .optionArrows, action: {
                     arguments.updateAutoDelete()
                 }, tag: CreateGroupEntryTag.autoDelete)
             case let .autoDeleteInfo(text):
                 return ItemListTextItem(presentationData: presentationData, text: .markdown(text), sectionId: self.section)
             case let .member(_, _, _, dateTimeFormat, nameDisplayOrder, peer, presence):
-                return ItemListPeerItem(presentationData: presentationData, dateTimeFormat: dateTimeFormat, nameDisplayOrder: nameDisplayOrder, context: arguments.context, peer: EnginePeer(peer), presence: presence.flatMap(EnginePeer.Presence.init), text: .presence, label: .none, editing: ItemListPeerItemEditing(editable: false, editing: false, revealed: false), switchValue: nil, enabled: true, selectable: true, sectionId: self.section, action: nil, setPeerIdWithRevealedOptions: { _, _ in }, removePeer: { _ in })
-            case let .locationHeader(_, title):
-                return ItemListSectionHeaderItem(presentationData: presentationData, text: title, sectionId: self.section)
-            case let .location(theme, location):
-                let imageSignal = chatMapSnapshotImage(engine: arguments.context.engine, resource: MapSnapshotMediaResource(latitude: location.latitude, longitude: location.longitude, width: 90, height: 90))
-                return ItemListAddressItem(theme: theme, label: "", text: location.address.replacingOccurrences(of: ", ", with: "\n"), imageSignal: imageSignal, selected: nil, sectionId: self.section, style: .blocks, action: nil)
-            case let .changeLocation(_, text):
-                return ItemListActionItem(presentationData: presentationData, title: text, kind: .generic, alignment: .natural, sectionId: ItemListSectionId(self.section), style: .blocks, action: {
-                    arguments.changeLocation()
-                })
-            case let .locationInfo(_, text):
-                return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
-            case let .venueHeader(_, title):
-                return ItemListSectionHeaderItem(presentationData: presentationData, text: title, sectionId: self.section)
-            case let .venue(_, _, venue):
-                return ItemListVenueItem(presentationData: presentationData, engine: arguments.context.engine, venue: venue, sectionId: self.section, style: .blocks, action: {
-                    arguments.updateWithVenue(venue)
-                })
+                return ItemListPeerItem(presentationData: presentationData, systemStyle: .glass, dateTimeFormat: dateTimeFormat, nameDisplayOrder: nameDisplayOrder, context: arguments.context, peer: EnginePeer(peer), presence: presence.flatMap(EnginePeer.Presence.init), text: .presence, label: .none, editing: ItemListPeerItemEditing(editable: false, editing: false, revealed: false), switchValue: nil, enabled: true, selectable: true, sectionId: self.section, action: nil, setPeerIdWithRevealedOptions: { _, _ in }, removePeer: { _ in })
         }
     }
 }
@@ -399,15 +311,13 @@ private enum CreateGroupEntry: ItemListNodeEntry {
 private struct CreateGroupState: Equatable {
     var creating: Bool
     var editingName: ItemListAvatarAndNameInfoItemName
-    var nameSetFromVenue: Bool
     var avatar: ItemListAvatarAndNameInfoItemUpdatingAvatar?
-    var location: PeerGeoLocation?
     var autoremoveTimeout: Int32?
     var editingPublicLinkText: String?
     var addressNameValidationStatus: AddressNameValidationStatus?
 }
 
-private func createGroupEntries(presentationData: PresentationData, state: CreateGroupState, peerIds: [PeerId], view: MultiplePeersView, venues: [TelegramMediaMap]?, globalAutoremoveTimeout: Int32, requestPeer: ReplyMarkupButtonRequestPeerType.Group?) -> [CreateGroupEntry] {
+private func createGroupEntries(presentationData: PresentationData, state: CreateGroupState, peerIds: [PeerId], view: MultiplePeersView, globalAutoremoveTimeout: Int32, requestPeer: ReplyMarkupButtonRequestPeerType.Group?) -> [CreateGroupEntry] {
     var entries: [CreateGroupEntry] = []
     
     let groupInfoState = ItemListAvatarAndNameInfoItemState(editingName: state.editingName, updatingName: nil)
@@ -510,38 +420,11 @@ private func createGroupEntries(presentationData: PresentationData, state: Creat
         entries.append(.member(Int32(i), presentationData.theme, presentationData.strings, presentationData.dateTimeFormat, presentationData.nameDisplayOrder, peers[i], view.presences[peers[i].id]))
     }
     
-    if let location = state.location {
-        entries.append(.locationHeader(presentationData.theme, presentationData.strings.Group_Location_Title.uppercased()))
-        entries.append(.location(presentationData.theme, location))
-        entries.append(.changeLocation(presentationData.theme, presentationData.strings.Group_Location_ChangeLocation))
-        entries.append(.locationInfo(presentationData.theme, presentationData.strings.Group_Location_Info))
-        
-        entries.append(.venueHeader(presentationData.theme, presentationData.strings.Group_Location_CreateInThisPlace.uppercased()))
-        if let venues = venues {
-            if !venues.isEmpty {
-                var index: Int32 = 0
-                for venue in venues {
-                    entries.append(.venue(index, presentationData.theme, venue))
-                    index += 1
-                }
-            } else {
-                
-            }
-        } else {
-            
-        }
-    }
-    
     return entries
 }
 
 public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId], initialTitle: String? = nil, mode: CreateGroupMode = .generic, willComplete: @escaping (String, @escaping () -> Void) -> Void = { _, complete in complete() }, completion: ((PeerId, @escaping () -> Void) -> Void)? = nil) -> ViewController {
-    var location: PeerGeoLocation?
-    if case let .locatedGroup(latitude, longitude, address) = mode {
-        location = PeerGeoLocation(latitude: latitude, longitude: longitude, address: address ?? "")
-    }
-    
-    let initialState = CreateGroupState(creating: false, editingName: .title(title: initialTitle ?? "", type: .group), nameSetFromVenue: false, avatar: nil, location: location, autoremoveTimeout: nil, editingPublicLinkText: nil, addressNameValidationStatus: nil)
+    let initialState = CreateGroupState(creating: false, editingName: .title(title: initialTitle ?? "", type: .group), avatar: nil, autoremoveTimeout: nil, editingPublicLinkText: nil, addressNameValidationStatus: nil)
     let statePromise = ValuePromise(initialState, ignoreRepeated: true)
     let stateValue = Atomic(value: initialState)
     let updateState: ((CreateGroupState) -> CreateGroupState) -> Void = { f in
@@ -554,7 +437,6 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
     var presentInGlobalOverlay: ((ViewController) -> Void)?
     var pushImpl: ((ViewController) -> Void)?
     var endEditingImpl: (() -> Void)?
-    var ensureItemVisibleImpl: ((CreateGroupEntryTag, Bool) -> Void)?
     var findAutoremoveReferenceNode: (() -> ItemListDisclosureItemNode?)?
     var selectTitleImpl: (() -> Void)?
     
@@ -563,10 +445,29 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
     let checkAddressNameDisposable = MetaDisposable()
     actionsDisposable.add(checkAddressNameDisposable)
     
-    let currentAvatarMixin = Atomic<TGMediaAvatarMenuMixin?>(value: nil)
-    
-    let uploadedAvatar = Promise<UploadedPeerPhotoData>()
-    var uploadedVideoAvatar: (Promise<UploadedPeerPhotoData?>, Double?)? = nil
+    var avatarPickerHolder: Any?
+    var pendingAvatar: CreatePendingPeerAvatar?
+    let applyPendingAvatar: (CreatePendingPeerAvatar) -> Void = { avatar in
+        pendingAvatar = avatar
+        updateState { current in
+            var current = current
+            current.avatar = avatar.updatingAvatar
+            return current
+        }
+    }
+    let updatePendingAvatarIfCurrent: (CreatePendingPeerAvatar) -> Void = { avatar in
+        if pendingAvatar?.previewRepresentation.resource.id == avatar.previewRepresentation.resource.id {
+            applyPendingAvatar(avatar)
+        }
+    }
+    let clearPendingAvatar: () -> Void = {
+        pendingAvatar = nil
+        updateState { current in
+            var current = current
+            current.avatar = nil
+            return current
+        }
+    }
     
     if initialTitle == nil && peerIds.count > 0 && peerIds.count < 5 {
         let _ = (context.engine.data.get(
@@ -612,49 +513,15 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
         })
     }
     
-    let addressPromise = Promise<String?>(nil)
-    let venuesPromise = Promise<[TelegramMediaMap]?>(nil)
-    if case let .locatedGroup(latitude, longitude, address) = mode {
-        if let address = address {
-            addressPromise.set(.single(address))
-        } else {
-            addressPromise.set(reverseGeocodeLocation(latitude: latitude, longitude: longitude)
-            |> map { placemark in
-                return placemark?.fullAddress ?? "\(latitude), \(longitude)"
-            })
-        }
-        
-        venuesPromise.set(nearbyVenues(context: context, latitude: latitude, longitude: longitude)
-        |> map { contextResult -> [TelegramMediaMap]? in
-            if let contextResult {
-                var resultVenues: [TelegramMediaMap] = []
-                for result in contextResult.results {
-                    switch result.message {
-                        case let .mapLocation(mapMedia, _):
-                            if let _ = mapMedia.venue {
-                                resultVenues.append(mapMedia)
-                            }
-                        default:
-                            break
-                    }
-                }
-                return resultVenues
-            } else {
-                return nil
-            }
-        })
-    }
-    
     let arguments = CreateGroupArguments(context: context, updateEditingName: { editingName in
         updateState { current in
             var current = current
             current.editingName = editingName
-            current.nameSetFromVenue = false
             return current
         }
     }, done: {
-        let (creating, title, location, publicLink) = stateValue.with { state -> (Bool, String, PeerGeoLocation?, String?) in
-            return (state.creating, state.editingName.composedTitle, state.location, state.editingPublicLinkText)
+        let (creating, title, publicLink) = stateValue.with { state -> (Bool, String, String?) in
+            return (state.creating, state.editingName.composedTitle, state.editingPublicLinkText)
         }
         
         if !creating && !title.isEmpty {
@@ -689,40 +556,8 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                                 return .restricted
                             case .tooMuchJoined:
                                 return .tooMuchJoined
-                            case .tooMuchLocationBasedGroups:
-                                return .tooMuchLocationBasedGroups
                             case let .serverProvided(error):
                                 return .serverProvided(error)
-                            }
-                        }
-                    case .locatedGroup:
-                        guard let location = location else {
-                            return
-                        }
-                        
-                        createSignal = addressPromise.get()
-                        |> castError(CreateGroupError.self)
-                        |> mapToSignal { address -> Signal<CreateGroupResult?, CreateGroupError> in
-                            guard let address = address else {
-                                return .complete()
-                            }
-                            return context.engine.peers.createSupergroup(title: title, description: nil, location: (location.latitude, location.longitude, address))
-                            |> map { peerId -> CreateGroupResult? in
-                                return CreateGroupResult(peerId: peerId, result: TelegramInvitePeersResult(forbiddenPeers: []))
-                            }
-                            |> mapError { error -> CreateGroupError in
-                                switch error {
-                                case .generic:
-                                    return .generic
-                                case .restricted:
-                                    return .restricted
-                                case .tooMuchJoined:
-                                    return .tooMuchJoined
-                                case .tooMuchLocationBasedGroups:
-                                    return .tooMuchLocationBasedGroups
-                                case let .serverProvided(error):
-                                    return .serverProvided(error)
-                                }
                             }
                         }
                     case let .requestPeer(group):
@@ -744,8 +579,6 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                                     return .restricted
                                 case .tooMuchJoined:
                                     return .tooMuchJoined
-                                case .tooMuchLocationBasedGroups:
-                                    return .tooMuchLocationBasedGroups
                                 case let .serverProvided(error):
                                     return .serverProvided(error)
                                 }
@@ -793,19 +626,15 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                     let _ = createSignal
                     let _ = replaceControllerImpl
                     let _ = dismissImpl
-                    let _ = uploadedVideoAvatar
                     
                     actionsDisposable.add((createSignal
                     |> mapToSignal { result -> Signal<CreateGroupResult?, CreateGroupError> in
                         guard let result = result else {
                             return .single(nil)
                         }
-                        let updatingAvatar = stateValue.with {
-                            return $0.avatar
-                        }
-                        if let _ = updatingAvatar {
-                            return context.engine.peers.updatePeerPhoto(peerId: result.peerId, photo: uploadedAvatar.get(), video: uploadedVideoAvatar?.0.get(), videoStartTimestamp: uploadedVideoAvatar?.1, mapResourceToAvatarSizes: { resource, representations in
-                                return mapResourceToAvatarSizes(postbox: context.account.postbox, resource: resource, representations: representations)
+                        if let pendingAvatar {
+                            return context.engine.peers.updatePeerPhoto(peerId: result.peerId, photo: pendingAvatar.uploadedPhoto, video: pendingAvatar.uploadedVideo, videoStartTimestamp: pendingAvatar.videoStartTimestamp, markup: pendingAvatar.markup, mapResourceToAvatarSizes: { resource, representations in
+                                return mapResourceToAvatarSizes(engine: context.engine, resource: resource, representations: representations)
                             })
                             |> ignoreValues
                             |> `catch` { _ -> Signal<Never, CreateGroupError> in
@@ -877,8 +706,6 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                         case .tooMuchJoined:
                             pushImpl?(oldChannelsController(context: context, intent: .create))
                             return
-                        case .tooMuchLocationBasedGroups:
-                            text = presentationData.strings.CreateGroup_ErrorLocatedGroupsTooMuch
                         default:
                             text = nil
                         }
@@ -893,277 +720,140 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
     }, changeProfilePhoto: {
         endEditingImpl?()
         
-        let title = stateValue.with { state -> String in
-            return state.editingName.composedTitle
+        let peerType: AvatarEditorScreen.PeerType
+        if case let .requestPeer(group) = mode, group.isForum == true {
+            peerType = .forum
+        } else {
+            peerType = .group
+        }
+        let avatarClipStyle: MediaEditorScreenImpl.AvatarClipStyle
+        if case .forum = peerType {
+            avatarClipStyle = .roundedRect
+        } else {
+            avatarClipStyle = .round
         }
         
-        let _ = (context.engine.data.get(
-            TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId),
-            TelegramEngine.EngineData.Item.Configuration.SearchBots()
-        )
-        |> deliverOnMainQueue).start(next: { peer, searchBotsConfiguration in
-            let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-            
-            let legacyController = LegacyController(presentation: .custom, theme: presentationData.theme)
-            legacyController.statusBar.statusBarStyle = .Ignore
-            
-            let emptyController = LegacyEmptyController(context: legacyController.context)!
-            let navigationController = makeLegacyNavigationController(rootController: emptyController)
-            navigationController.setNavigationBarHidden(true, animated: false)
-            navigationController.navigationBar.transform = CGAffineTransform(translationX: -1000.0, y: 0.0)
-            
-            legacyController.bind(controller: navigationController)
-            
-            endEditingImpl?()
-            presentControllerImpl?(legacyController, nil)
-            
-            let completedGroupPhotoImpl: (UIImage) -> Void = { image in
-                if let data = image.jpegData(compressionQuality: 0.6) {
-                    let resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
-                    context.account.postbox.mediaBox.storeResourceData(resource.id, data: data)
-                    let representation = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 640, height: 640), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false)
-                    uploadedAvatar.set(context.engine.peers.uploadedPeerPhoto(resource: resource))
-                    uploadedVideoAvatar = nil
-                    updateState { current in
-                        var current = current
-                        current.avatar = .image(representation, false)
-                        return current
-                    }
-                }
-            }
-            
-            let completedGroupVideoImpl: (UIImage, Any?, TGVideoEditAdjustments?) -> Void = { image, asset, adjustments in
-                if let data = image.jpegData(compressionQuality: 0.6) {
-                    let photoResource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
-                    context.account.postbox.mediaBox.storeResourceData(photoResource.id, data: data)
-                    let representation = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 640, height: 640), resource: photoResource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false)
-                    updateState { state in
-                        var state = state
-                        state.avatar = .image(representation, true)
-                        return state
-                    }
-                    
-                    var videoStartTimestamp: Double? = nil
-                    if let adjustments = adjustments, adjustments.videoStartValue > 0.0 {
-                        videoStartTimestamp = adjustments.videoStartValue - adjustments.trimStartValue
-                    }
-                    
-                    let signal = Signal<TelegramMediaResource?, UploadPeerPhotoError> { subscriber in
-                        let entityRenderer: LegacyPaintEntityRenderer? = adjustments.flatMap { adjustments in
-                            if let paintingData = adjustments.paintingData, paintingData.hasAnimation {
-                                return LegacyPaintEntityRenderer(postbox: context.account.postbox, adjustments: adjustments)
-                            } else {
-                                return nil
-                            }
-                        }
-                        
-                        let tempFile = EngineTempBox.shared.tempFile(fileName: "video.mp4")
-                        let uploadInterface = LegacyLiveUploadInterface(context: context)
-                        let signal: SSignal
-                        if let url = asset as? URL, url.absoluteString.hasSuffix(".jpg"), let data = try? Data(contentsOf: url, options: [.mappedRead]), let image = UIImage(data: data), let entityRenderer = entityRenderer {
-                            let durationSignal: SSignal = SSignal(generator: { subscriber in
-                                let disposable = (entityRenderer.duration()).start(next: { duration in
-                                    subscriber.putNext(duration)
-                                    subscriber.putCompletion()
-                                })
-                                
-                                return SBlockDisposable(block: {
-                                    disposable.dispose()
-                                })
-                            })
-                            signal = durationSignal.map(toSignal: { duration -> SSignal in
-                                if let duration = duration as? Double {
-                                    return TGMediaVideoConverter.renderUIImage(image, duration: duration, adjustments: adjustments, path: tempFile.path, watcher: nil, entityRenderer: entityRenderer)!
-                                } else {
-                                    return SSignal.single(nil)
-                                }
-                            })
-                           
-                        } else if let asset = asset as? AVAsset {
-                            signal = TGMediaVideoConverter.convert(asset, adjustments: adjustments, path: tempFile.path, watcher: uploadInterface, entityRenderer: entityRenderer)!
-                        } else {
-                            signal = SSignal.complete()
-                        }
-                        
-                        let signalDisposable = signal.start(next: { next in
-                            if let result = next as? TGMediaVideoConversionResult {
-                                if let image = result.coverImage, let data = image.jpegData(compressionQuality: 0.7) {
-                                    context.account.postbox.mediaBox.storeResourceData(photoResource.id, data: data)
-                                }
-                                
-                                if let timestamp = videoStartTimestamp {
-                                    videoStartTimestamp = max(0.0, min(timestamp, result.duration - 0.05))
-                                }
-                                                                
-                                var value = stat()
-                                if stat(result.fileURL.path, &value) == 0 {
-                                    if let data = try? Data(contentsOf: result.fileURL) {
-                                        let resource: TelegramMediaResource
-                                        if let liveUploadData = result.liveUploadData as? LegacyLiveUploadInterfaceResult {
-                                            resource = LocalFileMediaResource(fileId: liveUploadData.id)
-                                        } else {
-                                            resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
-                                        }
-                                        context.account.postbox.mediaBox.storeResourceData(resource.id, data: data, synchronous: true)
-                                        subscriber.putNext(resource)
-                                        
-                                        EngineTempBox.shared.dispose(tempFile)
-                                    }
-                                }
-                                subscriber.putCompletion()
-                            }
-                        }, error: { _ in
-                        }, completed: nil)
-                        
-                        let disposable = ActionDisposable {
-                            signalDisposable?.dispose()
-                        }
-                        
-                        return ActionDisposable {
-                            disposable.dispose()
-                        }
-                    }
-                    
-                    uploadedAvatar.set(context.engine.peers.uploadedPeerPhoto(resource: photoResource))
-                    
-                    let promise = Promise<UploadedPeerPhotoData?>()
-                    promise.set(signal
-                    |> `catch` { _ -> Signal<TelegramMediaResource?, NoError> in
-                        return .single(nil)
-                    }
-                    |> mapToSignal { resource -> Signal<UploadedPeerPhotoData?, NoError> in
-                        if let resource = resource {
-                            return context.engine.peers.uploadedPeerVideo(resource: resource) |> map(Optional.init)
-                        } else {
-                            return .single(nil)
-                        }
-                    } |> afterNext { next in
-                        if let next = next, next.isCompleted {
-                            updateState { state in
-                                var state = state
-                                state.avatar = .image(representation, false)
-                                return state
-                            }
-                        }
-                    })
-                    uploadedVideoAvatar = (promise, videoStartTimestamp)
-                }
-            }
-            
-            let keyboardInputData = Promise<AvatarKeyboardInputData>()
-            keyboardInputData.set(AvatarEditorScreen.inputData(context: context, isGroup: true))
-            
-            let mixin = TGMediaAvatarMenuMixin(context: legacyController.context, parentController: emptyController, hasSearchButton: true, hasDeleteButton: stateValue.with({ $0.avatar }) != nil, hasViewButton: false, personalPhoto: false, isVideo: false, saveEditedPhotos: false, saveCapturedMedia: false, signup: false, forum: false, title: nil, isSuggesting: false)!
-            mixin.stickersContext = LegacyPaintStickersContext(context: context)
-            let _ = currentAvatarMixin.swap(mixin)
-            mixin.requestSearchController = { assetsController in
-                let controller = WebSearchController(context: context, peer: peer, chatLocation: nil, configuration: searchBotsConfiguration, mode: .avatar(initialQuery: title, completion: { result in
-                    assetsController?.dismiss()
-                    completedGroupPhotoImpl(result)
-                }))
-                presentControllerImpl?(controller, ViewControllerPresentationArguments(presentationAnimation: .modalSheet))
-            }
-//            mixin.requestAvatarEditor = { imageCompletion, videoCompletion in
-//                guard let imageCompletion, let videoCompletion else {
-//                    return
-//                }
-//                let controller = AvatarEditorScreen(context: context, inputData: keyboardInputData.get(), peerType: .group, markup: nil)
-//                controller.imageCompletion = imageCompletion
-//                controller.videoCompletion = videoCompletion
-//                pushImpl?(controller)
-//            }
-            mixin.didFinishWithImage = { image in
-                if let image = image {
-                    completedGroupPhotoImpl(image)
-                }
-            }
-            mixin.didFinishWithVideo = { image, asset, adjustments in
-                if let image = image, let asset = asset {
-                    completedGroupVideoImpl(image, asset, adjustments)
-                }
-            }
-            if stateValue.with({ $0.avatar }) != nil {
-                mixin.didFinishWithDelete = {
-                    updateState { current in
-                        var current = current
-                        current.avatar = nil
-                        return current
-                    }
-                    uploadedAvatar.set(.never())
-                }
-            }
-            mixin.didDismiss = { [weak legacyController] in
-                let _ = currentAvatarMixin.swap(nil)
-                legacyController?.dismiss()
-            }
-            let menuController = mixin.present()
-            if let menuController = menuController {
-                menuController.customRemoveFromParentViewController = { [weak legacyController] in
-                    legacyController?.dismiss()
-                }
-            }
-        })
-    }, changeLocation: {
-        endEditingImpl?()
-                 
-         let controller = LocationPickerController(context: context, mode: .pick, completion: { location, _, _, address, _ in
-             let addressSignal: Signal<String, NoError>
-             if let address = address {
-                 addressSignal = .single(address)
-             } else {
-                 addressSignal = reverseGeocodeLocation(latitude: location.latitude, longitude: location.longitude)
-                 |> map { placemark in
-                     if let placemark = placemark {
-                         return placemark.fullAddress
-                     } else {
-                         return "\(location.latitude), \(location.longitude)"
-                     }
-                 }
-             }
-             
-             let _ = (addressSignal
-             |> deliverOnMainQueue).start(next: { address in
-                 addressPromise.set(.single(address))
-                 updateState { current in
-                     var current = current
-                     current.location = PeerGeoLocation(latitude: location.latitude, longitude: location.longitude, address: address)
-                     return current
-                 }
-             })
-         })
-         pushImpl?(controller)
-    }, updateWithVenue: { venue in
-        guard let venueData = venue.venue else {
-            return
-        }
-        let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-        updateState { current in
-            var current = current
-            if current.editingName.isEmpty || current.nameSetFromVenue {
-                current.editingName = .title(title: venueData.title, type: .group)
-                current.nameSetFromVenue = true
-            }
-            current.location = PeerGeoLocation(latitude: venue.latitude, longitude: venue.longitude, address: presentationData.strings.Map_Locating + "\n\n")
-            return current
-        }
+        let keyboardInputData = Promise<AvatarKeyboardInputData>()
+        keyboardInputData.set(AvatarEditorScreen.inputData(context: context, isGroup: true))
         
-        let _ = (reverseGeocodeLocation(latitude: venue.latitude, longitude: venue.longitude)
-        |> map { placemark -> String in
-            if let placemark = placemark {
-                return placemark.fullAddress
+        var dismissPickerImpl: (() -> Void)?
+        let (mainController, pickerHolder) = context.sharedContext.makeAvatarMediaPickerScreen(context: context, peerType: .group, getSourceRect: { return nil }, canDelete: pendingAvatar != nil, performDelete: {
+            clearPendingAvatar()
+        }, completion: { result, transitionView, transitionRect, transitionImage, fromCamera, _, cancelled in
+            avatarPickerHolder = nil
+            
+            let applyPhoto: (UIImage) -> Void = { image in
+                if let avatar = CreatePeerAvatarSetup.photo(context: context, image: image) {
+                    applyPendingAvatar(avatar)
+                }
+            }
+            let applyVideo: (UIImage, MediaEditorScreenImpl.MediaResult.VideoResult?, MediaEditorValues?, UploadPeerPhotoMarkup?) -> Void = { image, video, values, markup in
+                if let avatar = CreatePeerAvatarSetup.video(context: context, image: image, video: video, values: values, markup: markup, didCompleteLoadingPreview: { avatar in
+                    updatePendingAvatarIfCurrent(avatar)
+                }) {
+                    applyPendingAvatar(avatar)
+                }
+            }
+            
+            let subject: Signal<MediaEditorScreenImpl.Subject?, NoError>
+            if let asset = result as? PHAsset {
+                subject = .single(.asset(asset))
+            } else if let image = result as? UIImage {
+                subject = .single(.image(image: image, dimensions: PixelDimensions(image.size), additionalImage: nil, additionalImagePosition: .bottomRight, fromCamera: false))
+            } else if let result = result as? Signal<CameraScreenImpl.Result, NoError> {
+                subject = result
+                |> map { value -> MediaEditorScreenImpl.Subject? in
+                    switch value {
+                    case .pendingImage:
+                        return nil
+                    case let .image(image):
+                        return .image(image: image.image, dimensions: PixelDimensions(image.image.size), additionalImage: nil, additionalImagePosition: .topLeft, fromCamera: false)
+                    case let .video(video):
+                        return .video(videoPath: video.videoPath, thumbnail: video.coverImage, mirror: video.mirror, additionalVideoPath: nil, additionalThumbnail: nil, dimensions: video.dimensions, duration: video.duration, videoPositionChanges: [], additionalVideoPosition: .topLeft, fromCamera: false)
+                    default:
+                        return nil
+                    }
+                }
             } else {
-                return venueData.address ?? ""
+                let controller = AvatarEditorScreen(context: context, inputData: keyboardInputData.get(), peerType: peerType, markup: nil)
+                controller.imageCompletion = { image, commit in
+                    applyPhoto(image)
+                    commit()
+                }
+                controller.videoCompletion = { image, _, _, markup, commit in
+                    applyVideo(image, nil, nil, markup)
+                    commit()
+                }
+                pushImpl?(controller)
+                return
+            }
+            
+            let editorController = MediaEditorScreenImpl(
+                context: context,
+                mode: .avatarEditor(clipStyle: avatarClipStyle),
+                subject: subject,
+                transitionIn: fromCamera ? .camera : transitionView.flatMap({ .gallery(
+                    MediaEditorScreenImpl.TransitionIn.GalleryTransitionIn(
+                        sourceView: $0,
+                        sourceRect: transitionRect,
+                        sourceImage: transitionImage
+                    )
+                ) }),
+                transitionOut: { finished, _ in
+                    if !finished, let transitionView {
+                        return MediaEditorScreenImpl.TransitionOut(
+                            destinationView: transitionView,
+                            destinationRect: transitionView.bounds,
+                            destinationCornerRadius: 0.0
+                        )
+                    }
+                    return nil
+                },
+                completion: { results, commit in
+                    guard let result = results.first else {
+                        return
+                    }
+                    switch result.media {
+                    case let .image(image, _):
+                        applyPhoto(image)
+                        commit({})
+                    case let .video(video, coverImage, values, _, _):
+                        if let coverImage {
+                            applyVideo(coverImage, video, values, nil)
+                        }
+                        commit({})
+                    default:
+                        break
+                    }
+                    dismissPickerImpl?()
+                } as ([MediaEditorScreenImpl.Result], @escaping (@escaping () -> Void) -> Void) -> Void
+            )
+            editorController.cancelled = { _ in
+                cancelled()
+            }
+            pushImpl?(editorController)
+        }, dismissed: {
+            avatarPickerHolder = nil
+        })
+        avatarPickerHolder = pickerHolder
+        if let mainController {
+            dismissPickerImpl = { [weak mainController] in
+                if let mainController, let navigationController = mainController.navigationController {
+                    var viewControllers = navigationController.viewControllers
+                    viewControllers = viewControllers.filter { controller in
+                        return !(controller is CameraScreen) && controller !== mainController
+                    }
+                    navigationController.setViewControllers(viewControllers, animated: false)
+                }
+            }
+            if mainController is AlertScreen {
+                presentControllerImpl?(mainController, nil)
+            } else {
+                mainController.navigationPresentation = .flatModal
+                mainController.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .portrait)
+                pushImpl?(mainController)
             }
         }
-        |> deliverOnMainQueue).start(next: { address in
-            addressPromise.set(.single(address))
-            updateState { current in
-                var current = current
-                current.location = PeerGeoLocation(latitude: venue.latitude, longitude: venue.longitude, address: address)
-                return current
-            }
-        })
-        ensureItemVisibleImpl?(.info, true)
     }, updateAutoDelete: {
         let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.GlobalAutoremoveTimeout())
         |> deliverOnMainQueue).start(next: { maybeGlobalAutoremoveTimeout in
@@ -1185,7 +875,7 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                 if currentValue == 0 {
                     return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor)
                 } else {
-                    return nil
+                    return UIImage()
                 }
             }, action: { _, f in
                 applyValue(0)
@@ -1208,7 +898,7 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                     if currentValue == value {
                         return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor)
                     } else {
-                        return nil
+                        return UIImage()
                     }
                 }, action: { _, f in
                     applyValue(value)
@@ -1221,7 +911,7 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
             }, action: { _, f in
                 f(.default)
                 
-                let controller = ChatTimerScreen(context: context, updatedPresentationData: nil, style: .default, mode: .autoremove, currentTime: currentValue == 0 ? nil : currentValue, dismissByTapOutside: true, completion: { value in
+                let controller = ChatTimerScreen(context: context, updatedPresentationData: nil, style: .default, mode: .autoremove, currentTime: currentValue == 0 ? nil : currentValue, completion: { value in
                     applyValue(value)
                 })
                 endEditingImpl?()
@@ -1232,7 +922,7 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
                 let items: Signal<ContextController.Items, NoError> = .single(ContextController.Items(content: .list(subItems)))
                 let source: ContextContentSource = .reference(CreateGroupContextReferenceContentSource(sourceView: sourceNode.labelNode.view))
                 
-                let contextController = ContextController(
+                let contextController = makeContextController(
                     presentationData: presentationData,
                     source: source,
                     items: items,
@@ -1285,11 +975,9 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
         context.sharedContext.presentationData,
         statePromise.get(),
         context.account.postbox.multiplePeersView(peerIds),
-        .single(nil) |> then(addressPromise.get()),
-        .single(nil) |> then(venuesPromise.get()),
         context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.GlobalAutoremoveTimeout())
     )
-    |> map { presentationData, state, view, address, venues, globalAutoremoveTimeout -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, state, view, globalAutoremoveTimeout -> (ItemListControllerState, (ItemListNodeState, Any)) in
         let rightNavigationButton: ItemListNavigationButton
         if state.creating {
             rightNavigationButton = ItemListNavigationButton(content: .none, style: .activity, enabled: true, action: {})
@@ -1307,12 +995,14 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
         }
         
         let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(presentationData.strings.Compose_NewGroupTitle), leftNavigationButton: nil, rightNavigationButton: rightNavigationButton, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
-        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: createGroupEntries(presentationData: presentationData, state: state, peerIds: peerIds, view: view, venues: venues, globalAutoremoveTimeout: globalAutoremoveTimeout ?? 0, requestPeer: requestPeer), style: .blocks, focusItemTag: CreateGroupEntryTag.info)
+        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: createGroupEntries(presentationData: presentationData, state: state, peerIds: peerIds, view: view, globalAutoremoveTimeout: globalAutoremoveTimeout ?? 0, requestPeer: requestPeer), style: .blocks, focusItemTag: CreateGroupEntryTag.info)
         
         return (controllerState, (listState, arguments))
     }
     |> afterDisposed {
         actionsDisposable.dispose()
+        
+        let _ = avatarPickerHolder
     }
     
     let controller = ItemListController(context: context, state: signal)
@@ -1343,29 +1033,6 @@ public func createGroupControllerImpl(context: AccountContext, peerIds: [PeerId]
         [weak controller] in
         controller?.view.endEditing(true)
     }
-    ensureItemVisibleImpl = { [weak controller] targetTag, animated in
-        controller?.afterLayout({
-            guard let controller = controller else {
-                return
-            }
-            
-            var resultItemNode: ListViewItemNode?
-            let _ = controller.frameForItemNode({ itemNode in
-                if let itemNode = itemNode as? ItemListItemNode {
-                    if let tag = itemNode.tag, tag.isEqual(to: targetTag) {
-                        resultItemNode = itemNode as? ListViewItemNode
-                        return true
-                    }
-                }
-                return false
-            })
-            
-            if let resultItemNode = resultItemNode {
-                controller.ensureItemNodeVisible(resultItemNode, animated: animated)
-            }
-        })
-    }
-    
     findAutoremoveReferenceNode = { [weak controller] in
         guard let controller else {
             return nil
@@ -1408,6 +1075,6 @@ private final class CreateGroupContextReferenceContentSource: ContextReferenceCo
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds, insets: UIEdgeInsets(top: -4.0, left: 0.0, bottom: -4.0, right: 0.0))
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds, insets: UIEdgeInsets(top: -4.0, left: 0.0, bottom: -4.0, right: 0.0))
     }
 }

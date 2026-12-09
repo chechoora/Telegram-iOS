@@ -1,8 +1,8 @@
 import Foundation
 import UIKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
+import ChatCompanion
 import AsyncDisplayKit
 import Display
 import TelegramNotices
@@ -17,9 +17,11 @@ import PremiumUI
 import TooltipUI
 import TopMessageReactions
 import TelegramNotices
+import PresentationDataUtils
+import ChatPresentationInterfaceState
 
 extension ChatControllerImpl {
-    func openMessageContextMenu(message: Message, selectAll: Bool, node: ASDisplayNode, frame: CGRect, anyRecognizer: UIGestureRecognizer?, location: CGPoint?) -> Void {
+    func openMessageContextMenu(message: EngineMessage, selectAll: Bool, node: ASDisplayNode, frame: CGRect, anyRecognizer: UIGestureRecognizer?, location: CGPoint?) -> Void {
         if self.presentationInterfaceState.interfaceState.selectionState != nil {
             return
         }
@@ -41,16 +43,18 @@ extension ChatControllerImpl {
                 }
             }
             
-            guard let topMessage = messages.first else {
+            guard let topMessage = updatedMessages.first else {
                 return
             }
-            
+
+            let canBypassReactionRestrictions = canBypassRestrictions(chatPresentationInterfaceState: self.presentationInterfaceState)
+
             let _ = combineLatest(queue: .mainQueue(),
                 self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId)),
                 contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState: self.presentationInterfaceState, context: self.context, messages: updatedMessages, controllerInteraction: self.controllerInteraction, selectAll: selectAll, interfaceInteraction: self.interfaceInteraction, messageNode: node as? ChatMessageItemView),
-                peerMessageAllowedReactions(context: self.context, message: topMessage),
-                peerMessageSelectedReactions(context: self.context, message: topMessage),
-                topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init)),
+                peerMessageAllowedReactions(context: self.context, message: topMessage, ignoreDefault: canBypassReactionRestrictions),
+                peerMessageSelectedReactions(context: self.context, message: EngineMessage(topMessage)),
+                topMessageReactions(context: self.context, message: topMessage, subPeerId: self.chatLocation.threadId.flatMap(EnginePeer.Id.init), ignoreDefault: canBypassReactionRestrictions),
                 ApplicationSpecificNotice.getChatTextSelectionTips(accountManager: self.context.sharedContext.accountManager)
             ).startStandalone(next: { [weak self] peer, actions, allowedReactionsAndStars, selectedReactions, topReactions, chatTextSelectionTips in
                 guard let self else {
@@ -87,14 +91,22 @@ extension ChatControllerImpl {
                             break
                         }
                     }
-                    if self.presentationInterfaceState.copyProtectionEnabled && !isAction && !isAd {
+                    if self.presentationInterfaceState.myCopyProtectionEnabled && !isAction && !isAd {
+                        tip = .messageCopyProtection(text: self.presentationData.strings.Conversation_CopyProtectionInfoPrivateYou)
+                    } else if self.presentationInterfaceState.copyProtectionEnabled && !isAction && !isAd {
                         if case .scheduledMessages = self.subject {
                         } else {
-                            var isChannel = false
-                            if let channel = self.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel, case .broadcast = channel.info {
-                                isChannel = true
+                            if let peer = self.presentationInterfaceState.renderedPeer?.peer {
+                                if peer is TelegramUser {
+                                    tip = .messageCopyProtection(text: self.presentationData.strings.Conversation_CopyProtectionInfoPrivate(EnginePeer(peer).compactDisplayTitle).string)
+                                } else {
+                                    var isChannel = false
+                                    if let channel = self.presentationInterfaceState.renderedPeer?.peer as? TelegramChannel, case .broadcast = channel.info {
+                                        isChannel = true
+                                    }
+                                    tip = .messageCopyProtection(text: isChannel ? self.presentationData.strings.Conversation_CopyProtectionInfoChannel : self.presentationData.strings.Conversation_CopyProtectionInfoGroup)
+                                }
                             }
-                            tip = .messageCopyProtection(isChannel: isChannel)
                         }
                     } else {
                         let numberOfComponents = message.text.components(separatedBy: CharacterSet.whitespacesAndNewlines).count
@@ -117,7 +129,7 @@ extension ChatControllerImpl {
                 actions.context = self.context
                 actions.animationCache = self.controllerInteraction?.presentationContext.animationCache
                                                          
-                if canAddMessageReactions(message: topMessage), let allowedReactions = allowedReactions, !topReactions.isEmpty {
+                if canAddMessageReactions(message: EngineMessage(topMessage)), let allowedReactions = allowedReactions, !topReactions.isEmpty {
                     actions.reactionItems = topReactions.map { ReactionContextItem.reaction(item: $0, icon: .none) }
                     actions.selectedReactionItems = selectedReactions.reactions
                     if message.areReactionsTags(accountPeerId: self.context.account.peerId) {
@@ -157,12 +169,8 @@ extension ChatControllerImpl {
                             allReactionsAreAvailable = false
                         }
                         
-                        let premiumConfiguration = PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
-                        if premiumConfiguration.isPremiumDisabled {
-                            allReactionsAreAvailable = false
-                        }
-                        
                         if allReactionsAreAvailable {
+                            let premiumConfiguration = PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
                             actions.getEmojiContent = { [weak self] animationCache, animationRenderer in
                                 guard let self else {
                                     preconditionFailure()
@@ -177,7 +185,7 @@ extension ChatControllerImpl {
                                     hasTrending: false,
                                     topReactionItems: reactionItems,
                                     areUnicodeEmojiEnabled: false,
-                                    areCustomEmojiEnabled: true,
+                                    areCustomEmojiEnabled: !premiumConfiguration.isPremiumDisabled,
                                     chatPeerId: self.chatLocation.peerId,
                                     selectedItems: selectedReactions.files
                                 )
@@ -210,85 +218,83 @@ extension ChatControllerImpl {
                 
                 let presentationContext = self.controllerInteraction?.presentationContext
                 
-                var disableTransitionAnimations = false
-                var actionsSignal: Signal<ContextController.Items, NoError> = .single(actions)
+                var emojiFileIds: [Int64] = []
                 if let entitiesAttribute = message.textEntitiesAttribute {
-                    var emojiFileIds: [Int64] = []
                     for entity in entitiesAttribute.entities {
                         if case let .CustomEmoji(_, fileId) = entity.type {
                             emojiFileIds.append(fileId)
                         }
                     }
+                }
+                // A rich message carries its custom emoji inside the page rather than as entities.
+                // The full page when one is cached, so emoji behind "Show More" count too.
+                if let richText = message.richText {
+                    emojiFileIds.append(contentsOf: (richText.fullInstantPage ?? richText.instantPage).customEmojiFileIds)
+                }
+                let premiumConfiguration = PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+                
+                if !emojiFileIds.isEmpty && !premiumConfiguration.isPremiumDisabled {
+                    tip = .animatedEmoji(text: nil, arguments: nil, file: nil, action: nil)
+                    actions.tip = tip
                     
-                    let premiumConfiguration = PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
-                    
-                    if !emojiFileIds.isEmpty && !premiumConfiguration.isPremiumDisabled {
-                        tip = .animatedEmoji(text: nil, arguments: nil, file: nil, action: nil)
-                        actions.tip = tip
-                        disableTransitionAnimations = true
-                        
-                        let context = self.context
-                        actionsSignal = .single(actions)
-                        |> then(
-                            context.engine.stickers.resolveInlineStickers(fileIds: emojiFileIds)
-                            |> mapToSignal { files -> Signal<ContextController.Items, NoError> in
-                                var packReferences: [StickerPackReference] = []
-                                var existingIds = Set<Int64>()
-                                for (_, file) in files {
-                                    loop: for attribute in file.attributes {
-                                        if case let .CustomEmoji(_, _, _, packReference) = attribute, let packReference = packReference {
-                                            if case let .id(id, _) = packReference, !existingIds.contains(id) {
-                                                packReferences.append(packReference)
-                                                existingIds.insert(id)
-                                            }
-                                            break loop
-                                        }
+                    // The pack's title replaces the placeholder in place (`tipSignal`), so the menu grows to it with an
+                    // animation rather than being rebuilt.
+                    let context = self.context
+                    actions.tipSignal = context.engine.stickers.resolveInlineStickers(fileIds: emojiFileIds)
+                    |> mapToSignal { [weak self] files -> Signal<ContextController.Tip?, NoError> in
+                        var packReferences: [StickerPackReference] = []
+                        var existingIds = Set<Int64>()
+                        for (_, file) in files {
+                            loop: for attribute in file.attributes {
+                                if case let .CustomEmoji(_, _, _, packReference) = attribute, let packReference = packReference {
+                                    if case let .id(id, _) = packReference, !existingIds.contains(id) {
+                                        packReferences.append(packReference)
+                                        existingIds.insert(id)
                                     }
-                                }
-                                
-                                let action = { [weak self] in
-                                    guard let self else {
-                                        return
-                                    }
-                                    self.presentEmojiList(references: packReferences)
-                                }
-                                
-                                if packReferences.count > 1 {
-                                    actions.tip = .animatedEmoji(text: presentationData.strings.ChatContextMenu_EmojiSet(Int32(packReferences.count)), arguments: nil, file: nil, action: action)
-                                    return .single(actions)
-                                } else if let reference = packReferences.first {
-                                    return context.engine.stickers.loadedStickerPack(reference: reference, forceActualized: false)
-                                    |> filter { result in
-                                        if case .result = result {
-                                            return true
-                                        } else {
-                                            return false
-                                        }
-                                    }
-                                    |> mapToSignal { result in
-                                        if case let .result(info, items, _) = result, let presentationContext = presentationContext {
-                                            actions.tip = .animatedEmoji(
-                                                text: presentationData.strings.ChatContextMenu_EmojiSetSingle(info.title).string,
-                                                arguments: TextNodeWithEntities.Arguments(
-                                                    context: context,
-                                                    cache: presentationContext.animationCache,
-                                                    renderer: presentationContext.animationRenderer,
-                                                    placeholderColor: .clear,
-                                                    attemptSynchronous: true
-                                                ),
-                                                file: items.first?.file._parse(),
-                                                action: action)
-                                            return .single(actions)
-                                        } else {
-                                            return .complete()
-                                        }
-                                    }
-                                } else {
-                                    actions.tip = nil
-                                    return .single(actions)
+                                    break loop
                                 }
                             }
-                        )
+                        }
+                        
+                        let action = { [weak self] in
+                            guard let self else {
+                                return
+                            }
+                            self.presentEmojiList(references: packReferences)
+                        }
+                        
+                        if packReferences.count > 1 {
+                            return .single(.animatedEmoji(text: presentationData.strings.ChatContextMenu_EmojiSet(Int32(packReferences.count)), arguments: nil, file: nil, action: action))
+                        } else if let reference = packReferences.first {
+                            return context.engine.stickers.loadedStickerPack(reference: reference, forceActualized: false)
+                            |> filter { result in
+                                if case .result = result {
+                                    return true
+                                } else {
+                                    return false
+                                }
+                            }
+                            |> mapToSignal { result -> Signal<ContextController.Tip?, NoError> in
+                                if case let .result(info, items, _) = result, let presentationContext = presentationContext {
+                                    return .single(.animatedEmoji(
+                                        text: presentationData.strings.ChatContextMenu_EmojiSetSingle(info.title).string,
+                                        arguments: TextNodeWithEntities.Arguments(
+                                            context: context,
+                                            cache: presentationContext.animationCache,
+                                            renderer: presentationContext.animationRenderer,
+                                            placeholderColor: .clear,
+                                            attemptSynchronous: true
+                                        ),
+                                        file: items.first?.file._parse(),
+                                        action: action
+                                    ))
+                                } else {
+                                    return .complete()
+                                }
+                            }
+                        } else {
+                            return .single(nil)
+                        }
                     }
                 }
                 
@@ -324,17 +330,10 @@ extension ChatControllerImpl {
                     }
                 }
                 
-                let isSecret = self.presentationInterfaceState.copyProtectionEnabled || self.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
-                let controller = ContextController(presentationData: self.presentationData, source: source, items: actionsSignal, recognizer: recognizer, gesture: gesture, disableScreenshots: isSecret, hideReactionPanelTail: hideReactionPanelTail)
+                let isSecret = self.presentationInterfaceState.copyProtectionEnabled || self.presentationInterfaceState.myCopyProtectionEnabled || self.chatLocation.peerId?.namespace == Namespaces.Peer.SecretChat
+                let controller = makeContextController(presentationData: self.presentationData, source: source, items: .single(actions), recognizer: recognizer, gesture: gesture, disableScreenshots: isSecret, hideReactionPanelTail: hideReactionPanelTail)
                 controller.dismissed = { [weak self] in
                     self?.canReadHistory.set(true)
-                }
-                controller.immediateItemsTransitionAnimation = disableTransitionAnimations
-                controller.getOverlayViews = { [weak self] in
-                    guard let self else {
-                        return []
-                    }
-                    return [self.chatDisplayNode.navigateButtons.view]
                 }
                 self.currentContextController = controller
                 
@@ -367,13 +366,24 @@ extension ChatControllerImpl {
                     controller?.view.endEditing(true)
                     
                     if case .stars = chosenUpdatedReaction.reaction {
+                        if !canSendReactionsToChat(self.presentationInterfaceState) {
+                            if let controller {
+                                controller.dismiss(completion: { [weak self] in
+                                    self?.displaySendReactionRestrictedToast()
+                                })
+                            } else {
+                                self.displaySendReactionRestrictedToast()
+                            }
+                            return
+                        }
+
                         if isLarge {
                             if let controller {
                                 controller.dismiss(completion: { [weak self] in
                                     guard let self else {
                                         return
                                     }
-                                    self.openMessageSendStarsScreen(message: message)
+                                    self.openMessageSendStarsScreen(message: EngineMessage(message))
                                 })
                             }
                             return
@@ -439,9 +449,15 @@ extension ChatControllerImpl {
                             
                             if case let .known(reactionSettings) = reactionSettings, let starsAllowed = reactionSettings.starsAllowed, !starsAllowed {
                                 if let peer = strongSelf.presentationInterfaceState.renderedPeer?.chatMainPeer {
-                                    strongSelf.present(standardTextAlertController(theme: AlertControllerTheme(presentationData: strongSelf.presentationData), title: nil, text: strongSelf.presentationData.strings.Chat_ToastStarsReactionsDisabled(peer.debugDisplayTitle).string, actions: [
-                                        TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_OK, action: {})
-                                    ]), in: .window(.root))
+                                    let alertController = textAlertController(
+                                        context: strongSelf.context,
+                                        title: nil,
+                                        text: strongSelf.presentationData.strings.Chat_ToastStarsReactionsDisabled(peer.debugDisplayTitle).string,
+                                        actions: [
+                                            TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_OK, action: {})
+                                        ]
+                                    )
+                                    strongSelf.present(alertController, in: .window(.root))
                                 }
                                 return
                             }
@@ -462,7 +478,7 @@ extension ChatControllerImpl {
                                             return
                                         }
                                         
-                                        let purchaseScreen = strongSelf.context.sharedContext.makeStarsPurchaseScreen(context: strongSelf.context, starsContext: starsContext, options: options, purpose: .reactions(peerId: message.id.peerId, requiredStars: 1), completion: { result in
+                                        let purchaseScreen = strongSelf.context.sharedContext.makeStarsPurchaseScreen(context: strongSelf.context, starsContext: starsContext, options: options, purpose: .reactions(peerId: message.id.peerId, requiredStars: 1), targetPeerId: nil, customTheme: nil, completion: { result in
                                             let _ = result
                                         })
                                         strongSelf.push(purchaseScreen)
@@ -496,6 +512,17 @@ extension ChatControllerImpl {
                             isFirst = !currentReactions.contains(where: { $0.value == chosenReaction })
                         }
                         
+                        if removedReaction == nil && !canSendReactionsToChat(self.presentationInterfaceState) {
+                            if let controller {
+                                controller.dismiss(completion: { [weak self] in
+                                    self?.displaySendReactionRestrictedToast()
+                                })
+                            } else {
+                                self.displaySendReactionRestrictedToast()
+                            }
+                            return
+                        }
+
                         if message.areReactionsTags(accountPeerId: self.context.account.peerId) {
                             if removedReaction == nil, !topReactions.contains(where: { $0.reaction.rawValue == chosenReaction }) {
                                 if !self.presentationInterfaceState.isPremium {
@@ -594,6 +621,9 @@ extension ChatControllerImpl {
                             }
                         }
                         
+                        if case let .builtin(value) = chosenUpdatedReaction, mappedUpdatedReactions.contains(where: { if case .builtin(value) = $0 { return true } else { return false } }) {
+                            self.chatDisplayNode.companionHandle(.reaction(value))
+                        }
                         let _ = updateMessageReactionsInteractively(account: self.context.account, messageIds: [message.id], reactions: mappedUpdatedReactions, isLarge: isLarge, storeAsRecentlyUsed: true).startStandalone()
                     }
                 }
@@ -658,15 +688,17 @@ final class ChatControllerContextReferenceContentSource: ContextReferenceContent
     let sourceView: UIView
     let insets: UIEdgeInsets
     let contentInsets: UIEdgeInsets
+    let actionsOnTop: Bool
     
-    init(controller: ViewController, sourceView: UIView, insets: UIEdgeInsets, contentInsets: UIEdgeInsets = UIEdgeInsets()) {
+    init(controller: ViewController, sourceView: UIView, insets: UIEdgeInsets, contentInsets: UIEdgeInsets = UIEdgeInsets(), actionsOnTop: Bool = false) {
         self.controller = controller
         self.sourceView = sourceView
         self.insets = insets
         self.contentInsets = contentInsets
+        self.actionsOnTop = actionsOnTop
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds.inset(by: self.insets), insets: self.contentInsets)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds.inset(by: self.insets), insets: self.contentInsets, actionsPosition: self.actionsOnTop ? .top : .bottom)
     }
 }

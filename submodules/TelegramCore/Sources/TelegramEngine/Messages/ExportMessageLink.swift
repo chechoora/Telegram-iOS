@@ -1,6 +1,6 @@
 
 import Postbox
-import TelegramApi
+internal import TelegramApi
 import SwiftSignalKit
 
 public func _internal_exportMessageLink(postbox: Postbox, network: Network, peerId: PeerId, messageId: MessageId, isThread: Bool = false) -> Signal<String?, NoError> {
@@ -25,7 +25,8 @@ public func _internal_exportMessageLink(postbox: Postbox, network: Network, peer
             return network.request(Api.functions.channels.exportMessageLink(flags: flags, channel: input, id: sourceMessageId.id)) |> mapError { _ in return }
             |> map { res in
                 switch res {
-                    case let .exportedMessageLink(link, _):
+                    case let .exportedMessageLink(exportedMessageLinkData):
+                        let (link, _) = (exportedMessageLinkData.link, exportedMessageLinkData.html)
                         return link
                 }
             } |> `catch` { _ -> Signal<String?, NoError> in

@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 public struct StarsRevenueStats: Equatable, Codable {
@@ -146,7 +146,8 @@ public extension StarsRevenueStats {
 extension StarsRevenueStats {
     init(apiStarsRevenueStats: Api.payments.StarsRevenueStats, peerId: PeerId) {
         switch apiStarsRevenueStats {
-        case let .starsRevenueStats(_, topHoursGraph, revenueGraph, balances, usdRate):
+        case let .starsRevenueStats(starsRevenueStatsData):
+            let (topHoursGraph, revenueGraph, balances, usdRate) = (starsRevenueStatsData.topHoursGraph, starsRevenueStatsData.revenueGraph, starsRevenueStatsData.status, starsRevenueStatsData.usdRate)
             self.init(topHoursGraph: topHoursGraph.flatMap { StatsGraph(apiStatsGraph: $0) }, revenueGraph: StatsGraph(apiStatsGraph: revenueGraph), balances: StarsRevenueStats.Balances(apiStarsRevenueStatus: balances), usdRate: usdRate)
         }
     }
@@ -155,7 +156,12 @@ extension StarsRevenueStats {
 extension StarsRevenueStats.Balances {
     init(apiStarsRevenueStatus: Api.StarsRevenueStatus) {
         switch apiStarsRevenueStatus {
-        case let .starsRevenueStatus(flags, currentBalance, availableBalance, overallRevenue, nextWithdrawalAt):
+        case let .starsRevenueStatus(starsRevenueStatusData):
+            let flags = starsRevenueStatusData.flags
+            let currentBalance = starsRevenueStatusData.currentBalance
+            let availableBalance = starsRevenueStatusData.availableBalance
+            let overallRevenue = starsRevenueStatusData.overallRevenue
+            let nextWithdrawalAt = starsRevenueStatusData.nextWithdrawalAt
             self.init(currentBalance: CurrencyAmount(apiAmount: currentBalance), availableBalance: CurrencyAmount(apiAmount: availableBalance), overallRevenue: CurrencyAmount(apiAmount: overallRevenue), withdrawEnabled: ((flags & (1 << 0)) != 0), nextWithdrawalTimestamp: nextWithdrawalAt)
         }
     }
@@ -247,9 +253,10 @@ private final class StarsRevenueStatsContextImpl {
     
     public func setUpdated(_ f: @escaping () -> Void) {
         let peerId = self.peerId
+        let currency: CurrencyAmount.Currency = self.ton ? .ton : .stars
         self.updateDisposable.set((account.stateManager.updatedStarsRevenueStatus()
         |> deliverOnMainQueue).startStrict(next: { updates in
-            if let _ = updates[peerId] {
+            if updates[peerId]?.availableBalance.currency == currency {
                 f()
             }
         }))
@@ -270,7 +277,7 @@ private final class StarsRevenueStatsContextImpl {
             |> then(
                 account.stateManager.updatedStarsRevenueStatus()
                 |> mapToSignal { updates in
-                    if let balances = updates[peerId] {
+                    if let balances = updates[peerId], balances.availableBalance.currency == initial.balances.availableBalance.currency {
                         return .single(initial.withUpdated(balances: balances))
                     }
                     return .complete()
@@ -359,6 +366,7 @@ public enum RequestStarsRevenueWithdrawalError : Equatable {
     case limitExceeded
     case requestPassword
     case invalidPassword
+    case amountTooSmall
     case serverProvided(text: String)
 }
 
@@ -405,10 +413,10 @@ func _internal_requestStarsRevenueWithdrawalUrl(account: Account, ton: Bool, pee
         }
         |> mapToSignal { authData -> Signal<Api.InputCheckPasswordSRP, RequestStarsRevenueWithdrawalError> in
             if let currentPasswordDerivation = authData.currentPasswordDerivation, let srpSessionData = authData.srpSessionData {
-                guard let kdfResult = passwordKDF(encryptionProvider: account.network.encryptionProvider, password: password, derivation: currentPasswordDerivation, srpSessionData: srpSessionData) else {
+                guard let kdfResult = passwordKDF(encryptionProvider: account.network.encryptionProvider, keychain: account.network.context.keychain, password: password, derivation: currentPasswordDerivation, srpSessionData: srpSessionData) else {
                     return .fail(.generic)
                 }
-                return .single(.inputCheckPasswordSRP(srpId: kdfResult.id, A: Buffer(data: kdfResult.A), M1: Buffer(data: kdfResult.M1)))
+                return .single(.inputCheckPasswordSRP(.init(srpId: kdfResult.id, A: Buffer(data: kdfResult.A), M1: Buffer(data: kdfResult.M1))))
             } else {
                 return .fail(.twoStepAuthMissing)
             }
@@ -442,12 +450,15 @@ func _internal_requestStarsRevenueWithdrawalUrl(account: Account, ton: Bool, pee
                     if let value = Int32(timeout) {
                         return .authSessionTooFresh(value)
                     }
+                } else if error.errorDescription == "AMOUNT_TOO_SMALL" {
+                    return .amountTooSmall
                 }
                 return .generic
             }
             |> map { result -> String in
                 switch result {
-                case let .starsRevenueWithdrawalUrl(url):
+                case let .starsRevenueWithdrawalUrl(starsRevenueWithdrawalUrlData):
+                    let url = starsRevenueWithdrawalUrlData.url
                     return url
                 }
             }
@@ -455,6 +466,86 @@ func _internal_requestStarsRevenueWithdrawalUrl(account: Account, ton: Bool, pee
     }
     |> mapError { _ -> RequestStarsRevenueWithdrawalError in }
     |> switchToLatest
+}
+
+public enum WithdrawTonRevenueToWalletError: Equatable {
+    case unavailable
+    case walletUnavailable
+    case walletCreating
+    case twoStepAuthMissing
+    case twoStepAuthTooFresh(Int32)
+    case authSessionTooFresh(Int32)
+    case invalidPassword
+    case temporaryPasswordRejected
+    case amountTooSmall
+    case amountTooLarge
+    case limitExceeded
+    case outcomeUnknown
+    case generic
+
+    init(rpcError: MTRpcError, afterWithdrawalRequest: Bool) {
+        let description = rpcError.errorDescription ?? ""
+        switch description {
+        case "API_WITHDRAWAL_FEATURE_DISABLED", "FEATURE_DISABLED", "PEER_ID_INVALID", "STARS_REVENUE_ONLY_TON":
+            self = .unavailable
+        case "WALLET_UNAVAILABLE":
+            self = .walletUnavailable
+        case "WALLET_CREATING":
+            self = .walletCreating
+        case "NO_PASSWORD", "PASSWORD_MISSING":
+            self = .twoStepAuthMissing
+        case "PASSWORD_HASH_INVALID":
+            self = .invalidPassword
+        case "TMP_PASSWORD_REQUIRED", "TMP_PASSWORD_INVALID", "SRP_ID_INVALID":
+            self = .temporaryPasswordRejected
+        case "AVAILABLE_BALANCE_TOO_SMALL", "AMOUNT_TOO_SMALL":
+            self = .amountTooSmall
+        case "AMOUNT_TOO_LARGE":
+            self = .amountTooLarge
+        default:
+            if description.hasPrefix("FLOOD_WAIT") {
+                self = .limitExceeded
+            } else if description.hasPrefix("PASSWORD_TOO_FRESH_"), let seconds = Int32(description.dropFirst("PASSWORD_TOO_FRESH_".count)), seconds > 0 {
+                self = .twoStepAuthTooFresh(seconds)
+            } else if description.hasPrefix("SESSION_TOO_FRESH_"), let seconds = Int32(description.dropFirst("SESSION_TOO_FRESH_".count)), seconds > 0 {
+                self = .authSessionTooFresh(seconds)
+            } else if afterWithdrawalRequest && !(400 ..< 500).contains(rpcError.errorCode) {
+                self = .outcomeUnknown
+            } else {
+                self = .generic
+            }
+        }
+    }
+}
+
+func _internal_withdrawTonRevenueToWallet(account: Account, password: String, amount: Int64?) -> Signal<Void, WithdrawTonRevenueToWalletError> {
+    guard !password.isEmpty else {
+        return .fail(.invalidPassword)
+    }
+
+    if let amount, amount <= 0 {
+        return .fail(.amountTooSmall)
+    }
+    let flags: Int32 = amount == nil ? (1 << 0) : ((1 << 0) | (1 << 1))
+
+    return _internal_requestTemporaryTwoStepPasswordTokenWithRpcError(account: account, password: password, period: 10 * 60, requiresBiometrics: false, automaticFloodWait: false)
+    |> mapError { WithdrawTonRevenueToWalletError(rpcError: $0, afterWithdrawalRequest: false) }
+    |> mapToSignal { token -> Signal<Void, WithdrawTonRevenueToWalletError> in
+        return account.network.request(
+            Api.functions.payments.withdrawStarsRevenueToWallet(flags: flags, peer: .inputPeerSelf, amount: amount, tmpPassword: Buffer(data: token.token)),
+            automaticFloodWait: false,
+            failOnServerErrors: true
+        )
+        |> mapError { WithdrawTonRevenueToWalletError(rpcError: $0, afterWithdrawalRequest: true) }
+        |> mapToSignal { result -> Signal<Void, WithdrawTonRevenueToWalletError> in
+            switch result {
+            case .boolTrue:
+                return .single(())
+            case .boolFalse:
+                return .fail(.generic)
+            }
+        }
+    }
 }
 
 func _internal_requestStarsRevenueAdsAccountlUrl(account: Account, peerId: EnginePeer.Id) -> Signal<String?, NoError> {
@@ -472,7 +563,8 @@ func _internal_requestStarsRevenueAdsAccountlUrl(account: Account, peerId: Engin
                 return nil
             }
             switch result {
-            case let .starsRevenueAdsAccountUrl(url):
+            case let .starsRevenueAdsAccountUrl(starsRevenueAdsAccountUrlData):
+                let url = starsRevenueAdsAccountUrlData.url
                 return url
             }
         }

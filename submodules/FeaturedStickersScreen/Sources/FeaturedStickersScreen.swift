@@ -17,6 +17,11 @@ import UndoUI
 import ContextUI
 import PremiumUI
 import ChatPresentationInterfaceState
+import ComponentFlow
+import ComponentDisplayAdapters
+import GlassBackgroundComponent
+import ActivityIndicator
+import AppBundle
 
 private final class FeaturedInteraction {
     let installPack: (ItemCollectionInfo, Bool) -> Void
@@ -193,7 +198,7 @@ private final class FeaturedStickersScreenNode: ViewControllerTracingNode {
     private let context: AccountContext
     private var presentationData: PresentationData
     private weak var controller: FeaturedStickersScreen?
-    private let sendSticker: ((FileMediaReference, UIView, CGRect) -> Bool)?
+    private let sendSticker: ((FileMediaReference, UIView?, CGRect?) -> Bool)?
     private var searchItemContext = StickerPaneSearchGlobalItemContext()
     
     let gridNode: GridNode
@@ -223,7 +228,7 @@ private final class FeaturedStickersScreenNode: ViewControllerTracingNode {
     }
     private var didSetReady: Bool = false
     
-    init(context: AccountContext, controller: FeaturedStickersScreen, sendSticker: ((FileMediaReference, UIView, CGRect) -> Bool)?) {
+    init(context: AccountContext, controller: FeaturedStickersScreen, sendSticker: ((FileMediaReference, UIView?, CGRect?) -> Bool)?) {
         self.context = context
         var presentationData = context.sharedContext.currentPresentationData.with { $0 }
         if let forceTheme = controller.forceTheme {
@@ -389,23 +394,16 @@ private final class FeaturedStickersScreenNode: ViewControllerTracingNode {
         self.disposable = (combineLatest(queue: .mainQueue(),
             mappedFeatured,
             self.additionalPacks.get(),
-            context.account.postbox.combinedView(keys: [.itemCollectionInfos(namespaces: [Namespaces.ItemCollection.CloudStickerPacks])]),
+            context.engine.data.subscribe(TelegramEngine.EngineData.Item.ItemCollections.InstalledPackIds(namespace: Namespaces.ItemCollection.CloudStickerPacks)),
             context.sharedContext.presentationData
         )
-        |> map { featuredEntries, additionalPacks, view, presentationData -> FeaturedTransition in
+        |> map { featuredEntries, additionalPacks, installedPackIds, presentationData -> FeaturedTransition in
             var presentationData = presentationData
             if let forceTheme {
                 presentationData = presentationData.withUpdated(theme: forceTheme)
             }
-            
-            var installedPacks = Set<ItemCollectionId>()
-            if let stickerPacksView = view.views[.itemCollectionInfos(namespaces: [Namespaces.ItemCollection.CloudStickerPacks])] as? ItemCollectionInfosView {
-                if let packsEntries = stickerPacksView.entriesByNamespace[Namespaces.ItemCollection.CloudStickerPacks] {
-                    for entry in packsEntries {
-                        installedPacks.insert(entry.id)
-                    }
-                }
-            }
+
+            let installedPacks = Set(installedPackIds)
             let entries = featuredScreenEntries(featuredEntries: featuredEntries.0, installedPacks: installedPacks, theme: presentationData.theme, strings: presentationData.strings, fixedUnread: featuredEntries.1, additionalPacks: additionalPacks)
             let previous = previousEntries.swap(entries)
             
@@ -707,7 +705,7 @@ private final class FeaturedStickersScreenNode: ViewControllerTracingNode {
             return nil
         }, present: { [weak self] content, sourceView, sourceRect in
             if let strongSelf = self {
-                let controller = PeekController(presentationData: strongSelf.presentationData, content: content, sourceView: {
+                let controller = makePeekController(presentationData: strongSelf.presentationData, content: content, sourceView: {
                     return (sourceView, sourceRect)
                 })
                 strongSelf.peekController = controller
@@ -845,7 +843,7 @@ private final class FeaturedStickersScreenNode: ViewControllerTracingNode {
 public final class FeaturedStickersScreen: ViewController {
     private let context: AccountContext
     fileprivate let highlightedPackId: ItemCollectionId?
-    private let sendSticker: ((FileMediaReference, UIView, CGRect) -> Bool)?
+    private let sendSticker: ((FileMediaReference, UIView?, CGRect?) -> Bool)?
     fileprivate var stickerActionTitle: String?
     
     private var controllerNode: FeaturedStickersScreenNode {
@@ -863,7 +861,9 @@ public final class FeaturedStickersScreen: ViewController {
     
     fileprivate var searchNavigationNode: SearchNavigationContentNode?
     
-    public init(context: AccountContext, highlightedPackId: ItemCollectionId?, forceTheme: PresentationTheme? = nil, stickerActionTitle: String? = nil, sendSticker: ((FileMediaReference, UIView, CGRect) -> Bool)? = nil) {
+    private var eventsDisposable: Disposable?
+    
+    public init(context: AccountContext, highlightedPackId: ItemCollectionId?, forceTheme: PresentationTheme? = nil, stickerActionTitle: String? = nil, sendSticker: ((FileMediaReference, UIView?, CGRect?) -> Bool)? = nil) {
         self.context = context
         self.highlightedPackId = highlightedPackId
         self.sendSticker = sendSticker
@@ -906,6 +906,18 @@ public final class FeaturedStickersScreen: ViewController {
                 }
             }
         })
+        
+        self.eventsDisposable = (context.account.stateManager.installedStickerPacksArchivedEvents
+        |> deliverOnMainQueue).startStrict(next: { [weak self] count in
+            guard let self else {
+                return
+            }
+            if count == 0 {
+                return
+            }
+            let presentationData = self.presentationData
+            self.push(textAlertController(context: self.context, updatedPresentationData: nil, title: nil, text: presentationData.strings.ArchivedPacksAlert_Title, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]))
+        })
     }
     
     required init(coder aDecoder: NSCoder) {
@@ -914,12 +926,13 @@ public final class FeaturedStickersScreen: ViewController {
     
     deinit {
         self.presentationDataDisposable?.dispose()
+        self.eventsDisposable?.dispose()
     }
     
     private func updatePresentationData() {
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
         
-        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData))
+        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData), transition: .immediate)
         
         self.searchNavigationNode?.updatePresentationData(theme: self.presentationData.theme, strings: self.presentationData.strings)
         
@@ -963,15 +976,44 @@ public final class FeaturedStickersScreen: ViewController {
 }
 
 private final class SearchNavigationContentNode: NavigationBarContentNode {
+    private struct Params: Equatable {
+        let size: CGSize
+        let leftInset: CGFloat
+        let rightInset: CGFloat
+        
+        init(size: CGSize, leftInset: CGFloat, rightInset: CGFloat) {
+            self.size = size
+            self.leftInset = leftInset
+            self.rightInset = rightInset
+        }
+    }
+    
     private var theme: PresentationTheme
     private var strings: PresentationStrings
     
     private let cancel: () -> Void
     
+    private let backgroundContainer: GlassBackgroundContainerView
+    private let backgroundView: GlassBackgroundView
+    private let iconView: UIImageView
+    private var activityIndicator: ActivityIndicator?
     private let searchBar: SearchBarNode
+    private let close: (background: GlassBackgroundView, icon: UIImageView)
+    
+    private var params: Params?
     
     private var queryUpdated: ((String, String?) -> Void)?
     private var placeholder: ((PresentationStrings) -> String)?
+    
+    private var activity: Bool = false {
+        didSet {
+            if self.activity != oldValue {
+                if let params = self.params {
+                    let _ = self.updateLayout(size: params.size, leftInset: params.leftInset, rightInset: params.rightInset, transition: .immediate)
+                }
+            }
+        }
+    }
     
     init(theme: PresentationTheme, strings: PresentationStrings, placeholder: ((PresentationStrings) -> String)? = nil, cancel: @escaping () -> Void) {
         self.theme = theme
@@ -980,31 +1022,78 @@ private final class SearchNavigationContentNode: NavigationBarContentNode {
         
         self.cancel = cancel
         
-        self.searchBar = SearchBarNode(theme: SearchBarNodeTheme(theme: theme), strings: strings, fieldStyle: .modern, cancelText: strings.Common_Done)
-        let placeholderText = placeholder?(strings) ?? strings.Common_Search
-        let searchBarFont = Font.regular(17.0)
+        self.backgroundContainer = GlassBackgroundContainerView()
+        self.backgroundView = GlassBackgroundView()
+        self.backgroundContainer.contentView.addSubview(self.backgroundView)
+        self.iconView = UIImageView()
+        self.backgroundView.contentView.addSubview(self.iconView)
         
-        self.searchBar.placeholderString = NSAttributedString(string: placeholderText, font: searchBarFont, textColor: theme.rootController.navigationSearchBar.inputPlaceholderTextColor)
+        self.close = (GlassBackgroundView(), UIImageView())
+        self.close.background.contentView.addSubview(self.close.icon)
+        
+        self.searchBar = SearchBarNode(
+            theme: SearchNavigationContentNode.searchBarTheme(theme: theme),
+            presentationTheme: theme,
+            strings: strings,
+            fieldStyle: .inlineNavigation,
+            forceSeparator: false,
+            displayBackground: false,
+            cancelText: nil
+        )
         
         super.init()
         
-        self.addSubnode(self.searchBar)
+        self.view.addSubview(self.backgroundContainer)
+        self.backgroundView.contentView.addSubview(self.searchBar.view)
+        
+        self.backgroundContainer.contentView.addSubview(self.close.background)
+        self.close.background.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.onCloseTapGesture(_:))))
         
         self.searchBar.cancel = { [weak self] in
-            //self?.searchBar.deactivate(clear: false)
             self?.cancel()
         }
         
         self.searchBar.textUpdated = { [weak self] query, languageCode in
             self?.queryUpdated?(query, languageCode)
         }
+        
+        self.updatePlaceholder()
+    }
+    
+    private static func searchBarTheme(theme: PresentationTheme) -> SearchBarNodeTheme {
+        return SearchBarNodeTheme(
+            background: .clear,
+            separator: .clear,
+            inputFill: .clear,
+            primaryText: theme.chat.inputPanel.panelControlColor,
+            placeholder: theme.chat.inputPanel.inputPlaceholderColor,
+            inputIcon: theme.chat.inputPanel.inputControlColor,
+            inputClear: theme.chat.inputPanel.panelControlColor,
+            accent: theme.chat.inputPanel.panelControlAccentColor,
+            keyboard: theme.rootController.keyboardColor
+        )
+    }
+    
+    @objc private func onCloseTapGesture(_ recognizer: UITapGestureRecognizer) {
+        if case .ended = recognizer.state {
+            self.searchBar.cancel?()
+        }
+    }
+    
+    private func updatePlaceholder() {
+        let placeholderText = self.placeholder?(self.strings) ?? self.strings.Common_Search
+        self.searchBar.placeholderString = NSAttributedString(string: placeholderText, font: Font.regular(17.0), textColor: self.theme.rootController.navigationSearchBar.inputPlaceholderTextColor)
     }
     
     func updatePresentationData(theme: PresentationTheme, strings: PresentationStrings) {
         self.theme = theme
         self.strings = strings
         
-        self.searchBar.updateThemeAndStrings(theme: SearchBarNodeTheme(theme: theme), strings: strings)
+        self.searchBar.updateThemeAndStrings(theme: SearchNavigationContentNode.searchBarTheme(theme: theme), presentationTheme: theme, strings: strings)
+        self.updatePlaceholder()
+        if let params = self.params {
+            let _ = self.updateLayout(size: params.size, leftInset: params.leftInset, rightInset: params.rightInset, transition: .immediate)
+        }
     }
     
     func setQueryUpdated(_ f: @escaping (String, String?) -> Void) {
@@ -1012,17 +1101,89 @@ private final class SearchNavigationContentNode: NavigationBarContentNode {
     }
     
     func setActivity(_ value: Bool) {
-        self.searchBar.activity = value
+        self.activity = value
     }
     
     override var nominalHeight: CGFloat {
-        return 54.0
+        return 60.0
     }
     
-    override func updateLayout(size: CGSize, leftInset: CGFloat, rightInset: CGFloat, transition: ContainedViewLayoutTransition) {
-        let searchBarFrame = CGRect(origin: CGPoint(x: 0.0, y: 1.0 + size.height - self.nominalHeight), size: CGSize(width: size.width, height: 54.0))
-        self.searchBar.frame = searchBarFrame
-        self.searchBar.updateLayout(boundingSize: searchBarFrame.size, leftInset: leftInset, rightInset: rightInset, transition: transition)
+    override func updateLayout(size: CGSize, leftInset: CGFloat, rightInset: CGFloat, transition: ContainedViewLayoutTransition) -> CGSize {
+        self.params = Params(size: size, leftInset: leftInset, rightInset: rightInset)
+        
+        let transition = ComponentTransition(transition)
+        
+        let backgroundFrame = CGRect(origin: CGPoint(x: leftInset + 16.0, y: size.height - self.nominalHeight + 6.0), size: CGSize(width: size.width - 16.0 * 2.0 - leftInset - rightInset - 44.0 - 8.0, height: 44.0))
+        let closeFrame = CGRect(origin: CGPoint(x: size.width - 16.0 - rightInset - 44.0, y: backgroundFrame.minY), size: CGSize(width: 44.0, height: 44.0))
+        
+        transition.setFrame(view: self.backgroundContainer, frame: CGRect(origin: CGPoint(), size: size))
+        self.backgroundContainer.update(size: size, isDark: self.theme.overallDarkAppearance, transition: transition)
+        
+        transition.setFrame(view: self.backgroundView, frame: backgroundFrame)
+        self.backgroundView.update(size: backgroundFrame.size, cornerRadius: backgroundFrame.height * 0.5, isDark: self.theme.overallDarkAppearance, tintColor: .init(kind: .panel), isInteractive: true, transition: transition)
+        
+        if self.iconView.image == nil {
+            self.iconView.image = UIImage(bundleImageName: "Navigation/Search")?.withRenderingMode(.alwaysTemplate)
+        }
+        transition.setTintColor(view: self.iconView, color: self.theme.rootController.navigationSearchBar.inputIconColor)
+        
+        if let image = self.iconView.image {
+            let iconFraction: CGFloat = 0.8
+            let imageSize = CGSize(width: image.size.width * iconFraction, height: image.size.height * iconFraction)
+            let iconFrame = CGRect(origin: CGPoint(x: 12.0, y: floor((backgroundFrame.height - imageSize.height) * 0.5)), size: imageSize)
+            transition.setPosition(view: self.iconView, position: iconFrame.center)
+            transition.setBounds(view: self.iconView, bounds: CGRect(origin: CGPoint(), size: iconFrame.size))
+        }
+        
+        if self.activity {
+            let activityIndicator: ActivityIndicator
+            if let current = self.activityIndicator {
+                activityIndicator = current
+            } else {
+                activityIndicator = ActivityIndicator(type: .custom(self.theme.chat.inputPanel.inputControlColor, 14.0, 14.0, false))
+                self.activityIndicator = activityIndicator
+                self.backgroundView.contentView.addSubview(activityIndicator.view)
+            }
+            let indicatorSize = activityIndicator.measure(CGSize(width: 32.0, height: 32.0))
+            let indicatorFrame = CGRect(origin: CGPoint(x: 15.0, y: floorToScreenPixels((backgroundFrame.height - indicatorSize.height) * 0.5)), size: indicatorSize)
+            transition.setPosition(view: activityIndicator.view, position: indicatorFrame.center)
+            transition.setBounds(view: activityIndicator.view, bounds: CGRect(origin: CGPoint(), size: indicatorFrame.size))
+        } else if let activityIndicator = self.activityIndicator {
+            self.activityIndicator = nil
+            activityIndicator.view.removeFromSuperview()
+        }
+        self.iconView.isHidden = self.activity
+        
+        let searchBarFrame = CGRect(origin: CGPoint(x: 36.0, y: 0.0), size: CGSize(width: backgroundFrame.width - 36.0 - 4.0, height: 44.0))
+        transition.setFrame(view: self.searchBar.view, frame: searchBarFrame)
+        self.searchBar.updateLayout(boundingSize: searchBarFrame.size, leftInset: 0.0, rightInset: 0.0, transition: transition.containedViewLayoutTransition)
+        
+        if self.close.icon.image == nil {
+            self.close.icon.image = generateImage(CGSize(width: 40.0, height: 40.0), contextGenerator: { size, context in
+                context.clear(CGRect(origin: CGPoint(), size: size))
+                
+                context.setLineWidth(2.0)
+                context.setLineCap(.round)
+                context.setStrokeColor(UIColor.white.cgColor)
+                
+                context.beginPath()
+                context.move(to: CGPoint(x: 12.0, y: 12.0))
+                context.addLine(to: CGPoint(x: size.width - 12.0, y: size.height - 12.0))
+                context.move(to: CGPoint(x: size.width - 12.0, y: 12.0))
+                context.addLine(to: CGPoint(x: 12.0, y: size.height - 12.0))
+                context.strokePath()
+            })?.withRenderingMode(.alwaysTemplate)
+        }
+        
+        if let image = self.close.icon.image {
+            self.close.icon.frame = image.size.centered(in: CGRect(origin: CGPoint(), size: closeFrame.size))
+        }
+        self.close.icon.tintColor = self.theme.chat.inputPanel.panelControlColor
+        
+        transition.setFrame(view: self.close.background, frame: closeFrame)
+        self.close.background.update(size: closeFrame.size, cornerRadius: closeFrame.height * 0.5, isDark: self.theme.overallDarkAppearance, tintColor: .init(kind: .panel), isInteractive: true, transition: transition)
+        
+        return size
     }
     
     func activate() {
@@ -1150,7 +1311,7 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
     private let inputNodeInteraction: ChatMediaInputNodeInteraction
     private var interaction: StickerPaneSearchInteraction?
     private weak var controller: FeaturedStickersScreen?
-    private let sendSticker: ((FileMediaReference, UIView, CGRect) -> Bool)?
+    private let sendSticker: ((FileMediaReference, UIView?, CGRect?) -> Bool)?
     private let itemContext: StickerPaneSearchGlobalItemContext
     
     private var theme: PresentationTheme
@@ -1165,7 +1326,8 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
     private var enqueuedTransitions: [FeaturedSearchGridTransition] = []
     
     private let searchDisposable = MetaDisposable()
-    
+    private var stickerSearchContext: StickerSearchContext?
+
     private let queue = Queue()
     private let currentEntries = Atomic<[FeaturedSearchEntry]?>(value: nil)
     private let currentRemotePacks = Atomic<FoundStickerSets?>(value: nil)
@@ -1185,7 +1347,7 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
     }
     var isActiveUpdated: (() -> Void)?
     
-    init(context: AccountContext, theme: PresentationTheme, strings: PresentationStrings, inputNodeInteraction: ChatMediaInputNodeInteraction, controller: FeaturedStickersScreen, sendSticker: ((FileMediaReference, UIView, CGRect) -> Bool)?, itemContext: StickerPaneSearchGlobalItemContext) {
+    init(context: AccountContext, theme: PresentationTheme, strings: PresentationStrings, inputNodeInteraction: ChatMediaInputNodeInteraction, controller: FeaturedStickersScreen, sendSticker: ((FileMediaReference, UIView?, CGRect?) -> Bool)?, itemContext: StickerPaneSearchGlobalItemContext) {
         self.context = context
         self.inputNodeInteraction = inputNodeInteraction
         self.controller = controller
@@ -1219,6 +1381,14 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
         self.gridNode.scrollView.alwaysBounceVertical = true
         self.gridNode.scrollingInitiated = { [weak self] in
             self?.deactivateSearchBar?()
+        }
+        self.gridNode.visibleItemsUpdated = { [weak self] visibleItems in
+            guard let self, let (bottomIndex, _) = visibleItems.bottomVisible else {
+                return
+            }
+            if bottomIndex >= self.gridNode.items.count - 15 {
+                self.stickerSearchContext?.loadMore()
+            }
         }
         
         self.interaction = StickerPaneSearchInteraction(open: { [weak self] info in
@@ -1282,56 +1452,52 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
     }
     
     func updateText(_ text: String, languageCode: String?) {
-        let signal: Signal<([(String?, FoundStickerItem)], FoundStickerSets, Bool, FoundStickerSets?)?, NoError>
+        let signal: Signal<([(String?, FoundStickerItem)], FoundStickerSets, Bool, FoundStickerSets?, Bool, StickerSearchContext?)?, NoError>
         if !text.isEmpty {
             let context = self.context
-            let stickers: Signal<[(String?, FoundStickerItem)], NoError> = Signal { subscriber in
-                var signals: Signal<[Signal<(String?, [FoundStickerItem]), NoError>], NoError> = .single([])
-                
-                let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if query.isSingleEmoji {
-                    signals = .single([context.engine.stickers.searchStickers(query: nil, emoticon: [text.basicEmoji.0], inputLanguageCode: "")
-                    |> map { (nil, $0.items) }])
-                } else if query.count > 1, let languageCode = languageCode, !languageCode.isEmpty && languageCode != "emoji" {
-                    var signal = context.engine.stickers.searchEmojiKeywords(inputLanguageCode: languageCode, query: query.lowercased(), completeMatch: query.count < 3)
-                    if !languageCode.lowercased().hasPrefix("en") {
-                        signal = signal
-                        |> mapToSignal { keywords in
-                            return .single(keywords)
-                            |> then(
-                                context.engine.stickers.searchEmojiKeywords(inputLanguageCode: "en-US", query: query.lowercased(), completeMatch: query.count < 3)
-                                |> map { englishKeywords in
-                                    return keywords + englishKeywords
-                                }
-                            )
-                        }
-                    }
-                    signals = signal
-                    |> map { keywords -> [Signal<(String?, [FoundStickerItem]), NoError>] in
-                        let emoticon = keywords.flatMap { $0.emoticons }.map { $0.basicEmoji.0 }
-                        return [context.engine.stickers.searchStickers(query: query, emoticon: emoticon, inputLanguageCode: languageCode)
-                        |> map { (nil, $0.items) }]
+            let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let _ = self.currentRemotePacks.swap(nil)
+            self.stickerSearchContext = nil
+            
+            let stickers: Signal<(items: [(String?, FoundStickerItem)], isSearching: Bool, searchContext: StickerSearchContext?), NoError>
+            if query.isSingleEmoji {
+                let searchContext = context.engine.stickers.stickerSearchContext(query: nil, emoticon: [query.basicEmoji.0], inputLanguageCode: "")
+                stickers = searchContext.state
+                |> map { state -> (items: [(String?, FoundStickerItem)], isSearching: Bool, searchContext: StickerSearchContext?) in
+                    return (state.items.map { (nil, $0) }, state.items.isEmpty && state.isLoadingMore, searchContext)
+                }
+            } else if query.count > 1, let languageCode = languageCode, !languageCode.isEmpty && languageCode != "emoji" {
+                var keywordsSignal = context.engine.stickers.searchEmojiKeywords(inputLanguageCode: languageCode, query: query.lowercased(), completeMatch: query.count < 3)
+                if !languageCode.lowercased().hasPrefix("en") {
+                    keywordsSignal = keywordsSignal
+                    |> mapToSignal { keywords in
+                        return .single(keywords)
+                        |> then(
+                            context.engine.stickers.searchEmojiKeywords(inputLanguageCode: "en-US", query: query.lowercased(), completeMatch: query.count < 3)
+                            |> map { englishKeywords in
+                                return keywords + englishKeywords
+                            }
+                        )
                     }
                 }
-                
-                return (signals
-                |> mapToSignal { signals in
-                    return combineLatest(signals)
-                }).start(next: { results in
-                    var result: [(String?, FoundStickerItem)] = []
-                    for (emoji, stickers) in results {
-                        for sticker in stickers {
-                            result.append((emoji, sticker))
-                        }
+                stickers = keywordsSignal
+                |> mapToSignal { keywords -> Signal<(items: [(String?, FoundStickerItem)], isSearching: Bool, searchContext: StickerSearchContext?), NoError> in
+                    let emoticon = Array(Set(keywords.flatMap { $0.emoticons }.map { $0.basicEmoji.0 }))
+                    guard !emoticon.isEmpty else {
+                        return .single(([], false, nil))
                     }
-                    subscriber.putNext(result)
-                }, completed: {
-                    subscriber.putCompletion()
-                })
+                    let searchContext = context.engine.stickers.stickerSearchContext(query: query, emoticon: emoticon, inputLanguageCode: languageCode)
+                    return searchContext.state
+                    |> map { state -> (items: [(String?, FoundStickerItem)], isSearching: Bool, searchContext: StickerSearchContext?) in
+                        return (state.items.map { (nil, $0) }, state.items.isEmpty && state.isLoadingMore, searchContext)
+                    }
+                }
+            } else {
+                stickers = .single(([], false, nil))
             }
             
-            let local = context.engine.stickers.searchStickerSets(query: text)
-            let remote = context.engine.stickers.searchStickerSetsRemotely(query: text)
+            let local = context.engine.stickers.searchStickerSets(query: query)
+            let remote = context.engine.stickers.searchStickerSetsRemotely(query: query)
             |> delay(0.2, queue: Queue.mainQueue())
             let rawPacks = local
             |> mapToSignal { result -> Signal<(FoundStickerSets, Bool, FoundStickerSets?), NoError> in
@@ -1348,17 +1514,9 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
                 )
             }
             
-            let installedPackIds = context.account.postbox.combinedView(keys: [.itemCollectionInfos(namespaces: [Namespaces.ItemCollection.CloudStickerPacks])])
-            |> map { view -> Set<ItemCollectionId> in
-                var installedPacks = Set<ItemCollectionId>()
-                if let stickerPacksView = view.views[.itemCollectionInfos(namespaces: [Namespaces.ItemCollection.CloudStickerPacks])] as? ItemCollectionInfosView {
-                    if let packsEntries = stickerPacksView.entriesByNamespace[Namespaces.ItemCollection.CloudStickerPacks] {
-                        for entry in packsEntries {
-                            installedPacks.insert(entry.id)
-                        }
-                    }
-                }
-                return installedPacks
+            let installedPackIds = context.engine.data.subscribe(TelegramEngine.EngineData.Item.ItemCollections.InstalledPackIds(namespace: Namespaces.ItemCollection.CloudStickerPacks))
+            |> map { installedPackIds -> Set<ItemCollectionId> in
+                return Set(installedPackIds)
             }
             |> distinctUntilChanged
             let packs = combineLatest(rawPacks, installedPackIds)
@@ -1385,11 +1543,12 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
             }
             
             signal = combineLatest(stickers, packs)
-            |> map { stickers, packs -> ([(String?, FoundStickerItem)], FoundStickerSets, Bool, FoundStickerSets?)? in
-                return (stickers, packs.0, packs.1, packs.2)
+            |> map { stickers, packs -> ([(String?, FoundStickerItem)], FoundStickerSets, Bool, FoundStickerSets?, Bool, StickerSearchContext?)? in
+                return (stickers.items, packs.0, packs.1, packs.2, stickers.isSearching, stickers.searchContext)
             }
-            self.updateActivity?(true)
         } else {
+            self.stickerSearchContext = nil
+            let _ = self.currentRemotePacks.swap(nil)
             signal = .single(nil)
             self.updateActivity?(false)
         }
@@ -1404,14 +1563,13 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
                 var displayResults: Bool = false
                 
                 var entries: [FeaturedSearchEntry] = []
-                if let (stickers, packs, final, remote) = result {
+                if let (stickers, packs, final, remote, isSearching, searchContext) = result {
+                    strongSelf.stickerSearchContext = searchContext
                     if let remote = remote {
                         let _ = strongSelf.currentRemotePacks.swap(remote)
                     }
                     
-                    if final {
-                        strongSelf.updateActivity?(false)
-                    }
+                    strongSelf.updateActivity?(isSearching)
                     
                     var index = 0
                     var existingStickerIds = Set<MediaId>()
@@ -1442,12 +1600,15 @@ private final class FeaturedPaneSearchContentNode: ASDisplayNode {
                         }
                     }
                     
-                    if final || !entries.isEmpty {
+                    if !isSearching && (final || !entries.isEmpty) {
                         strongSelf.notFoundNode.isHidden = !entries.isEmpty
+                    } else {
+                        strongSelf.notFoundNode.isHidden = true
                     }
                     
                     displayResults = true
                 } else {
+                    strongSelf.stickerSearchContext = nil
                     let _ = strongSelf.currentRemotePacks.swap(nil)
                     strongSelf.updateActivity?(false)
                 }

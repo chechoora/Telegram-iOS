@@ -1,7 +1,6 @@
 import Foundation
 import UIKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import AsyncDisplayKit
 import Display
@@ -76,7 +75,7 @@ extension ChatControllerImpl {
                                     guard let self else {
                                         return
                                     }
-                                    let controller = self.context.sharedContext.makeStarsPurchaseScreen(context: self.context, starsContext: starsContext, options: options, purpose: .sendMessage(peerId: peer.id, requiredStars: totalAmount), completion: { stars in
+                                    let controller = self.context.sharedContext.makeStarsPurchaseScreen(context: self.context, starsContext: starsContext, options: options, purpose: .sendMessage(peerId: peer.id, requiredStars: totalAmount), targetPeerId: nil, customTheme: nil, completion: { stars in
                                         starsContext.add(balance: StarsAmount(value: stars, nanos: 0))
                                         let _ = (starsContext.onUpdate
                                         |> deliverOnMainQueue).start(next: {
@@ -98,6 +97,35 @@ extension ChatControllerImpl {
         }
     }
     
+    /// The server refused a paid message with `BALANCE_TOO_LOW`: the cached balance was wrong, so
+    /// reload it and offer a top-up instead of leaving only the failed message.
+    func presentStarsTopUpForFailedPaidMessage() {
+        guard let starsContext = self.context.starsContext, let peer = self.presentationInterfaceState.renderedPeer?.peer, let sendPaidMessageStars = self.presentationInterfaceState.sendPaidMessageStars else {
+            return
+        }
+        starsContext.load(force: true)
+        
+        guard !self.isLoadingFailedPaidMessageTopUp, self.failedPaidMessageTopUpController == nil else {
+            return
+        }
+        self.isLoadingFailedPaidMessageTopUp = true
+        
+        let peerId = peer.id
+        let _ = (self.context.engine.payments.starsTopUpOptions()
+        |> take(1)
+        |> deliverOnMainQueue).startStandalone(next: { [weak self] options in
+            guard let self else {
+                return
+            }
+            self.isLoadingFailedPaidMessageTopUp = false
+            let controller = self.context.sharedContext.makeStarsPurchaseScreen(context: self.context, starsContext: starsContext, options: options, purpose: .sendMessage(peerId: peerId, requiredStars: sendPaidMessageStars.value), targetPeerId: nil, customTheme: nil, completion: { stars in
+                starsContext.add(balance: StarsAmount(value: stars, nanos: 0))
+            })
+            self.failedPaidMessageTopUpController = controller
+            self.push(controller)
+        })
+    }
+    
     func displayPaidMessageUndo(count: Int32, amount: StarsAmount) {
         guard let peerId = self.chatLocation.peerId else {
             return
@@ -111,7 +139,7 @@ extension ChatControllerImpl {
         }
         
         let title = self.presentationData.strings.Chat_PaidMessage_Sent_Title(count)
-        let text = self.presentationData.strings.Chat_PaidMessage_Sent_Text(self.presentationData.strings.Chat_PaidMessage_Sent_Text_Stars(Int32(amount.value * Int64(count)))).string
+        let text = self.presentationData.strings.Chat_PaidMessage_Sent_Text(self.presentationData.strings.Chat_PaidMessage_Sent_Text_Stars(Int32(clamping: amount.value * Int64(count)))).string
         let textItems: [AnimatedTextComponent.Item] = [
             AnimatedTextComponent.Item(id: 0, content: .text(text))
         ]
@@ -120,7 +148,7 @@ extension ChatControllerImpl {
                 return false
             }
             if case .undo = action {
-                var messageIds: [MessageId] = []
+                var messageIds: [EngineMessage.Id] = []
                 self.chatDisplayNode.historyNode.forEachItemNode { itemNode in
                     if let itemNode = itemNode as? ChatMessageItemNodeProtocol {
                         for message in itemNode.messages() {

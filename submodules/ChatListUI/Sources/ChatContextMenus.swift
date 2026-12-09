@@ -3,12 +3,12 @@ import UIKit
 import SwiftSignalKit
 import ContextUI
 import AccountContext
-import Postbox
 import TelegramCore
 import Display
 import TelegramUIPreferences
 import OverlayStatusController
 import AlertUI
+import AlertComponent
 import PresentationDataUtils
 import UndoUI
 import PremiumUI
@@ -17,11 +17,11 @@ import TelegramStringFormatting
 import ChatTimerScreen
 import NotificationPeerExceptionController
 
-func archiveContextMenuItems(context: AccountContext, groupId: PeerGroupId, chatListController: ChatListControllerImpl?) -> Signal<[ContextMenuItem], NoError> {
+public func archiveContextMenuItems(context: AccountContext, group: EngineChatList.Group, chatListController: ChatListMenuHost?) -> Signal<[ContextMenuItem], NoError> {
     let presentationData = context.sharedContext.currentPresentationData.with({ $0 })
     let strings = presentationData.strings
     return combineLatest(
-        context.engine.messages.unreadChatListPeerIds(groupId: EngineChatList.Group(groupId), filterPredicate: nil),
+        context.engine.messages.unreadChatListPeerIds(groupId: group, filterPredicate: nil),
         context.engine.data.get(
             TelegramEngine.EngineData.Item.Configuration.ApplicationSpecificPreference(key: ApplicationSpecificPreferencesKeys.chatArchiveSettings)
         )
@@ -31,7 +31,7 @@ func archiveContextMenuItems(context: AccountContext, groupId: PeerGroupId, chat
         
         if !unreadChatListPeerIds.isEmpty {
             items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAllAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
-                let _ = (context.engine.messages.markAllChatsAsReadInteractively(items: [(groupId: EngineChatList.Group(groupId), filterPredicate: nil)])
+                let _ = (context.engine.messages.markAllChatsAsReadInteractively(items: [(groupId: group, filterPredicate: nil)])
                 |> deliverOnMainQueue).startStandalone(completed: {
                     f(.default)
                 })
@@ -49,12 +49,39 @@ func archiveContextMenuItems(context: AccountContext, groupId: PeerGroupId, chat
     }
 }
 
-enum ChatContextMenuSource {
+public enum ChatContextMenuSource {
     case chatList(filter: ChatListFilter?)
     case search(ChatListSearchContextActionSource)
 }
 
-func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: ChatListNodeEntryPromoInfo?, source: ChatContextMenuSource, chatListController: ChatListControllerImpl?, joined: Bool) -> Signal<[ContextMenuItem], NoError> {
+private func chatContextMenuPeerIsMuted(peer: EnginePeer, notificationSettings: EnginePeer.NotificationSettings, globalNotificationSettings: EngineGlobalNotificationSettings) -> Bool {
+    switch notificationSettings.muteState {
+    case let .muted(until):
+        return until >= Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970)
+    case .unmuted:
+        return false
+    case .default:
+        switch peer {
+        case .user:
+            return !globalNotificationSettings.privateChats.enabled
+        case .legacyGroup:
+            return !globalNotificationSettings.groupChats.enabled
+        case let .channel(channel):
+            switch channel.info {
+            case .group:
+                return !globalNotificationSettings.groupChats.enabled
+            case .broadcast:
+                return !globalNotificationSettings.channels.enabled
+            }
+        case .community:
+            return true
+        case .secretChat:
+            return false
+        }
+    }
+}
+
+public func chatContextMenuItems(context: AccountContext, peerId: EnginePeer.Id, promoInfo: ChatListNodeEntryPromoInfo?, source: ChatContextMenuSource, chatListController: ChatListMenuHost?, joined: Bool) -> Signal<[ContextMenuItem], NoError> {
     let presentationData = context.sharedContext.currentPresentationData.with({ $0 })
     let strings = presentationData.strings
 
@@ -69,9 +96,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
     )
     |> mapToSignal { peerGroup, recentlySearchedPeers, limitsData -> Signal<[ContextMenuItem], NoError> in
         let location: TogglePeerChatPinnedLocation
-        var chatListFilter: ChatListFilter?
         if case let .chatList(filter) = source, let chatFilter = filter {
-            chatListFilter = chatFilter
             location = .filter(chatFilter.id)
         } else {
             if let peerGroup = peerGroup {
@@ -92,7 +117,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
             let renderedPeer = context.engine.data.get(TelegramEngine.EngineData.Item.Peer.RenderedPeer(id: peerId))
             
             return renderedPeer
-            |> mapToSignal { renderedPeer -> Signal<[ContextMenuItem], NoError> in
+            |> mapToSignal { [chatListController] renderedPeer -> Signal<[ContextMenuItem], NoError> in
                 guard let renderedPeer = renderedPeer else {
                     return .single([])
                 }
@@ -171,23 +196,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                             }
                         }
                         
-                        var isMuted = false
-                        if case let .muted(until) = notificationSettings.muteState, until >= Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970) {
-                            isMuted = true
-                        } else if case .default = notificationSettings.muteState {
-                            if case .user = peer {
-                                isMuted = !globalNotificationSettings.privateChats.enabled
-                            } else if case .legacyGroup = peer {
-                                isMuted = !globalNotificationSettings.groupChats.enabled
-                            } else if case let .channel(channel) = peer {
-                                switch channel.info {
-                                case .group:
-                                    isMuted = !globalNotificationSettings.groupChats.enabled
-                                case .broadcast:
-                                    isMuted = !globalNotificationSettings.channels.enabled
-                                }
-                            }
-                        }
+                        let isMuted = chatContextMenuPeerIsMuted(peer: peer, notificationSettings: notificationSettings, globalNotificationSettings: globalNotificationSettings)
                         
                         var isUnread = false
                         if readCounters.isUnread {
@@ -198,9 +207,22 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                         if case let .channel(channel) = peer, channel.isForumOrMonoForum {
                             isForum = true
                         }
+                        let isCommunity: Bool
+                        if case .community = peer {
+                            isCommunity = true
+                        } else {
+                            isCommunity = false
+                        }
                         
+                        // A folder's include/exclude lists are matched against a peer's identity-overriding
+                        // associated peer (ChatListFilterPredicate.includes), so a secret chat's own id can
+                        // never match one: adding or removing it would write an entry that changes nothing
+                        // and then report success. Pinning is unaffected, since pinnedPeerIds is matched
+                        // against the raw peer id.
+                        let canEditFolderMembership = peerId.namespace != Namespaces.Peer.SecretChat
+
                         var hasRemoveFromFolder = false
-                        if case let .chatList(currentFilter) = source {
+                        if canEditFolderMembership, case let .chatList(currentFilter) = source {
                             if let currentFilter = currentFilter, case let .filter(id, title, emoticon, data) = currentFilter {
                                 items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_RemoveFromFolder, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/RemoveFromFolder"), color: theme.contextMenu.primaryColor) }, action: { c, _ in
                                     let _ = (context.engine.peers.updateChatListFiltersInteractively { filters in
@@ -227,12 +249,12 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                             }
                         }
                         
-                        if !hasRemoveFromFolder && peerGroup != nil {
+                        if canEditFolderMembership && !hasRemoveFromFolder && peerGroup != nil {
                             var hasFolders = false
                             
                             for case let .filter(_, _, _, data) in filters {
                                 let predicate = chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId)
-                                if predicate.includes(peer: peer._asPeer(), groupId: .root, isRemovedFromTotalUnreadCount: isMuted, isUnread: isUnread, isContact: isContact, messageTagSummaryResult: false) {
+                                if predicate.includes(peer: peer._asPeer(), groupId: .root, isRemovedFromTotalUnreadCount: isMuted, isUnread: isUnread, isContact: isContact, messageCounterResult: false) {
                                     continue
                                 }
                                 
@@ -257,7 +279,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                                     for filter in filters {
                                         if case let .filter(_, title, _, data) = filter {
                                             let predicate = chatListFilterPredicate(filter: data, accountPeerId: context.account.peerId)
-                                            if predicate.includes(peer: peer._asPeer(), groupId: .root, isRemovedFromTotalUnreadCount: isMuted, isUnread: isUnread, isContact: isContact, messageTagSummaryResult: false) {
+                                            if predicate.includes(peer: peer._asPeer(), groupId: .root, isRemovedFromTotalUnreadCount: isMuted, isUnread: isUnread, isContact: isContact, messageCounterResult: false) {
                                                 continue
                                             }
                                             
@@ -331,7 +353,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                                                         }
                                                         return filters
                                                     }).startStandalone()
-                                                    chatListController?.present(UndoOverlayController( presentationData: presentationData, content: .chatAddedToFolder(context: context, chatTitle: peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder), folderTitle: title.rawAttributedString), elevatedLayout: false, animateInAsReplacement: true, action: { _ in
+                                                    chatListController?.present(UndoOverlayController(presentationData: presentationData, content: .chatAddedToFolder(context: context, chatTitle: peer.displayTitle(strings: presentationData.strings, displayOrder: presentationData.nameDisplayOrder), folderTitle: title.rawAttributedString), elevatedLayout: false, animateInAsReplacement: true, action: { _ in
                                                         return false
                                                     }), in: .current)
                                                 })
@@ -345,25 +367,27 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                             }
                         }
                         
-                        if isUnread {
-                            items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
-                                let _ = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: [peerId], setToValue: nil).startStandalone()
-                                f(.default)
-                            })))
-                        } else if !isForum {
-                            var canMarkAsUnread = true
-                            if peerId.namespace == Namespaces.Peer.CloudChannel && !joined {
-                                canMarkAsUnread = false
-                            }
-                            if canMarkAsUnread {
-                                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAsUnread, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsUnread"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+                        if !isCommunity {
+                            if isUnread {
+                                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
                                     let _ = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: [peerId], setToValue: nil).startStandalone()
                                     f(.default)
                                 })))
+                            } else if !isForum {
+                                var canMarkAsUnread = true
+                                if peerId.namespace == Namespaces.Peer.CloudChannel && joined {
+                                    canMarkAsUnread = false
+                                }
+                                if canMarkAsUnread {
+                                    items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_MarkAsUnread, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/MarkAsUnread"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+                                        let _ = context.engine.messages.togglePeersUnreadMarkInteractively(peerIds: [peerId], setToValue: nil).startStandalone()
+                                        f(.default)
+                                    })))
+                                }
                             }
                         }
                         
-                        let archiveEnabled = !isSavedMessages && peerId != PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(777000)) && peerId == context.account.peerId
+                        let archiveEnabled = !isSavedMessages && peerId != EnginePeer.Id(namespace: Namespaces.Peer.CloudUser, id: EnginePeer.Id.Id._internalFromInt64Value(777000)) && peerId == context.account.peerId
                         if let group = peerGroup {
                             if archiveEnabled {
                                 let isArchived = group == .archive
@@ -387,77 +411,59 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                                 })))
                             }
                             
-                            if isPinned || chatListFilter == nil || peerId.namespace != Namespaces.Peer.SecretChat {
-                                items.append(.action(ContextMenuActionItem(text: isPinned ? strings.ChatList_Context_Unpin : strings.ChatList_Context_Pin, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: isPinned ? "Chat/Context Menu/Unpin" : "Chat/Context Menu/Pin"), color: theme.contextMenu.primaryColor) }, action: { c, f in
-                                    let _ = (context.engine.peers.toggleItemPinned(location: location, itemId: .peer(peerId))
-                                             |> deliverOnMainQueue).startStandalone(next: { result in
-                                        switch result {
-                                        case .done:
-                                            f(.default)
-                                        case let .limitExceeded(count, _):
-                                            f(.default)
-                                            
-                                            let isPremium = limitsData.0?.isPremium ?? false
-                                            if isPremium {
-                                                if case .filter = location {
-                                                    let controller = PremiumLimitScreen(context: context, subject: .chatsPerFolder, count: Int32(count), action: {
-                                                        return true
-                                                    })
-                                                    chatListController?.push(controller)
-                                                } else {
-                                                    let controller = PremiumLimitScreen(context: context, subject: .pins, count: Int32(count), action: {
-                                                        return true
-                                                    })
-                                                    chatListController?.push(controller)
+                            items.append(.action(ContextMenuActionItem(text: isPinned ? strings.ChatList_Context_Unpin : strings.ChatList_Context_Pin, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: isPinned ? "Chat/Context Menu/Unpin" : "Chat/Context Menu/Pin"), color: theme.contextMenu.primaryColor) }, action: { c, f in
+                                let _ = (context.engine.peers.toggleItemPinned(location: location, itemId: .peer(peerId))
+                                         |> deliverOnMainQueue).startStandalone(next: { result in
+                                    switch result {
+                                    case .done:
+                                        f(.default)
+                                    case let .limitExceeded(count, _):
+                                        f(.default)
+                                        
+                                        let isPremium = limitsData.0?.isPremium ?? false
+                                        if isPremium {
+                                            if case .filter = location {
+                                                let controller = PremiumLimitScreen(context: context, subject: .chatsPerFolder, count: Int32(count), action: {
+                                                    return true
+                                                })
+                                                chatListController?.push(controller)
+                                            } else {
+                                                let controller = PremiumLimitScreen(context: context, subject: .pins, count: Int32(count), action: {
+                                                    return true
+                                                })
+                                                chatListController?.push(controller)
+                                            }
+                                        } else {
+                                            if case .filter = location {
+                                                var replaceImpl: ((ViewController) -> Void)?
+                                                let controller = PremiumLimitScreen(context: context, subject: .chatsPerFolder, count: Int32(count), action: {
+                                                    let premiumScreen = PremiumIntroScreen(context: context, source: .pinnedChats)
+                                                    replaceImpl?(premiumScreen)
+                                                    return true
+                                                })
+                                                chatListController?.push(controller)
+                                                replaceImpl = { [weak controller] c in
+                                                    controller?.replace(with: c)
                                                 }
                                             } else {
-                                                if case .filter = location {
-                                                    var replaceImpl: ((ViewController) -> Void)?
-                                                    let controller = PremiumLimitScreen(context: context, subject: .chatsPerFolder, count: Int32(count), action: {
-                                                        let premiumScreen = PremiumIntroScreen(context: context, source: .pinnedChats)
-                                                        replaceImpl?(premiumScreen)
-                                                        return true
-                                                    })
-                                                    chatListController?.push(controller)
-                                                    replaceImpl = { [weak controller] c in
-                                                        controller?.replace(with: c)
-                                                    }
-                                                } else {
-                                                    var replaceImpl: ((ViewController) -> Void)?
-                                                    let controller = PremiumLimitScreen(context: context, subject: .pins, count: Int32(count), action: {
-                                                        let premiumScreen = PremiumIntroScreen(context: context, source: .pinnedChats)
-                                                        replaceImpl?(premiumScreen)
-                                                        return true
-                                                    })
-                                                    chatListController?.push(controller)
-                                                    replaceImpl = { [weak controller] c in
-                                                        controller?.replace(with: c)
-                                                    }
+                                                var replaceImpl: ((ViewController) -> Void)?
+                                                let controller = PremiumLimitScreen(context: context, subject: .pins, count: Int32(count), action: {
+                                                    let premiumScreen = PremiumIntroScreen(context: context, source: .pinnedChats)
+                                                    replaceImpl?(premiumScreen)
+                                                    return true
+                                                })
+                                                chatListController?.push(controller)
+                                                replaceImpl = { [weak controller] c in
+                                                    controller?.replace(with: c)
                                                 }
                                             }
                                         }
-                                    })
-                                })))
-                            }
+                                    }
+                                })
+                            })))
                             
                             if !isSavedMessages {
-                                var isMuted = false
-                                if case let .muted(until) = notificationSettings.muteState, until >= Int32(CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970) {
-                                    isMuted = true
-                                } else if case .default = notificationSettings.muteState {
-                                    if case .user = peer {
-                                        isMuted = !globalNotificationSettings.privateChats.enabled
-                                    } else if case .legacyGroup = peer {
-                                        isMuted = !globalNotificationSettings.groupChats.enabled
-                                    } else if case let .channel(channel) = peer {
-                                        switch channel.info {
-                                        case .group:
-                                            isMuted = !globalNotificationSettings.groupChats.enabled
-                                        case .broadcast:
-                                            isMuted = !globalNotificationSettings.channels.enabled
-                                        }
-                                    }
-                                }
+                                let isMuted = chatContextMenuPeerIsMuted(peer: peer, notificationSettings: notificationSettings, globalNotificationSettings: globalNotificationSettings)
                                 items.append(.action(ContextMenuActionItem(text: isMuted ? strings.ChatList_Context_Unmute : strings.ChatList_Context_Mute, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: isMuted ? "Chat/Context Menu/Unmute" : "Chat/Context Menu/Muted"), color: theme.contextMenu.primaryColor) }, action: { _, f in
                                     let _ = (context.engine.peers.togglePeerMuted(peerId: peerId, threadId: nil)
                                              |> deliverOnMainQueue).startStandalone(completed: {
@@ -504,14 +510,26 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                                             joinChannelDisposable.set(nil)
                                         }
                                         
+                                        var didJoin = false
                                         joinChannelDisposable.set((createSignal
-                                                                   |> deliverOnMainQueue).start(next: { _ in
+                                        |> deliverOnMainQueue).start(next: { result in
+                                            switch result {
+                                            case .joined:
+                                                didJoin = true
+                                            case let .webView(webView):
+                                                if let chatListController = chatListController {
+                                                    context.sharedContext.openJoinChatWebView(context: context, parentController: chatListController, updatedPresentationData: nil, webView: webView, chatTitle: EnginePeer(peer).compactDisplayTitle)
+                                                }
+                                            }
                                         }, error: { _ in
                                             if let chatListController = chatListController {
                                                 let presentationData = context.sharedContext.currentPresentationData.with { $0 }
                                                 chatListController.present(textAlertController(context: context, title: nil, text: presentationData.strings.Login_UnknownError, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))
                                             }
                                         }, completed: {
+                                            if !didJoin {
+                                                return
+                                            }
                                             let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId))
                                                      |> deliverOnMainQueue).startStandalone(next: { peer in
                                                 guard let peer = peer else {
@@ -528,13 +546,24 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                             }
                         }
                         
+                        let appendDeleteOrUngroupItem = {
+                            if case .community = peer {
+                                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Ungroup, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Ungroup"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+                                    chatListController?.ungroupCommunity(communityId: peerId)
+                                    f(.default)
+                                })))
+                            } else {
+                                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
+                                    if let chatListController = chatListController {
+                                        chatListController.deletePeerChat(peerId: peerId, joined: joined)
+                                    }
+                                    f(.default)
+                                })))
+                            }
+                        }
+
                         if case .chatList = source, peerGroup != nil {
-                            items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
-                                if let chatListController = chatListController {
-                                    chatListController.deletePeerChat(peerId: peerId, joined: joined)
-                                }
-                                f(.default)
-                            })))
+                            appendDeleteOrUngroupItem()
                         } else if case let .search(search) = source {
                             switch search {
                             case .recentPeers, .search:
@@ -563,12 +592,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
                                             addedSeparator = true
                                         }
                                     }
-                                    items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
-                                        if let chatListController = chatListController {
-                                            chatListController.deletePeerChat(peerId: peerId, joined: joined)
-                                        }
-                                        f(.default)
-                                    })))
+                                    appendDeleteOrUngroupItem()
                                 }
                             default:
                                  break
@@ -587,7 +611,7 @@ func chatContextMenuItems(context: AccountContext, peerId: PeerId, promoInfo: Ch
     }
 }
 
-public func chatForumTopicMenuItems(context: AccountContext, peerId: PeerId, threadId: Int64, isPinned: Bool?, isClosed: Bool?, chatListController: ViewController?, joined: Bool, canSelect: Bool, customEdit: ((ContextController) -> Void)? = nil, customPinUnpin: ((ContextController) -> Void)? = nil, reorder: (() -> Void)? = nil) -> Signal<[ContextMenuItem], NoError> {
+public func chatForumTopicMenuItems(context: AccountContext, peerId: EnginePeer.Id, threadId: Int64, isPinned: Bool?, isClosed: Bool?, chatListController: ViewController?, joined: Bool, canSelect: Bool, customEdit: ((ContextController) -> Void)? = nil, customPinUnpin: ((ContextController) -> Void)? = nil, reorder: (() -> Void)? = nil, onDeleted: (() -> Void)? = nil) -> Signal<[ContextMenuItem], NoError> {
     let presentationData = context.sharedContext.currentPresentationData.with({ $0 })
     let strings = presentationData.strings
 
@@ -597,19 +621,32 @@ public func chatForumTopicMenuItems(context: AccountContext, peerId: PeerId, thr
         TelegramEngine.EngineData.Item.Peer.ThreadData(id: peerId, threadId: threadId),
         TelegramEngine.EngineData.Item.NotificationSettings.Global()
     )
-    |> mapToSignal { peer, peerNotificationSettings, threadData, globalNotificationSettings -> Signal<[ContextMenuItem], NoError> in
-        guard case let .channel(channel) = peer else {
+    |> mapToSignal { [chatListController] peer, peerNotificationSettings, threadData, globalNotificationSettings -> Signal<[ContextMenuItem], NoError> in
+        guard let peer else {
             return .single([])
         }
-        guard let threadData = threadData else {
+        guard let threadData else {
             return .single([])
         }
         
         var items: [ContextMenuItem] = []
         
-        if let isClosed = isClosed, isClosed && threadId != 1 {
+        var isCreator = false
+        var canManageTopics = false
+        var canDeleteMessages = false
+        if case let .channel(channel) = peer {
+            isCreator = channel.flags.contains(.isCreator)
+            canManageTopics = channel.hasPermission(.manageTopics)
+            canDeleteMessages = channel.hasPermission(.deleteAllMessages)
+        } else if case .user = peer {
+            isCreator = true
+            canManageTopics = true
+            canDeleteMessages = true
+        }
+        
+        if let isClosed, isClosed && threadId != 1 {
         } else {
-            if let isPinned, channel.hasPermission(.manageTopics) {
+            if let isPinned, canManageTopics {
                 items.append(.action(ContextMenuActionItem(text: isPinned ? presentationData.strings.ChatList_Context_Unpin : presentationData.strings.ChatList_Context_Pin, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: isPinned ? "Chat/Context Menu/Unpin": "Chat/Context Menu/Pin"), color: theme.contextMenu.primaryColor) }, action: { c, f in
                     if let customPinUnpin {
                         if let c = c as? ContextController {
@@ -660,12 +697,14 @@ public func chatForumTopicMenuItems(context: AccountContext, peerId: PeerId, thr
         }
         
         var canOpenClose = false
-        if channel.flags.contains(.isCreator) {
-            canOpenClose = true
-        } else if channel.hasPermission(.manageTopics) {
-            canOpenClose = true
-        } else if threadData.isOwnedByMe {
-            canOpenClose = true
+        if case .channel = peer {
+            if isCreator {
+                canOpenClose = true
+            } else if canManageTopics {
+                canOpenClose = true
+            } else if threadData.isOwnedByMe {
+                canOpenClose = true
+            }
         }
         
         if threadId != 1, canOpenClose, let customEdit {
@@ -807,36 +846,36 @@ public func chatForumTopicMenuItems(context: AccountContext, peerId: PeerId, thr
                         TelegramEngine.EngineData.Item.NotificationSettings.Global()
                     )
                     |> deliverOnMainQueue).startStandalone(next: { globalSettings in
-                        let updatePeerSound: (PeerId, PeerMessageSound) -> Signal<Void, NoError> = { peerId, sound in
+                        let updatePeerSound: (EnginePeer.Id, PeerMessageSound) -> Signal<Void, NoError> = { peerId, sound in
                             return context.engine.peers.updatePeerNotificationSoundInteractive(peerId: peerId, threadId: threadId, sound: sound) |> deliverOnMainQueue
                         }
                         
-                        let updatePeerNotificationInterval: (PeerId, Int32?) -> Signal<Void, NoError> = { peerId, muteInterval in
+                        let updatePeerNotificationInterval: (EnginePeer.Id, Int32?) -> Signal<Void, NoError> = { peerId, muteInterval in
                             return context.engine.peers.updatePeerMuteSetting(peerId: peerId, threadId: threadId, muteInterval: muteInterval) |> deliverOnMainQueue
                         }
                         
-                        let updatePeerDisplayPreviews: (PeerId, PeerNotificationDisplayPreviews) -> Signal<Void, NoError> = {
+                        let updatePeerDisplayPreviews: (EnginePeer.Id, PeerNotificationDisplayPreviews) -> Signal<Void, NoError> = {
                             peerId, displayPreviews in
                             return context.engine.peers.updatePeerDisplayPreviewsSetting(peerId: peerId, threadId: threadId, displayPreviews: displayPreviews) |> deliverOnMainQueue
                         }
                         
-                        let updatePeerStoriesMuted: (PeerId, PeerStoryNotificationSettings.Mute) -> Signal<Void, NoError> = {
+                        let updatePeerStoriesMuted: (EnginePeer.Id, PeerStoryNotificationSettings.Mute) -> Signal<Void, NoError> = {
                             peerId, mute in
                             return context.engine.peers.updatePeerStoriesMutedSetting(peerId: peerId, mute: mute) |> deliverOnMainQueue
                         }
                         
-                        let updatePeerStoriesHideSender: (PeerId, PeerStoryNotificationSettings.HideSender) -> Signal<Void, NoError> = {
+                        let updatePeerStoriesHideSender: (EnginePeer.Id, PeerStoryNotificationSettings.HideSender) -> Signal<Void, NoError> = {
                             peerId, hideSender in
                             return context.engine.peers.updatePeerStoriesHideSenderSetting(peerId: peerId, hideSender: hideSender) |> deliverOnMainQueue
                         }
                         
-                        let updatePeerStorySound: (PeerId, PeerMessageSound) -> Signal<Void, NoError> = { peerId, sound in
+                        let updatePeerStorySound: (EnginePeer.Id, PeerMessageSound) -> Signal<Void, NoError> = { peerId, sound in
                             return context.engine.peers.updatePeerStorySoundInteractive(peerId: peerId, sound: sound) |> deliverOnMainQueue
                         }
                         
                         let defaultSound: PeerMessageSound
                         
-                        if case .broadcast = channel.info {
+                        if case let .channel(channel) = peer, case .broadcast = channel.info {
                             defaultSound = globalSettings.channels.sound._asMessageSound()
                         } else {
                             defaultSound = globalSettings.groupChats.sound._asMessageSound()
@@ -844,7 +883,7 @@ public func chatForumTopicMenuItems(context: AccountContext, peerId: PeerId, thr
                         
                         let canRemove = false
                         
-                        let exceptionController = notificationPeerExceptionController(context: context, updatedPresentationData: nil, peer: .channel(channel), threadId: threadId, isStories: nil, canRemove: canRemove, defaultSound: defaultSound, defaultStoriesSound: defaultSound, edit: true, updatePeerSound: { peerId, sound in
+                        let exceptionController = notificationPeerExceptionController(context: context, updatedPresentationData: nil, peer: peer, threadId: threadId, isStories: nil, canRemove: canRemove, defaultSound: defaultSound, defaultStoriesSound: defaultSound, edit: true, updatePeerSound: { peerId, sound in
                             let _ = (updatePeerSound(peerId, sound)
                             |> deliverOnMainQueue).startStandalone(next: { _ in
                             })
@@ -913,38 +952,33 @@ public func chatForumTopicMenuItems(context: AccountContext, peerId: PeerId, thr
                     let _ = context.engine.peers.setForumChannelTopicClosed(id: peerId, threadId: threadId, isClosed: !threadData.isClosed).startStandalone()
                 })))
             }
-            if channel.hasPermission(.deleteAllMessages) {
-                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { [weak chatListController] _, f in
-                    f(.default)
-                    
-                    if let chatListController = chatListController as? ChatListControllerImpl {
-                        chatListController.deletePeerThread(peerId: peerId, threadId: threadId)
-                    } else if let chatListController {
-                        let actionSheet = ActionSheetController(presentationData: presentationData)
-                        var items: [ActionSheetItem] = []
-                        
-                        items.append(ActionSheetTextItem(title: presentationData.strings.ChatList_DeleteTopicConfirmationText, parseMarkdown: true))
-                        items.append(ActionSheetButtonItem(title: presentationData.strings.ChatList_DeleteTopicConfirmationAction, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                            let _ = context.engine.peers.removeForumChannelThread(id: peerId, threadId: threadId).startStandalone(completed: {
-                            })
-                        }))
-                        
-                        actionSheet.setItemGroups([
-                            ActionSheetItemGroup(items: items),
-                            ActionSheetItemGroup(items: [
-                                ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                    actionSheet?.dismissAnimated()
-                                })
-                            ])
-                        ])
-                        chatListController.present(actionSheet, in: .window(.root))
-                    }
+            if canDeleteMessages {
+                items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { [weak chatListController] c, _ in
+                    c?.dismiss(completion: {
+                        if let chatListController = chatListController as? ChatListMenuHost {
+                            chatListController.deletePeerThread(peerId: peerId, threadId: threadId)
+                        } else if let chatListController {
+                            let alertScreen = AlertScreen(
+                                context: context,
+                                text: presentationData.strings.ChatList_DeleteTopicConfirmationText,
+                                actions: [
+                                    AlertScreen.Action(title: presentationData.strings.Common_Cancel),
+                                    AlertScreen.Action(title: presentationData.strings.ChatList_DeleteTopicConfirmationAction, type: .defaultDestructive, action: {
+                                        onDeleted?()
+                                        let _ = context.engine.peers.removeForumChannelThread(id: peerId, threadId: threadId).startStandalone(completed: {
+                                        })
+                                    })
+                                ]
+                            )
+                            chatListController.view.endEditing(true)
+                            chatListController.present(alertScreen, in: .window(.root))
+                        }
+                    })
                 })))
             }
         }
         
-        if canSelect, let chatListController = chatListController as? ChatListControllerImpl {
+        if canSelect, let chatListController = chatListController as? ChatListMenuHost {
             items.append(.separator)
             items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Select, textColor: .primary, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Select"), color: theme.contextMenu.primaryColor) }, action: { [weak chatListController] _, f in
                 f(.default)
@@ -962,11 +996,9 @@ public func savedMessagesPeerMenuItems(context: AccountContext, threadId: Int64,
 
     return combineLatest(
         context.engine.data.get(
-            TelegramEngine.EngineData.Item.Peer.Peer(id: PeerId(threadId))
+            TelegramEngine.EngineData.Item.Peer.Peer(id: EnginePeer.Id(threadId))
         ),
-        context.account.postbox.transaction { transaction -> [Int64] in
-            return transaction.getPeerPinnedThreads(peerId: context.account.peerId)
-        }
+        context.engine.peers.getForumChannelPinnedTopics(id: context.account.peerId)
     )
     |> mapToSignal { [weak parentController] peer, pinnedThreadIds -> Signal<[ContextMenuItem], NoError> in
         var items: [ContextMenuItem] = []
@@ -997,7 +1029,7 @@ public func savedMessagesPeerMenuItems(context: AccountContext, threadId: Int64,
         })))
         
         items.append(.action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { _, f in
-                deletePeerChat(PeerId(threadId))
+                deletePeerChat(EnginePeer.Id(threadId))
             f(.default)
         })))
         
@@ -1005,8 +1037,55 @@ public func savedMessagesPeerMenuItems(context: AccountContext, threadId: Int64,
     }
 }
 
+/// The long-press menu of a row of a sub-chat list (`chatListSubChatActions`): every item acts on `parentPeerId`'s
+/// thread with `peerId`, never on `peerId`'s own chat.
+public func chatListSubChatMenuItems(context: AccountContext, parentPeerId: EnginePeer.Id, peerId: EnginePeer.Id, actions: [ChatListSubChatAction], chatListController: ChatListMenuHost) -> [ContextMenuItem] {
+    let strings = context.sharedContext.currentPresentationData.with({ $0 }).strings
+    let threadId = peerId.toInt64()
+
+    return actions.map { action -> ContextMenuItem in
+        switch action {
+        case .pin, .unpin:
+            let isPinned = action == .unpin
+            return .action(ContextMenuActionItem(text: isPinned ? strings.ChatList_Context_Unpin : strings.ChatList_Context_Pin, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: isPinned ? "Chat/Context Menu/Unpin": "Chat/Context Menu/Pin"), color: theme.contextMenu.primaryColor) }, action: { [weak chatListController] _, f in
+                f(.default)
+
+                let _ = (context.engine.peers.toggleForumChannelTopicPinned(id: parentPeerId, threadId: threadId)
+                |> deliverOnMainQueue).startStandalone(error: { error in
+                    switch error {
+                    case let .limitReached(count):
+                        var replaceImpl: ((ViewController) -> Void)?
+                        let controller = PremiumLimitScreen(context: context, subject: .pinnedSavedPeers, count: Int32(count), action: {
+                            let controller = PremiumIntroScreen(context: context, source: .pinnedChats)
+                            replaceImpl?(controller)
+                            return true
+                        })
+                        replaceImpl = { [weak controller] c in
+                            controller?.replace(with: c)
+                        }
+                        chatListController?.push(controller)
+                    default:
+                        break
+                    }
+                })
+            }))
+        case .markAsRead, .markAsUnread:
+            let markAsUnread = action == .markAsUnread
+            return .action(ContextMenuActionItem(text: markAsUnread ? strings.ChatList_Context_MarkAsUnread : strings.ChatList_Context_MarkAsRead, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: markAsUnread ? "Chat/Context Menu/MarkAsUnread" : "Chat/Context Menu/MarkAsRead"), color: theme.contextMenu.primaryColor) }, action: { _, f in
+                let _ = context.engine.messages.togglePeerUnreadMarkInteractively(peerId: parentPeerId, threadId: threadId, setToValue: markAsUnread).startStandalone()
+                f(.default)
+            }))
+        case .delete:
+            return .action(ContextMenuActionItem(text: strings.ChatList_Context_Delete, textColor: .destructive, icon: { theme in generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Delete"), color: theme.contextMenu.destructiveColor) }, action: { [weak chatListController] _, f in
+                f(.default)
+                chatListController?.deletePeerChat(peerId: peerId, joined: false)
+            }))
+        }
+    }
+}
+
 private func openCustomMute(context: AccountContext, peerId: EnginePeer.Id, threadId: Int64, baseController: ViewController) {
-    let controller = ChatTimerScreen(context: context, updatedPresentationData: nil, style: .default, mode: .mute, currentTime: nil, dismissByTapOutside: true, completion: { [weak baseController] value in
+    let controller = ChatTimerScreen(context: context, updatedPresentationData: nil, style: .default, mode: .mute, currentTime: nil, completion: { [weak baseController] value in
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
         if value <= 0 {

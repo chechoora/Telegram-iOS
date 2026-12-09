@@ -1,32 +1,45 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 public func updatePremiumPromoConfigurationOnce(account: Account) -> Signal<Void, NoError> {
     return updatePremiumPromoConfigurationOnce(accountPeerId: account.peerId, postbox: account.postbox, network: account.network)
 }
 
-func updatePremiumPromoConfigurationOnce(accountPeerId: PeerId, postbox: Postbox, network: Network) -> Signal<Void, NoError> {
-    return network.request(Api.functions.help.getPremiumPromo())
-    |> map(Optional.init)
-    |> `catch` { _ -> Signal<Api.help.PremiumPromo?, NoError> in
-        return .single(nil)
-    }
-    |> mapToSignal { result -> Signal<Void, NoError> in
-        guard let result = result else {
-            return .complete()
-        }
-        return postbox.transaction { transaction -> Void in
-            if case let .premiumPromo(_, _, _, _, _, apiUsers) = result {
-                let parsedPeers = AccumulatedPeers(transaction: transaction, chats: [], users: apiUsers)
-                updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
+/// One refresh of the premium promo (launch sync time, Part 4b): `help.getPremiumPromo`, its users and configuration
+/// stored, then the outcome; an error stores nothing.
+func synchronizePremiumPromoOnce(accountPeerId: PeerId, postbox: Postbox, network: Network) -> Signal<RefreshOutcome, NoError> {
+    return refreshAnswer(network.request(Api.functions.help.getPremiumPromo()))
+    |> mapToSignal { answer -> Signal<RefreshOutcome, NoError> in
+        switch answer {
+        case let .error(error):
+            return .single(refreshOutcome(failure: error))
+        case let .value(result):
+            return postbox.transaction { transaction -> RefreshOutcome in
+                if case let .premiumPromo(premiumPromoData) = result {
+                    let apiUsers = premiumPromoData.users
+                    let parsedPeers = AccumulatedPeers(transaction: transaction, chats: [], users: apiUsers)
+                    updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
+                }
+                
+                updatePremiumPromoConfiguration(transaction: transaction, { configuration -> PremiumPromoConfiguration in
+                    return PremiumPromoConfiguration(apiPremiumPromo: result)
+                })
+                return .answered(nextMillis: nil)
             }
-            
-            updatePremiumPromoConfiguration(transaction: transaction, { configuration -> PremiumPromoConfiguration in
-                return PremiumPromoConfiguration(apiPremiumPromo: result)
-            })
+        }
+    }
+}
+
+func updatePremiumPromoConfigurationOnce(accountPeerId: PeerId, postbox: Postbox, network: Network) -> Signal<Void, NoError> {
+    return synchronizePremiumPromoOnce(accountPeerId: accountPeerId, postbox: postbox, network: network)
+    |> mapToSignal { outcome -> Signal<Void, NoError> in
+        if case .answered = outcome {
+            return .single(Void())
+        } else {
+            return .complete()
         }
     }
 }
@@ -59,7 +72,8 @@ private func updatePremiumPromoConfiguration(transaction: Transaction, _ f: (Pre
 private extension PremiumPromoConfiguration {
     init(apiPremiumPromo: Api.help.PremiumPromo) {
         switch apiPremiumPromo {
-            case let .premiumPromo(statusText, statusEntities, videoSections, videoFiles, options, _):
+            case let .premiumPromo(premiumPromoData):
+                let (statusText, statusEntities, videoSections, videoFiles, options) = (premiumPromoData.statusText, premiumPromoData.statusEntities, premiumPromoData.videoSections, premiumPromoData.videos, premiumPromoData.periodOptions)
                 self.status = statusText
                 self.statusEntities = messageTextEntitiesFromApiEntities(statusEntities)
 
@@ -73,7 +87,8 @@ private extension PremiumPromoConfiguration {
             
                 var productOptions: [PremiumProductOption] = []
                 for option in options {
-                    if case let .premiumSubscriptionOption(flags, transaction, months, currency, amount, botUrl, storeProduct) = option {
+                    if case let .premiumSubscriptionOption(premiumSubscriptionOptionData) = option {
+                        let (flags, transaction, months, currency, amount, botUrl, storeProduct) = (premiumSubscriptionOptionData.flags, premiumSubscriptionOptionData.transaction, premiumSubscriptionOptionData.months, premiumSubscriptionOptionData.currency, premiumSubscriptionOptionData.amount, premiumSubscriptionOptionData.botUrl, premiumSubscriptionOptionData.storeProduct)
                         productOptions.append(PremiumProductOption(isCurrent: (flags & (1 << 1)) != 0, months: months, currency: currency, amount: amount, botUrl: botUrl, transactionId: transaction, availableForUpgrade: (flags & (1 << 2)) != 0, storeProductId: storeProduct))
                     }
                 }

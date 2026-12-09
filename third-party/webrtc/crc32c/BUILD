@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 arch_specific_crc32c_sources = select({
     "@build_bazel_rules_apple//apple:ios_arm64": [
         "third_party/crc32c/src/crc32c_arm64.cc",
@@ -6,6 +8,7 @@ arch_specific_crc32c_sources = select({
     "//build-system:ios_sim_arm64": [
         "third_party/crc32c/src/crc32c_arm64.cc",
     ],
+    "//conditions:default": [],
 })
 
 crc32c_sources = ["third_party/crc32c/src/" + x for x in [
@@ -32,7 +35,7 @@ cc_library(
         "-Ithird-party/webrtc/crc32c/third_party/crc32c/src/include"
     ],
     cxxopts = [
-        "-std=c++17",
+        "-std=c++20",
     ],
     deps = [
     ],

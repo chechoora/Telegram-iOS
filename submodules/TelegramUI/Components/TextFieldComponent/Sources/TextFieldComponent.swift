@@ -10,13 +10,13 @@ import EmojiTextAttachmentView
 import AccountContext
 import TextFormat
 import Pasteboard
-import ChatTextLinkEditUI
-import MobileCoreServices
+import UniformTypeIdentifiers
 import ImageTransparency
 import ChatInputTextNode
 import TextInputMenu
 import ObjCRuntimeUtils
 import MultilineTextComponent
+import Speak
 
 public final class EmptyInputView: UIView, UIInputViewAudioFeedback {
     public var enableInputClicksWhenVisible: Bool {
@@ -39,6 +39,8 @@ public final class TextFieldComponent: Component {
         
         public var currentEmojiSearch: EmojiSearch?
         public var dismissedEmojiSearchPosition: EmojiSearch.Position?
+        
+        public var updated: (() -> Void)?
         
         public init() {
         }
@@ -152,6 +154,9 @@ public final class TextFieldComponent: Component {
     public let hideKeyboard: Bool
     public let customInputView: UIView?
     public let placeholder: NSAttributedString?
+    public let placeholderVerticalOffset: CGFloat
+    public let prefix: NSAttributedString?
+    public let suffix: NSAttributedString?
     public let resetText: NSAttributedString?
     public let assumeIsEditing: Bool
     public let isOneLineWhenUnfocused: Bool
@@ -161,10 +166,17 @@ public final class TextFieldComponent: Component {
     public let externalHandlingForMultilinePaste: Bool
     public let formatMenuAvailability: FormatMenuAvailability
     public let returnKeyType: UIReturnKeyType
+    public let keyboardType: UIKeyboardType
+    public let autocapitalizationType: UITextAutocapitalizationType
+    public let autocorrectionType: UITextAutocorrectionType
     public let lockedFormatAction: () -> Void
     public let present: (ViewController) -> Void
     public let paste: (PasteData) -> Void
     public let returnKeyAction: (() -> Void)?
+    /// For a field whose Return types a new line: what a hardware ⌘Return does (ignored while `returnKeyAction` is set).
+    /// Setting it also makes a plain hardware Return type a new line, which the text view's Return key command would
+    /// otherwise swallow.
+    public let commandReturnKeyAction: (() -> Void)?
     public let backspaceKeyAction: (() -> Void)?
     
     public init(
@@ -179,6 +191,9 @@ public final class TextFieldComponent: Component {
         hideKeyboard: Bool,
         customInputView: UIView?,
         placeholder: NSAttributedString? = nil,
+        placeholderVerticalOffset: CGFloat = 0.0,
+        prefix: NSAttributedString? = nil,
+        suffix: NSAttributedString? = nil,
         resetText: NSAttributedString?,
         assumeIsEditing: Bool = false,
         isOneLineWhenUnfocused: Bool,
@@ -188,10 +203,14 @@ public final class TextFieldComponent: Component {
         externalHandlingForMultilinePaste: Bool = false,
         formatMenuAvailability: FormatMenuAvailability,
         returnKeyType: UIReturnKeyType = .default,
+        keyboardType: UIKeyboardType = .default,
+        autocapitalizationType: UITextAutocapitalizationType = .sentences,
+        autocorrectionType: UITextAutocorrectionType = .default,
         lockedFormatAction: @escaping () -> Void,
         present: @escaping (ViewController) -> Void,
         paste: @escaping (PasteData) -> Void,
         returnKeyAction: (() -> Void)? = nil,
+        commandReturnKeyAction: (() -> Void)? = nil,
         backspaceKeyAction: (() -> Void)? = nil
     ) {
         self.context = context
@@ -205,6 +224,9 @@ public final class TextFieldComponent: Component {
         self.hideKeyboard = hideKeyboard
         self.customInputView = customInputView
         self.placeholder = placeholder
+        self.placeholderVerticalOffset = placeholderVerticalOffset
+        self.prefix = prefix
+        self.suffix = suffix
         self.resetText = resetText
         self.assumeIsEditing = assumeIsEditing
         self.isOneLineWhenUnfocused = isOneLineWhenUnfocused
@@ -214,11 +236,15 @@ public final class TextFieldComponent: Component {
         self.externalHandlingForMultilinePaste = externalHandlingForMultilinePaste
         self.formatMenuAvailability = formatMenuAvailability
         self.returnKeyType = returnKeyType
+        self.keyboardType = keyboardType
         self.lockedFormatAction = lockedFormatAction
         self.present = present
         self.paste = paste
         self.returnKeyAction = returnKeyAction
+        self.commandReturnKeyAction = commandReturnKeyAction
         self.backspaceKeyAction = backspaceKeyAction
+        self.autocapitalizationType = autocapitalizationType
+        self.autocorrectionType = autocorrectionType
     }
     
     public static func ==(lhs: TextFieldComponent, rhs: TextFieldComponent) -> Bool {
@@ -255,6 +281,15 @@ public final class TextFieldComponent: Component {
         if lhs.placeholder != rhs.placeholder {
             return false
         }
+        if lhs.placeholderVerticalOffset != rhs.placeholderVerticalOffset {
+            return false
+        }
+        if lhs.prefix != rhs.prefix {
+            return false
+        }
+        if lhs.suffix != rhs.suffix {
+            return false
+        }
         if lhs.resetText != rhs.resetText {
             return false
         }
@@ -282,6 +317,18 @@ public final class TextFieldComponent: Component {
         if lhs.returnKeyType != rhs.returnKeyType {
             return false
         }
+        if (lhs.commandReturnKeyAction == nil) != (rhs.commandReturnKeyAction == nil) {
+            return false
+        }
+        if lhs.keyboardType != rhs.keyboardType {
+            return false
+        }
+        if lhs.autocapitalizationType != rhs.autocapitalizationType {
+            return false
+        }
+        if lhs.autocorrectionType != rhs.autocorrectionType {
+            return false
+        }
         return true
     }
     
@@ -303,6 +350,8 @@ public final class TextFieldComponent: Component {
     
     public final class View: UIView, UIScrollViewDelegate, ChatInputTextNodeDelegate {
         private var placeholder: ComponentView<Empty>?
+        private var prefix: ComponentView<Empty>?
+        private var suffix: ComponentView<Empty>?
         private let textView: ChatInputTextView
         private let inputMenu: TextInputMenu
         
@@ -317,6 +366,10 @@ public final class TextFieldComponent: Component {
             return InputState(inputText: stateAttributedStringForText(self.textView.attributedText ?? NSAttributedString()), selectionRange: selectionRange)
         }
         
+        public var inputTextView: UITextView {
+            return self.textView
+        }
+        
         private var component: TextFieldComponent?
         private weak var state: EmptyComponentState?
         private var isUpdating: Bool = false
@@ -328,6 +381,7 @@ public final class TextFieldComponent: Component {
             self.textView.layer.isOpaque = false
             self.textView.indicatorStyle = .white
             self.textView.scrollIndicatorInsets = UIEdgeInsets(top: 9.0, left: 0.0, bottom: 9.0, right: 0.0)
+            self.textView.showsHorizontalScrollIndicator = false
             
             self.inputMenu = TextInputMenu(hasSpoilers: true, hasQuotes: true)
             
@@ -409,7 +463,7 @@ public final class TextFieldComponent: Component {
             let inputState = f(self.inputState)
             
             let currentAttributedText = self.textView.attributedText
-            let updatedAttributedText = textAttributedStringForStateText(context: component.context, stateText:  inputState.inputText, fontSize: component.fontSize, textColor: component.textColor, accentTextColor: component.accentColor, writingDirection: nil, spoilersRevealed: self.spoilersRevealed, availableEmojis: Set(component.context.animatedEmojiStickersValue.keys), emojiViewProvider: self.emojiViewProvider, makeCollapsedQuoteAttachment: { text, attributes in
+            let updatedAttributedText = textAttributedStringForStateText(context: component.context, stateText: inputState.inputText, fontSize: component.fontSize, textColor: component.textColor, accentTextColor: component.accentColor, writingDirection: nil, spoilersRevealed: self.spoilersRevealed, availableEmojis: Set(component.context.animatedEmojiStickersValue.keys), emojiViewProvider: self.emojiViewProvider, makeCollapsedQuoteAttachment: { text, attributes in
                 return ChatInputTextCollapsedQuoteAttachmentImpl(text: text, attributes: attributes)
             })
             if currentAttributedText != updatedAttributedText {
@@ -468,7 +522,7 @@ public final class TextFieldComponent: Component {
             let pasteboard = UIPasteboard.general
                         
             var attributedString: NSAttributedString?
-            if let data = pasteboard.data(forPasteboardType: kUTTypeRTF as String) {
+            if let data = pasteboard.data(forPasteboardType: UTType.rtf.identifier) {
                 attributedString = chatInputStateStringFromRTF(data, type: NSAttributedString.DocumentType.rtf)
             } else if let data = pasteboard.data(forPasteboardType: "com.apple.flat-rtfd") {
                 attributedString = chatInputStateStringFromRTF(data, type: NSAttributedString.DocumentType.rtfd)
@@ -516,15 +570,15 @@ public final class TextFieldComponent: Component {
                         images.append(image)
                         isPNG = true
                         isMemoji = true
-                    } else if let image = item[kUTTypePNG as String] as? UIImage {
+                    } else if let image = item[UTType.png.identifier] as? UIImage {
                         images.append(image)
                         isPNG = true
                     } else if let image = item["com.apple.uikit.image"] as? UIImage {
                         images.append(image)
                         isPNG = true
-                    } else if let image = item[kUTTypeJPEG as String] as? UIImage {
+                    } else if let image = item[UTType.jpeg.identifier] as? UIImage {
                         images.append(image)
-                    } else if let image = item[kUTTypeGIF as String] as? UIImage {
+                    } else if let image = item[UTType.gif.identifier] as? UIImage {
                         images.append(image)
                     }
                 }
@@ -536,13 +590,14 @@ public final class TextFieldComponent: Component {
                     }
                     let aspectRatio = min(image.size.width, image.size.height) / maxSide
                     if isMemoji || (imageHasTransparency(image) && aspectRatio > 0.2) {
-                        component.paste(.sticker(image: image, isMemoji: isMemoji))
+                        component.paste(.sticker(image: image.fixedOrientation(), isMemoji: isMemoji))
                         return false
                     }
                 }
                 
                 if !images.isEmpty {
-                    component.paste(.images(images))
+                    // Upright pixels for the media editor, which reads `cgImage` (bugs.telegram.org c/67904).
+                    component.paste(.images(images.map { $0.fixedOrientation() }))
                     return false
                 }
             }
@@ -566,18 +621,31 @@ public final class TextFieldComponent: Component {
                 self.updateInternalSpoilersRevealed(false, animated: false)
             }
             
+            component.externalState.hasText = self.textView.textStorage.length != 0
+            component.externalState.textLength = self.textView.textStorage.string.count
+            component.externalState.text = NSAttributedString(attributedString: self.textView.textStorage)
+            component.externalState.updated?()
+            
             self.updateEntities()
             if !self.isUpdating {
                 self.state?.updated(transition: ComponentTransition(animation: .curve(duration: 0.4, curve: .spring)).withUserData(AnimationHint(view: self, kind: .textChanged)))
             }
         }
         
-        public func chatInputTextNodeShouldReturn() -> Bool {
+        public func chatInputTextNodeShouldReturn(modifierFlags: UIKeyModifierFlags) -> Bool {
             guard let component = self.component else {
                 return true
             }
             if let returnKeyAction = component.returnKeyAction {
                 returnKeyAction()
+                return false
+            }
+            if let commandReturnKeyAction = component.commandReturnKeyAction {
+                if modifierFlags.contains(.command) {
+                    commandReturnKeyAction()
+                } else {
+                    self.textView.insertText("\n")
+                }
                 return false
             }
             return true
@@ -845,6 +913,34 @@ public final class TextFieldComponent: Component {
             return true
         }
         
+        private var currentSpeechHolder: SpeechSynthesizerHolder?
+        /// VoiceOver label of the text view for a host that draws its own placeholder (the component's own
+        /// placeholder, when set, labels the field itself).
+        public func setAccessibilityFieldLabel(_ label: String?) {
+            if self.textView.accessibilityLabel != label {
+                self.textView.accessibilityLabel = label
+            }
+        }
+        
+        @objc public func _accessibilitySpeak(_ sender: Any) {
+            let selectionRange = self.inputState.selectionRange
+            let text = self.inputState.inputText.attributedSubstring(from: NSRange(location: selectionRange.startIndex, length: selectionRange.count))
+            if let speechHolder = speakText(text: text.string) {
+                speechHolder.completion = { [weak self, weak speechHolder] in
+                    if let strongSelf = self, strongSelf.currentSpeechHolder == speechHolder {
+                        strongSelf.currentSpeechHolder = nil
+                    }
+                }
+                self.currentSpeechHolder = speechHolder
+            }
+            if #available(iOS 13.0, *) {
+                UIMenuController.shared.hideMenu()
+            } else {
+                UIMenuController.shared.isMenuVisible = false
+                UIMenuController.shared.update()
+            }
+        }
+        
         public func chatInputTextNodeTargetForAction(action: Selector) -> ChatInputTextNode.TargetForAction? {
             if action == makeSelectorFromString("_accessibilitySpeak:") {
                 if case .format = self.inputMenu.state {
@@ -986,7 +1082,7 @@ public final class TextFieldComponent: Component {
             
             let presentationData = component.context.sharedContext.currentPresentationData.with { $0 }.withUpdated(theme: component.theme)
             let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>) = (presentationData, .single(presentationData))
-            let controller = chatTextLinkEditController(sharedContext: component.context.sharedContext, updatedPresentationData: updatedPresentationData, account: component.context.account, text: text.string, link: link, allowEmpty: true, apply: { [weak self] link in
+            let controller = component.context.sharedContext.makeLinkEditController(context: component.context, updatedPresentationData: updatedPresentationData, text: text.string, link: link, apply: { [weak self] link, _ in
                 if let self {
                     if let link {
                         if !link.isEmpty {
@@ -1013,8 +1109,10 @@ public final class TextFieldComponent: Component {
             return self.inputState
         }
         
-        public func getAttributedText() -> NSAttributedString {
-            Keyboard.applyAutocorrection(textView: self.textView)
+        public func getAttributedText(applyAutocorrection: Bool = true) -> NSAttributedString {
+            if applyAutocorrection {
+                Keyboard.applyAutocorrection(textView: self.textView)
+            }
             return expandedInputStateAttributedString(self.inputState.inputText)
         }
         
@@ -1386,6 +1484,39 @@ public final class TextFieldComponent: Component {
             if self.textView.returnKeyType != component.returnKeyType {
                 self.textView.returnKeyType = component.returnKeyType
             }
+            if self.textView.keyboardType != component.keyboardType {
+                self.textView.keyboardType = component.keyboardType
+            }
+            if self.textView.autocapitalizationType != component.autocapitalizationType {
+                self.textView.autocapitalizationType = component.autocapitalizationType
+            }
+            if self.textView.autocorrectionType != component.autocorrectionType {
+                self.textView.autocorrectionType = component.autocorrectionType
+            }
+            
+            var prefixSize: CGSize?
+            if let prefixValue = component.prefix {
+                let prefix: ComponentView<Empty>
+                if let current = self.prefix {
+                    prefix = current
+                } else {
+                    prefix = ComponentView()
+                    self.prefix = prefix
+                }
+                prefixSize = prefix.update(
+                    transition: .immediate,
+                    component: AnyComponent(MultilineTextComponent(
+                        text: .plain(prefixValue)
+                    )),
+                    environment: {},
+                    containerSize: CGSize(width: availableSize.width, height: 1000.0)
+                )
+            } else {
+                if let prefix = self.prefix {
+                    self.prefix = nil
+                    prefix.view?.removeFromSuperview()
+                }
+            }
             
             if let initialText = component.externalState.initialText {
                 component.externalState.initialText = nil
@@ -1418,7 +1549,9 @@ public final class TextFieldComponent: Component {
             var innerTextInsets = component.insets
             innerTextInsets.left = 0.0
             
-            let textLeftInset = component.insets.left + 8.0
+            var textLeftInset = component.insets.left + 8.0
+            let prefixWidth = prefixSize?.width ?? 0.0
+            textLeftInset += prefixWidth
             
             if self.textView.defaultTextContainerInset != innerTextInsets {
                 self.textView.defaultTextContainerInset = innerTextInsets
@@ -1429,10 +1562,45 @@ public final class TextFieldComponent: Component {
                 availableSize.width += 32.0
             }
             
-            let textHeight = self.textView.textHeightForWidth(availableSize.width - component.insets.left, rightInset: innerTextInsets.right)
+            let textHeight = self.textView.textHeightForWidth(availableSize.width - component.insets.left - prefixWidth, rightInset: innerTextInsets.right)
             let size = CGSize(width: availableSize.width, height: min(textHeight, availableSize.height))
             
-            let textFrame = CGRect(origin: CGPoint(x: textLeftInset, y: 0.0), size: CGSize(width: size.width - component.insets.left, height: size.height))
+            let textFrame = CGRect(origin: CGPoint(x: textLeftInset, y: 0.0), size: CGSize(width: size.width - component.insets.left - prefixWidth, height: size.height))
+            
+            if let suffixValue = component.suffix {
+                let suffix: ComponentView<Empty>
+                if let current = self.suffix {
+                    suffix = current
+                } else {
+                    suffix = ComponentView()
+                    self.suffix = suffix
+                }
+                let suffixString = NSMutableAttributedString(attributedString: self.textView.textStorage)
+                suffixString.addAttribute(.foregroundColor, value: UIColor.clear, range: NSRange(location: 0, length: suffixString.length))
+                suffixString.append(suffixValue)
+                let suffixSize = suffix.update(
+                    transition: .immediate,
+                    component: AnyComponent(MultilineTextComponent(
+                        text: .plain(suffixString)
+                    )),
+                    environment: {},
+                    containerSize: CGSize(width: textFrame.width, height: 1000.0)
+                )
+                let suffixFrame = CGRect(origin: CGPoint(x: textFrame.minX, y: textFrame.minY + 16.0 + UIScreenPixel), size: suffixSize)
+                if let suffixView = suffix.view {
+                    if suffixView.superview == nil {
+                        suffixView.layer.anchorPoint = CGPoint(x: 1.0, y: 0.0)
+                        self.insertSubview(suffixView, belowSubview: self.textView)
+                    }
+                    ComponentTransition.immediate.setPosition(view: suffixView, position: CGPoint(x: suffixFrame.maxX, y: suffixFrame.minY))
+                    suffixView.bounds = CGRect(origin: CGPoint(), size: suffixFrame.size)
+                }
+            } else {
+                if let suffix = self.suffix {
+                    self.suffix = nil
+                    suffix.view?.removeFromSuperview()
+                }
+            }
             
             var refreshScrolling = self.textView.bounds.size != textFrame.size
             if component.isOneLineWhenUnfocused && !isEditing && isEditing != wasEditing {
@@ -1453,6 +1621,14 @@ public final class TextFieldComponent: Component {
             self.textView.updateLayout(size: textFrame.size)
             self.textView.panGestureRecognizer.isEnabled = isEditing
             
+            if let prefixView = self.prefix?.view, let prefixSize {
+                if prefixView.superview == nil {
+                    self.insertSubview(prefixView, belowSubview: self.textView)
+                }
+                let prefixFrame = CGRect(origin: CGPoint(x: textFrame.minX - prefixSize.width, y: textFrame.minY + 16.0 + UIScreenPixel), size: prefixSize)
+                prefixView.frame = prefixFrame
+            }
+            
             if let placeholderValue = component.placeholder {
                 var placeholderTransition = transition
                 let placeholder: ComponentView<Empty>
@@ -1465,26 +1641,34 @@ public final class TextFieldComponent: Component {
                 }
                 let placeholderSize = placeholder.update(
                     transition: .immediate,
-                    component: AnyComponent(MultilineTextComponent(
-                        text: .plain(placeholderValue)
-                    )),
+                    component: AnyComponent(
+                        Text(attributedString: placeholderValue)                        
+                    ),
                     environment: {},
                     containerSize: textFrame.size
                 )
-                let placeholderFrame = CGRect(origin: CGPoint(x: textFrame.minX, y: textFrame.minY + floor((textFrame.height - placeholderSize.height) * 0.5) - 1.0), size: placeholderSize)
+                let placeholderFrame = CGRect(origin: CGPoint(x: 0.0, y: floor((textFrame.height - placeholderSize.height) * 0.5) - 1.0 + component.placeholderVerticalOffset), size: placeholderSize)
                 if let placeholderView = placeholder.view {
                     if placeholderView.superview == nil {
-                        placeholderView.layer.anchorPoint = CGPoint()
-                        self.insertSubview(placeholderView, belowSubview: self.textView)
+                        placeholderView.isUserInteractionEnabled = false
+                        // VoiceOver: the field is labelled by its placeholder; the placeholder text is not read again.
+                        placeholderView.isAccessibilityElement = false
+                        placeholderView.accessibilityElementsHidden = true
+                        self.textView.insertSubview(placeholderView, at: 0)
                     }
-                    placeholderTransition.setPosition(view: placeholderView, position: placeholderFrame.origin)
+                    if self.textView.accessibilityLabel != placeholderValue.string {
+                        self.textView.accessibilityLabel = placeholderValue.string
+                    }
+                    placeholderTransition.setPosition(view: placeholderView, position: placeholderFrame.center)
                     placeholderView.bounds = CGRect(origin: CGPoint(), size: placeholderFrame.size)
                     
                     placeholderView.isHidden = self.textView.textStorage.length != 0
                 }
-            } else if let placeholder = self.placeholder {
-                self.placeholder = nil
-                placeholder.view?.removeFromSuperview()
+            } else {
+                if let placeholder = self.placeholder {
+                    self.placeholder = nil
+                    placeholder.view?.removeFromSuperview()
+                }
             }
             
             self.updateEmojiSuggestion(transition: .immediate)

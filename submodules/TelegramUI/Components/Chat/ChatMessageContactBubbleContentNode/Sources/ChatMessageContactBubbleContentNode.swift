@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import AvatarNode
@@ -98,7 +97,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
         let previousContact = self.contact
         let previousContactInfo = self.contactInfo
         
-        return { item, layoutConstants, _, _, constrainedSize, _ in
+        return { [weak self] item, layoutConstants, _, _, constrainedSize, _ in
             var selectedContact: TelegramMediaContact?
             for media in item.message.media {
                 if let media = media as? TelegramMediaContact {
@@ -112,12 +111,20 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
             }
             
             
-            var contactPeer: Peer?
+            var contactPeer: EnginePeer?
             if let peerId = selectedContact?.peerId, let peer = item.message.peers[peerId] {
-                contactPeer = peer
+                contactPeer = EnginePeer(peer)
             }
             
-            let nameColors = contactPeer?.nameColor.flatMap { item.context.peerNameColors.get($0, dark: item.presentationData.theme.theme.overallDarkAppearance) }
+            let nameColors: PeerNameColors.Colors?
+            switch contactPeer?.nameColor {
+            case let .preset(nameColor):
+                nameColors = item.context.peerNameColors.get(nameColor, dark: item.presentationData.theme.theme.overallDarkAppearance)
+            case let .collectible(collectibleColor):
+                nameColors = collectibleColor.peerNameColors(dark: item.presentationData.theme.theme.overallDarkAppearance)
+            default:
+                nameColors = nil
+            }
             
             let messageTheme = incoming ? item.presentationData.theme.theme.chat.message.incoming : item.presentationData.theme.theme.chat.message.outgoing
             let mainColor: UIColor
@@ -218,12 +225,19 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
             
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: false, headerSpacing: 0.0, hidesBackground: .never, forceFullCorners: false, forceAlignment: .none)
             
-            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { constrainedSize, position in
+            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
                 let avatarSize = CGSize(width: 40.0, height: 40.0)
                 
                 let sideInsets = layoutConstants.text.bubbleInsets.right * 2.0
                 
-                let maxTextWidth = max(1.0, constrainedSize.width - avatarSize.width - 7.0 - sideInsets)
+                // Without bubbles the name and number stand in the block's own padding, past its accent line and the avatar.
+                let bubblelessTextInsets: (leading: CGFloat, trailing: CGFloat)? = item.bubbleStyle == .bubbleless ? chatMessageBubblelessContactTextInsets(lineWidth: 3.0, avatarWidth: avatarSize.width) : nil
+                let maxTextWidth: CGFloat
+                if let bubblelessTextInsets {
+                    maxTextWidth = max(1.0, constrainedSize.width - bubblelessTextInsets.leading - bubblelessTextInsets.trailing)
+                } else {
+                    maxTextWidth = max(1.0, constrainedSize.width - avatarSize.width - 7.0 - sideInsets)
+                }
                 let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: titleString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: maxTextWidth, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                 let (textLayout, textApply) = makeTextLayout(TextNodeLayoutArguments(attributedString: textString, backgroundColor: nil, maximumNumberOfLines: 5, truncationType: .end, constrainedSize: CGSize(width: maxTextWidth, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
                 
@@ -244,15 +258,13 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                     } else if let attribute = attribute as? ViewCountMessageAttribute {
                         viewCount = attribute.count
                     } else if let attribute = attribute as? ReplyThreadMessageAttribute, case .peer = item.chatLocation {
-                        if let channel = item.message.peers[item.message.id.peerId] as? TelegramChannel, case .group = channel.info {
-                            dateReplies = Int(attribute.count)
-                        }
+                        dateReplies = chatMessageDateReplyCount(message: item.message, attribute: attribute)
                     } else if let attribute = attribute as? PaidStarsMessageAttribute, item.message.id.peerId.namespace == Namespaces.Peer.CloudChannel {
                         starsCount = attribute.stars.value
                     }
                 }
                 
-                let dateText = stringForMessageTimestampStatus(accountPeerId: item.context.account.peerId, message: item.message, dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, associatedData: item.associatedData)
+                let dateText = stringForMessageTimestampStatus(context: item.context, message: EngineMessage(item.message), dateTimeFormat: item.presentationData.dateTimeFormat, nameDisplayOrder: item.presentationData.nameDisplayOrder, strings: item.presentationData.strings, associatedData: item.associatedData)
                 
                 let statusType: ChatMessageDateAndStatusType?
                 if case .customChatContents = item.associatedData.subject {
@@ -263,7 +275,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                     switch position {
                     case .linear(_, .None), .linear(_, .Neighbour(true, _, _)):
                         if incoming {
-                            statusType = .BubbleIncoming
+                            statusType = item.bubbleStyle.hidesIncomingStatus ? nil : .BubbleIncoming
                         } else {
                             if item.message.flags.contains(.Failed) {
                                 statusType = .BubbleOutgoing(.Failed)
@@ -293,7 +305,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                         impressionCount: viewCount,
                         dateText: dateText,
                         type: statusType,
-                        layoutInput: .trailingContent(contentWidth: 1000.0, reactionSettings: shouldDisplayInlineDateReactions(message: item.message, isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) ? ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: true, preferAdditionalInset: false) : nil),
+                        layoutInput: .trailingContent(contentWidth: 1000.0, reactionSettings: shouldDisplayInlineDateReactions(message: EngineMessage(item.message), isPremium: item.associatedData.isPremium, forceInline: item.associatedData.forceInlineReactions) ? ChatMessageDateAndStatusNode.TrailingReactionSettings(displayInline: true, preferAdditionalInset: false) : nil),
                         constrainedSize: CGSize(width: constrainedSize.width - sideInsets, height: .greatestFiniteMagnitude),
                         availableReactions: item.associatedData.availableReactions,
                         savedMessageTags: item.associatedData.savedMessageTags,
@@ -307,7 +319,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                         starsCount: starsCount,
                         isPinned: item.message.tags.contains(.pinned) && !item.associatedData.isInPinnedListMode && isReplyThread,
                         hasAutoremove: item.message.isSelfExpiring,
-                        canViewReactionList: canViewMessageReactionList(message: item.topMessage),
+                        canViewReactionList: canViewMessageReactionList(message: EngineMessage(item.topMessage)),
                         animationCache: item.controllerInteraction.presentationContext.animationCache,
                         animationRenderer: item.controllerInteraction.presentationContext.animationRenderer
                     ))
@@ -344,14 +356,18 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                 if let statusSuggestedWidthAndContinue = statusSuggestedWidthAndContinue {
                     maxContentWidth = max(maxContentWidth, statusSuggestedWidthAndContinue.0)
                 }
-                maxContentWidth = max(maxContentWidth, 7.0 + avatarSize.width + 7.0 + titleLayout.size.width + 7.0)
-                maxContentWidth = max(maxContentWidth, 7.0 + avatarSize.width + 7.0 + textLayout.size.width + 7.0)
+                if let bubblelessTextInsets {
+                    maxContentWidth = max(maxContentWidth, bubblelessTextInsets.leading + max(titleLayout.size.width, textLayout.size.width) + bubblelessTextInsets.trailing)
+                } else {
+                    maxContentWidth = max(maxContentWidth, 7.0 + avatarSize.width + 7.0 + titleLayout.size.width + 7.0)
+                    maxContentWidth = max(maxContentWidth, 7.0 + avatarSize.width + 7.0 + textLayout.size.width + 7.0)
+                }
                 maxContentWidth = max(maxContentWidth, maxButtonWidth * CGFloat(buttonCount))
                 maxContentWidth = max(maxContentWidth, 220.0)
                 
                 let contentWidth = maxContentWidth + layoutConstants.text.bubbleInsets.right * 2.0
                 
-                return (contentWidth, { boundingWidth in
+                return (contentWidth, { [weak self] boundingWidth in
                     let baseAvatarFrame = CGRect(origin: CGPoint(x: layoutConstants.text.bubbleInsets.right, y: layoutConstants.text.bubbleInsets.top), size: avatarSize)
                     
                     let lineWidth: CGFloat = 3.0
@@ -376,9 +392,19 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                     if let statusSizeAndApply = statusSizeAndApply {
                         layoutSize.height += statusSizeAndApply.0.height - 4.0
                     }
-                    let messageButtonFrame = CGRect(origin: CGPoint(x: layoutConstants.text.bubbleInsets.right + lineWidth, y: layoutSize.height - 24.0 - messageButtonSize.height), size: messageButtonSize)
-                    let addButtonFrame = CGRect(origin: CGPoint(x: layoutConstants.text.bubbleInsets.right + lineWidth + (canMessage ? buttonWidth : 0.0), y: layoutSize.height - 24.0 - addButtonSize.height), size: addButtonSize)
-                    let avatarFrame = baseAvatarFrame.offsetBy(dx: 9.0, dy: 14.0)
+                    var messageButtonFrame = CGRect(origin: CGPoint(x: layoutConstants.text.bubbleInsets.right + lineWidth, y: layoutSize.height - 24.0 - messageButtonSize.height), size: messageButtonSize)
+                    var addButtonFrame = CGRect(origin: CGPoint(x: layoutConstants.text.bubbleInsets.right + lineWidth + (canMessage ? buttonWidth : 0.0), y: layoutSize.height - 24.0 - addButtonSize.height), size: addButtonSize)
+                    var avatarFrame = baseAvatarFrame.offsetBy(dx: 9.0, dy: 14.0)
+                    
+                    var bubblelessLayout: ContactBubblelessLayout?
+                    if item.bubbleStyle == .bubbleless {
+                        let layout = contactBubblelessLayout(position: position, lineWidth: lineWidth, avatarSize: avatarSize, textHeight: textLayout.size.height, boundingWidth: boundingWidth)
+                        bubblelessLayout = layout
+                        avatarFrame = layout.avatar
+                        messageButtonFrame.origin.y = layout.separator.minY + floorToScreenPixels((layout.buttonsHeight - messageButtonFrame.height) * 0.5)
+                        addButtonFrame.origin.y = layout.separator.minY + floorToScreenPixels((layout.buttonsHeight - addButtonFrame.height) * 0.5)
+                        layoutSize.height = layout.background.maxY + chatMessageBubblelessBlockGap * 0.5
+                    }
                     
                     var customLetters: [String] = []
                     if let selectedContact = selectedContact, selectedContact.peerId == nil {
@@ -408,8 +434,8 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                             let _ = messageButtonApply(animation)
                             let _ = addButtonApply(animation)
                             
-                            strongSelf.titleNode.frame = CGRect(origin: CGPoint(x: avatarFrame.maxX + 7.0, y: avatarFrame.minY + 1.0), size: titleLayout.size)
-                            strongSelf.textNode.frame = CGRect(origin: CGPoint(x: avatarFrame.maxX + 7.0, y: avatarFrame.minY + 20.0), size: textLayout.size)
+                            strongSelf.titleNode.frame = CGRect(origin: bubblelessLayout?.titleOrigin ?? CGPoint(x: avatarFrame.maxX + 7.0, y: avatarFrame.minY + 1.0), size: titleLayout.size)
+                            strongSelf.textNode.frame = CGRect(origin: bubblelessLayout?.textOrigin ?? CGPoint(x: avatarFrame.maxX + 7.0, y: avatarFrame.minY + 20.0), size: textLayout.size)
                             
                             strongSelf.addButtonNode.frame = addButtonFrame
                             strongSelf.addButtonNode.isHidden = !canAdd && canMessage
@@ -417,7 +443,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                             strongSelf.messageButtonNode.isHidden = !canMessage
                             
                             let backgroundInsets = layoutConstants.text.bubbleInsets
-                            let backgroundFrame = CGRect(origin: CGPoint(x: backgroundInsets.left, y: backgroundInsets.top + 5.0), size: CGSize(width: boundingWidth - layoutConstants.text.bubbleInsets.right * 2.0, height: layoutSize.height - 34.0))
+                            let backgroundFrame = bubblelessLayout?.background ?? CGRect(origin: CGPoint(x: backgroundInsets.left, y: backgroundInsets.top + 5.0), size: CGSize(width: boundingWidth - layoutConstants.text.bubbleInsets.right * 2.0, height: layoutSize.height - 34.0))
                             
                             if let statusSizeAndApply = statusSizeAndApply {
                                 strongSelf.dateAndStatusNode.frame = CGRect(origin: CGPoint(x: layoutConstants.text.bubbleInsets.left, y: backgroundFrame.maxY + 3.0), size: statusSizeAndApply.0)
@@ -476,7 +502,7 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                                 pattern = MessageInlineBlockBackgroundView.Pattern(
                                     context: item.context,
                                     fileId: backgroundEmojiId,
-                                    file: item.message.associatedMedia[MediaId(
+                                    file: item.message.associatedMedia[EngineMedia.Id(
                                         namespace: Namespaces.Media.CloudFile,
                                         id: backgroundEmojiId
                                     )] as? TelegramMediaFile
@@ -497,8 +523,10 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
                                 strongSelf.view.insertSubview(backgroundView, at: 0)
                                 backgroundView.update(size: backgroundFrame.size, isTransparent: false, primaryColor: mainColor, secondaryColor: secondaryColor, thirdColor: tertiaryColor, backgroundColor: nil, pattern: pattern, patternTopRightPosition: patternTopRightPosition, animation: .None)
                             }
+                            // Without bubbles the block sits on the page, where it is rounder.
+                            backgroundView.clipCornerRadius = bubblelessLayout != nil ? chatMessageBubblelessInlineBlockCornerRadius : nil
                             
-                            let separatorFrame = CGRect(origin: CGPoint(x: backgroundFrame.minX + 9.0, y: backgroundFrame.maxY - 36.0), size: CGSize(width: backgroundFrame.width - 18.0, height: UIScreenPixel))
+                            let separatorFrame = bubblelessLayout?.separator ?? CGRect(origin: CGPoint(x: backgroundFrame.minX + 9.0, y: backgroundFrame.maxY - 36.0), size: CGSize(width: backgroundFrame.width - 18.0, height: UIScreenPixel))
                             
                             let actionButtonSeparator: SimpleLayer
                             if let current = strongSelf.actionButtonSeparator {
@@ -602,4 +630,39 @@ public class ChatMessageContactBubbleContentNode: ChatMessageBubbleContentNode {
         }
         return super.hitTest(point, with: event)
     }
+}
+
+private struct ContactBubblelessLayout {
+    var background: CGRect
+    var avatar: CGRect
+    var titleOrigin: CGPoint
+    var textOrigin: CGPoint
+    var separator: CGRect
+    var buttonsHeight: CGFloat
+}
+
+/// Without bubbles a contact block sits on the page and is laid out on its own rather than in a bubble's insets: the same
+/// room around the avatar, the name and number in a column beside it (centred on the avatar when shorter), a separator,
+/// and the button row. No time goes under it.
+private func contactBubblelessLayout(position: ChatMessageBubbleContentPosition, lineWidth: CGFloat, avatarSize: CGSize, textHeight: CGFloat, boundingWidth: CGFloat) -> ContactBubblelessLayout {
+    let padding = chatMessageBubblelessContactPadding
+    let titleTextSpacing: CGFloat = 19.0
+    let buttonsHeight: CGFloat = 36.0
+    var blockY = chatMessageBubblelessBlockGap * 0.5
+    if case let .linear(top, _) = position, case .Neighbour(_, .header, _) = top {
+        blockY = chatMessageBubblelessHeaderContactSpacing
+    }
+    let avatar = CGRect(origin: CGPoint(x: lineWidth + padding, y: blockY + padding), size: avatarSize)
+    let columnHeight = titleTextSpacing + textHeight
+    let columnY = columnHeight < avatarSize.height ? floorToScreenPixels(avatar.midY - columnHeight * 0.5) : avatar.minY
+    let textX = avatar.maxX + padding
+    let separatorY = max(avatar.maxY, columnY + columnHeight) + padding
+    return ContactBubblelessLayout(
+        background: CGRect(x: 0.0, y: blockY, width: boundingWidth, height: separatorY + buttonsHeight - blockY),
+        avatar: avatar,
+        titleOrigin: CGPoint(x: textX, y: columnY),
+        textOrigin: CGPoint(x: textX, y: columnY + titleTextSpacing),
+        separator: CGRect(x: lineWidth + padding, y: separatorY, width: boundingWidth - lineWidth - padding * 2.0, height: UIScreenPixel),
+        buttonsHeight: buttonsHeight
+    )
 }

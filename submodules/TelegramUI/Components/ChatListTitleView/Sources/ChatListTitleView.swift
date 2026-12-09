@@ -60,9 +60,10 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
     private let animationCache: AnimationCache
     private let animationRenderer: MultiAnimationRenderer
     
+    public var requestUpdate: ((ContainedViewLayoutTransition) -> Void)?
     public var openStatusSetup: ((UIView) -> Void)?
     
-    private var validLayout: (CGSize, CGRect)?
+    private var validLayout: CGSize?
     
     public var manualLayout: Bool = false
     
@@ -110,6 +111,10 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
             self.proxyNode.isHidden = !self.title.hasProxy
             
             self.buttonView.isHidden = !self.title.isPasscodeSet
+            // The lock button carries the title as a heading while it shows; otherwise the text itself does.
+            self.titleNode.isAccessibilityElement = !self.title.isPasscodeSet && !self.title.text.isEmpty
+            self.titleNode.accessibilityLabel = self.title.text
+            self.titleNode.accessibilityTraits = .header
             if self.title.isPasscodeSet && !self.title.activity {
                 if self.lockView.isHidden && animated {
                     self.lockView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.15)
@@ -171,10 +176,10 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
                         particleColor: statusParticleColor,
                         isVisibleForAnimations: true,
                         action: { [weak self] in
-                            guard let strongSelf = self, let titleCredibilityIconView = strongSelf.titleCredibilityIconView else {
+                            guard let self else {
                                 return
                             }
-                            strongSelf.openStatusSetup?(titleCredibilityIconView)
+                            self.openEmojiStatusSetup()
                         }
                     )),
                     environment: {},
@@ -224,6 +229,7 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         didSet {
             if self.strings !== oldValue {
                 self.proxyButton.accessibilityLabel = self.strings.VoiceOver_Navigation_ProxySettings
+                self.buttonView.accessibilityHint = self.strings.DialogList_PasscodeLockHelp
             }
         }
     }
@@ -250,13 +256,16 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         self.lockView = ChatListTitleLockView(frame: CGRect(origin: CGPoint(), size: CGSize(width: 2.0, height: 2.0)))
         self.lockView.isHidden = true
         self.lockView.isUserInteractionEnabled = false
+        self.lockView.accessibilityElementsHidden = true
         
         self.proxyNode = ChatTitleProxyNode(theme: self.theme)
         self.proxyNode.isHidden = true
         
         self.buttonView = HighlightTrackingButton()
         self.buttonView.isAccessibilityElement = true
-        self.buttonView.accessibilityTraits = .header
+        // Shown only with a passcode set: the title with the lock glyph; a tap locks the app.
+        self.buttonView.accessibilityTraits = [.header, .button]
+        self.buttonView.accessibilityHint = self.strings.DialogList_PasscodeLockHelp
         
         self.proxyButton = HighlightTrackingButton()
         self.proxyButton.isHidden = true
@@ -321,13 +330,35 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
     override public func layoutSubviews() {
         super.layoutSubviews()
         
-        if !self.manualLayout, let (size, clearBounds) = self.validLayout {
-            let _ = self.updateLayout(size: size, clearBounds: clearBounds, transition: .immediate)
+        if !self.manualLayout, let size = self.validLayout {
+            let _ = self.updateLayout(availableSize: size, transition: .immediate)
         }
     }
     
-    public func updateLayout(size: CGSize, clearBounds: CGRect, transition: ContainedViewLayoutTransition) -> CGRect {
-        self.validLayout = (size, clearBounds)
+    public func openEmojiStatusSetup() {
+        guard let titleCredibilityIconView = self.titleCredibilityIconView else {
+            return
+        }
+        self.openStatusSetup?(titleCredibilityIconView)
+    }
+    
+    public func updateLayout(availableSize: CGSize, transition: ContainedViewLayoutTransition) -> CGSize {
+        let _ = self.updateLayoutInternal(size: availableSize, transition: transition)
+        return availableSize
+    }
+    
+    /// Lays the title out centred in `size` and returns the content's frame: the title with its lock or spinner before
+    /// it and its status after it. A host that keeps the content clear of buttons passes the width it may take
+    /// (`maxContentWidth`), and the title's text is shortened to fit it.
+    public func updateLayoutInternal(size: CGSize, maxContentWidth: CGFloat = .greatestFiniteMagnitude, transition: ContainedViewLayoutTransition) -> CGRect {
+        self.validLayout = size
+        
+        let lockLeadingWidth: CGFloat = 6.0 + 12.0
+        let activityIndicatorSpacing: CGFloat = 4.0
+        let statusSpacing: CGFloat = 2.0
+        let statusSize = CGSize(width: 22.0, height: 22.0)
+        // The status is hidden while the title shows activity.
+        let hasVisibleStatus = self.title.peerStatus != nil && !self.title.activity
         
         var indicatorPadding: CGFloat = 0.0
         let indicatorSize = self.activityIndicator.bounds.size
@@ -335,7 +366,7 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         if !self.activityIndicator.isHidden {
             indicatorPadding = indicatorSize.width + 6.0
         }
-        var maxTitleWidth = clearBounds.size.width - indicatorPadding
+        var maxTitleWidth = size.width - indicatorPadding
         var proxyPadding: CGFloat = 0.0
         if !self.proxyNode.isHidden {
             maxTitleWidth -= 25.0
@@ -345,6 +376,18 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
             maxTitleWidth -= 10.0
         }
         
+        // What the content takes beside the title's text (see `resultFrame`): the lock or spinner before it, the status
+        // after it.
+        var contentLeadingWidth: CGFloat = 0.0
+        if !self.lockView.isHidden {
+            contentLeadingWidth = lockLeadingWidth
+        }
+        if !self.activityIndicator.isHidden {
+            contentLeadingWidth = max(contentLeadingWidth, indicatorSize.width + activityIndicatorSpacing)
+        }
+        let contentTrailingWidth: CGFloat = hasVisibleStatus ? (statusSpacing + statusSize.width) : 0.0
+        maxTitleWidth = min(maxTitleWidth, maxContentWidth - contentLeadingWidth - contentTrailingWidth)
+        
         let titleSize = self.titleNode.updateLayout(CGSize(width: max(1.0, maxTitleWidth), height: size.height))
         
         let combinedHeight = titleSize.height
@@ -353,7 +396,7 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         
         var titleContentRect = CGRect(origin: CGPoint(x: indicatorPadding + floor((size.width - combinedWidth - indicatorPadding) / 2.0), y: floor((size.height - combinedHeight) / 2.0)), size: titleSize)
         
-        titleContentRect.origin.x = min(titleContentRect.origin.x, clearBounds.maxX - proxyPadding - titleContentRect.width)
+        titleContentRect.origin.x = min(titleContentRect.origin.x, size.width - proxyPadding - titleContentRect.width)
         
         let titleFrame = titleContentRect
         var titleTransition = transition
@@ -362,7 +405,7 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         }
         titleTransition.updateFrame(node: self.titleNode, frame: titleFrame)
         
-        let proxyFrame = CGRect(origin: CGPoint(x: clearBounds.maxX - 9.0 - self.proxyNode.bounds.width, y: floor((size.height - self.proxyNode.bounds.height) / 2.0)), size: self.proxyNode.bounds.size)
+        let proxyFrame = CGRect(origin: CGPoint(x: size.width - 9.0 - self.proxyNode.bounds.width, y: floor((size.height - self.proxyNode.bounds.height) / 2.0)), size: self.proxyNode.bounds.size)
         self.proxyNode.frame = proxyFrame
         
         self.proxyButton.frame = proxyFrame.insetBy(dx: -2.0, dy: -2.0)
@@ -370,13 +413,13 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         let buttonX = max(0.0, titleFrame.minX - 10.0)
         self.buttonView.frame = CGRect(origin: CGPoint(x: buttonX, y: 0.0), size: CGSize(width: min(titleFrame.maxX + 28.0, size.width) - buttonX, height: size.height))
         
-        let lockFrame = CGRect(x: titleFrame.minX - 6.0 - 12.0, y: titleFrame.minY + 2.0, width: 2.0, height: 2.0)
+        let lockFrame = CGRect(x: titleFrame.minX - lockLeadingWidth, y: titleFrame.minY + 2.0, width: 2.0, height: 2.0)
         transition.updateFrame(view: self.lockView, frame: lockFrame)
         if let lockSnapshotView = self.lockSnapshotView {
             transition.updateFrame(view: lockSnapshotView, frame: lockFrame)
         }
         
-        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - 4.0, y: titleFrame.minY - 1.0), size: indicatorSize)
+        let activityIndicatorFrame = CGRect(origin: CGPoint(x: titleFrame.minX - indicatorSize.width - activityIndicatorSpacing, y: titleFrame.minY - 1.0), size: indicatorSize)
         transition.updateFrame(node: self.activityIndicator, frame: activityIndicatorFrame)
         
         if let peerStatus = self.title.peerStatus {
@@ -408,16 +451,16 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
                     content: statusContent,
                     isVisibleForAnimations: true,
                     action: { [weak self] in
-                        guard let strongSelf = self, let titleCredibilityIconView = strongSelf.titleCredibilityIconView else {
+                        guard let self else {
                             return
                         }
-                        strongSelf.openStatusSetup?(titleCredibilityIconView)
+                        self.openEmojiStatusSetup()
                     }
                 )),
                 environment: {},
-                containerSize: CGSize(width: 22.0, height: 22.0)
+                containerSize: statusSize
             )
-            titleCredibilityIconTransition.setFrame(view: titleCredibilityIconView, frame: CGRect(origin: CGPoint(x: titleFrame.maxX + 2.0, y: floorToScreenPixels(titleFrame.midY - titleIconSize.height / 2.0)), size: titleIconSize))
+            titleCredibilityIconTransition.setFrame(view: titleCredibilityIconView, frame: CGRect(origin: CGPoint(x: titleFrame.maxX + statusSpacing, y: floorToScreenPixels(titleFrame.midY - titleIconSize.height / 2.0)), size: titleIconSize))
             titleCredibilityIconView.alpha = self.title.activity ? 0.0 : 1.0
         } else {
             if let titleCredibilityIconView = self.titleCredibilityIconView {
@@ -438,7 +481,10 @@ public final class ChatListTitleView: UIView, NavigationBarTitleView, Navigation
         if !self.lockView.isHidden {
             resultFrame = resultFrame.union(lockFrame)
         }
-        if let titleCredibilityIconView = self.titleCredibilityIconView {
+        if !self.activityIndicator.isHidden {
+            resultFrame = resultFrame.union(activityIndicatorFrame)
+        }
+        if hasVisibleStatus, let titleCredibilityIconView = self.titleCredibilityIconView {
             resultFrame = resultFrame.union(titleCredibilityIconView.frame)
         }
         

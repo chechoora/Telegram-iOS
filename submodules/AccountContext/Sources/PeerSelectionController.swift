@@ -2,7 +2,6 @@ import Foundation
 import Display
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramPresentationData
 import AnimationCache
 import MultiAnimationRenderer
@@ -35,7 +34,16 @@ public struct ChatListNodePeersFilter: OptionSet {
     public static let excludeGroups = ChatListNodePeersFilter(rawValue: 1 << 14)
     public static let excludeUsers = ChatListNodePeersFilter(rawValue: 1 << 15)
     public static let excludeBots = ChatListNodePeersFilter(rawValue: 1 << 16)
-    
+    public static let includeCommunities = ChatListNodePeersFilter(rawValue: 1 << 17)
+    /// A search of one chat's threads and messages (the chat side list): nothing global, no other chats.
+    public static let onlyLocationResults = ChatListNodePeersFilter(rawValue: 1 << 18)
+    /// Search results say more about each chat (the forward picker): a user's presence, a group's or channel's
+    /// username and member count, and the part of the title that the query matched.
+    public static let displaySearchPeerDetails = ChatListNodePeersFilter(rawValue: 1 << 19)
+    /// The chat list draws its chats as the main chat list does, with their last message, date and unread badge
+    /// (the forward picker; its topic lists keep their rows).
+    public static let displayChatListRows = ChatListNodePeersFilter(rawValue: 1 << 20)
+
     public static let includeSelf = ChatListNodePeersFilter(rawValue: 1 << 7)
 }
 
@@ -45,11 +53,34 @@ public enum ChatListDisabledPeerReason {
     case premiumRequired
 }
 
+public final class CommunityPeerSelectionOptions {
+    public let filter: ChatListNodePeersFilter
+    public let requestPeerType: [ReplyMarkupButtonRequestPeerType]?
+    public let excludedPeerIds: Set<EnginePeer.Id>
+    public let selectPeer: (EnginePeer) -> Void
+    public let selectDisabledPeer: (EnginePeer, ChatListDisabledPeerReason) -> Void
+
+    public init(
+        filter: ChatListNodePeersFilter,
+        requestPeerType: [ReplyMarkupButtonRequestPeerType]?,
+        excludedPeerIds: Set<EnginePeer.Id>,
+        selectPeer: @escaping (EnginePeer) -> Void,
+        selectDisabledPeer: @escaping (EnginePeer, ChatListDisabledPeerReason) -> Void
+    ) {
+        self.filter = filter
+        self.requestPeerType = requestPeerType
+        self.excludedPeerIds = excludedPeerIds
+        self.selectPeer = selectPeer
+        self.selectDisabledPeer = selectDisabledPeer
+    }
+}
+
 public final class PeerSelectionControllerParams {
     public let context: AccountContext
     public let updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)?
     public let filter: ChatListNodePeersFilter
     public let requestPeerType: [ReplyMarkupButtonRequestPeerType]?
+    public let showPeerTypeRequirements: Bool
     public let forumPeerId: (id: EnginePeer.Id, isMonoforum: Bool)?
     public let hasFilters: Bool
     public let hasChatListSelector: Bool
@@ -65,13 +96,20 @@ public final class PeerSelectionControllerParams {
     public let hasTypeHeaders: Bool
     public let selectForumThreads: Bool
     public let hasCreation: Bool
+    public let immediatelySwitchToContacts: Bool
     public let immediatelyActivateMultipleSelection: Bool
+    public let suggestedPeers: [EnginePeer]
+    /// A channel offered first, under its own "Direct Messages" header: choosing it selects `monoforum`, the
+    /// channel's direct-messages chat.
+    public let channelDirectMessages: (channel: EnginePeer, monoforum: EnginePeer)?
+    public let excludedPeerIds: Set<EnginePeer.Id>
     
     public init(
         context: AccountContext,
         updatedPresentationData: (initial: PresentationData, signal: Signal<PresentationData, NoError>)? = nil,
         filter: ChatListNodePeersFilter = [.onlyWriteable],
         requestPeerType: [ReplyMarkupButtonRequestPeerType]? = nil,
+        showPeerTypeRequirements: Bool = true,
         forumPeerId: (id: EnginePeer.Id, isMonoforum: Bool)? = nil,
         hasFilters: Bool = false,
         hasChatListSelector: Bool = true,
@@ -87,12 +125,17 @@ public final class PeerSelectionControllerParams {
         hasTypeHeaders: Bool = false,
         selectForumThreads: Bool = false,
         hasCreation: Bool = false,
-        immediatelyActivateMultipleSelection: Bool = false
+        immediatelySwitchToContacts: Bool = false,
+        immediatelyActivateMultipleSelection: Bool = false,
+        suggestedPeers: [EnginePeer] = [],
+        channelDirectMessages: (channel: EnginePeer, monoforum: EnginePeer)? = nil,
+        excludedPeerIds: Set<EnginePeer.Id> = []
     ) {
         self.context = context
         self.updatedPresentationData = updatedPresentationData
         self.filter = filter
         self.requestPeerType = requestPeerType
+        self.showPeerTypeRequirements = showPeerTypeRequirements
         self.forumPeerId = forumPeerId
         self.hasFilters = hasFilters
         self.hasChatListSelector = hasChatListSelector
@@ -108,7 +151,11 @@ public final class PeerSelectionControllerParams {
         self.hasTypeHeaders = hasTypeHeaders
         self.selectForumThreads = selectForumThreads
         self.hasCreation = hasCreation
+        self.immediatelySwitchToContacts = immediatelySwitchToContacts
         self.immediatelyActivateMultipleSelection = immediatelyActivateMultipleSelection
+        self.suggestedPeers = suggestedPeers
+        self.channelDirectMessages = channelDirectMessages
+        self.excludedPeerIds = excludedPeerIds
     }
 }
 
@@ -117,39 +164,6 @@ public enum AttachmentTextInputPanelSendMode {
     case silent
     case schedule
     case whenOnline
-}
-
-public enum PeerSelectionControllerContext {
-    public final class Custom {
-        public let accountPeerId: EnginePeer.Id
-        public let postbox: Postbox
-        public let network: Network
-        public let animationCache: AnimationCache
-        public let animationRenderer: MultiAnimationRenderer
-        public let presentationData: PresentationData
-        public let updatedPresentationData: Signal<PresentationData, NoError>
-        
-        public init(
-            accountPeerId: EnginePeer.Id,
-            postbox: Postbox,
-            network: Network,
-            animationCache: AnimationCache,
-            animationRenderer: MultiAnimationRenderer,
-            presentationData: PresentationData,
-            updatedPresentationData: Signal<PresentationData, NoError>
-        ) {
-            self.accountPeerId = accountPeerId
-            self.postbox = postbox
-            self.network = network
-            self.animationCache = animationCache
-            self.animationRenderer = animationRenderer
-            self.presentationData = presentationData
-            self.updatedPresentationData = updatedPresentationData
-        }
-    }
-    
-    case account(AccountContext)
-    case custom(Custom)
 }
 
 public protocol PeerSelectionController: ViewController {
@@ -169,5 +183,6 @@ public enum SelectivePrivacySettingsKind {
     case voiceMessages
     case bio
     case birthday
+    case savedMusic
     case giftsAutoSave
 }

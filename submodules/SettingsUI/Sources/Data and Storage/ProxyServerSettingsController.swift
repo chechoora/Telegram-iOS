@@ -10,21 +10,7 @@ import PresentationDataUtils
 import AccountContext
 import UrlEscaping
 import UrlHandling
-import ShareController
-
-private func shareLink(for server: ProxyServerSettings) -> String {
-    var link: String
-    switch server.connection {
-    case let .mtp(secret):
-        let secret = MTProxySecret.parseData(secret)?.serializeToString() ?? ""
-        link = "https://t.me/proxy?server=\(server.host)&port=\(server.port)"
-        link += "&secret=\(secret.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlQueryValueAllowed) ?? "")"
-    case let .socks5(username, password):
-        link = "https://t.me/socks?server=\(server.host)&port=\(server.port)"
-        link += "&user=\(username?.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlQueryValueAllowed) ?? "")&pass=\(password?.addingPercentEncoding(withAllowedCharacters: CharacterSet.urlQueryValueAllowed) ?? "")"
-    }
-    return link
-}
+import QrCodeUI
 
 private final class ProxyServerSettingsControllerArguments {
     let updateState: ((ProxyServerSettingsControllerState) -> ProxyServerSettingsControllerState) -> Void
@@ -52,6 +38,7 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
     
     case modeSocks5(PresentationTheme, String, Bool)
     case modeMtp(PresentationTheme, String, Bool)
+    case modeWeb(PresentationTheme, String, Bool)
     
     case connectionHeader(PresentationTheme, String)
     case connectionServer(PresentationTheme, PresentationStrings, String, String)
@@ -68,7 +55,7 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
         switch self {
             case .usePasteboardSettings, .usePasteboardInfo:
                 return ProxySettingsSection.pasteboard.rawValue
-            case .modeSocks5, .modeMtp:
+            case .modeSocks5, .modeMtp, .modeWeb:
                 return ProxySettingsSection.mode.rawValue
             case .connectionHeader, .connectionServer, .connectionPort:
                 return ProxySettingsSection.connection.rawValue
@@ -89,22 +76,24 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                 return 2
             case .modeMtp:
                 return 3
-            case .connectionHeader:
+            case .modeWeb:
                 return 4
-            case .connectionServer:
+            case .connectionHeader:
                 return 5
-            case .connectionPort:
+            case .connectionServer:
                 return 6
-            case .credentialsHeader:
+            case .connectionPort:
                 return 7
-            case .credentialsUsername:
+            case .credentialsHeader:
                 return 8
-            case .credentialsPassword:
+            case .credentialsUsername:
                 return 9
-            case .credentialsSecret:
+            case .credentialsPassword:
                 return 10
+            case .credentialsSecret:
+                return 11
             case .share:
-                return 12
+                return 13
         }
     }
     
@@ -116,31 +105,33 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
         let arguments = arguments as! ProxyServerSettingsControllerArguments
         switch self {
             case let .usePasteboardSettings(_, title):
-                return ItemListActionItem(presentationData: presentationData, title: title, kind: .generic, alignment: .natural, sectionId: self.section, style: .blocks, action: {
+                return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: title, kind: .generic, alignment: .natural, sectionId: self.section, style: .blocks, action: {
                     arguments.usePasteboardSettings()
                 })
             case let .usePasteboardInfo(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
             case let .modeSocks5(_, text, value):
-                return ItemListCheckboxItem(presentationData: presentationData, title: text, style: .left, checked: value, zeroSeparatorInsets: false, sectionId: self.section, action: {
+                return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: text, style: .left, checked: value, zeroSeparatorInsets: false, sectionId: self.section, action: {
                     arguments.updateState { state in
-                        var state = state
-                        state.mode = .socks5
-                        return state
+                        return state.withMode(.socks5)
                     }
                 })
             case let .modeMtp(_, text, value):
-                return ItemListCheckboxItem(presentationData: presentationData, title: text, style: .left, checked: value, zeroSeparatorInsets: false, sectionId: self.section, action: {
+                return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: text, style: .left, checked: value, zeroSeparatorInsets: false, sectionId: self.section, action: {
                     arguments.updateState { state in
-                        var state = state
-                        state.mode = .mtp
-                        return state
+                        return state.withMode(.mtp)
+                    }
+                })
+            case let .modeWeb(_, text, value):
+                return ItemListCheckboxItem(presentationData: presentationData, systemStyle: .glass, title: text, style: .left, checked: value, zeroSeparatorInsets: false, sectionId: self.section, action: {
+                    arguments.updateState { state in
+                        return state.withMode(.web)
                     }
                 })
             case let .connectionHeader(_, text):
                 return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
             case let .connectionServer(_, _, placeholder, text):
-                return ItemListSingleLineInputItem(presentationData: presentationData, title: NSAttributedString(), text: text, placeholder: placeholder, type: .regular(capitalization: false, autocorrection: false), sectionId: self.section, textUpdated: { value in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(), text: text, placeholder: placeholder, type: .regular(capitalization: false, autocorrection: false), sectionId: self.section, textUpdated: { value in
                     arguments.updateState { current in
                         var state = current
                         state.host = value
@@ -148,7 +139,7 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                     }
                 }, action: {})
             case let .connectionPort(_, _, placeholder, text):
-                return ItemListSingleLineInputItem(presentationData: presentationData, title: NSAttributedString(), text: text, placeholder: placeholder, type: .number, sectionId: self.section, textUpdated: { value in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(), text: text, placeholder: placeholder, type: .number, sectionId: self.section, textUpdated: { value in
                     arguments.updateState { current in
                         var state = current
                         state.port = value
@@ -158,7 +149,7 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
             case let .credentialsHeader(_, text):
                 return ItemListSectionHeaderItem(presentationData: presentationData, text: text, sectionId: self.section)
             case let .credentialsUsername(_, _, placeholder, text):
-                return ItemListSingleLineInputItem(context: nil, presentationData: presentationData, title: NSAttributedString(), text: text, placeholder: placeholder, sectionId: self.section, textUpdated: { value in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(), text: text, placeholder: placeholder, sectionId: self.section, textUpdated: { value in
                     arguments.updateState { current in
                         var state = current
                         state.username = value
@@ -166,7 +157,7 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                     }
                 }, action: {})
             case let .credentialsPassword(_, _, placeholder, text):
-                return ItemListSingleLineInputItem(presentationData: presentationData, title: NSAttributedString(), text: text, placeholder: placeholder, type: .password, sectionId: self.section, textUpdated: { value in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(), text: text, placeholder: placeholder, type: .password, sectionId: self.section, textUpdated: { value in
                     arguments.updateState { current in
                         var state = current
                         state.password = value
@@ -174,7 +165,7 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                     }
                 }, action: {})
             case let .credentialsSecret(_, _, placeholder, text):
-                return ItemListSingleLineInputItem(presentationData: presentationData, title: NSAttributedString(), text: text, placeholder: placeholder, type: .regular(capitalization: false, autocorrection: false), sectionId: self.section, textUpdated: { value in
+                return ItemListSingleLineInputItem(presentationData: presentationData, systemStyle: .glass, title: NSAttributedString(), text: text, placeholder: placeholder, type: .regular(capitalization: false, autocorrection: false), sectionId: self.section, textUpdated: { value in
                     arguments.updateState { current in
                         var state = current
                         state.secret = value
@@ -182,19 +173,33 @@ private enum ProxySettingsEntry: ItemListNodeEntry {
                     }
                 }, action: {})
             case let .share(_, text, enabled):
-                return ItemListActionItem(presentationData: presentationData, title: text, kind: enabled ? .generic : .disabled, alignment: .natural, sectionId: self.section, style: .blocks, action: {
+                return ItemListActionItem(presentationData: presentationData, systemStyle: .glass, title: text, kind: enabled ? .generic : .disabled, alignment: .natural, sectionId: self.section, style: .blocks, action: {
                     arguments.share()
                 })
         }
     }
 }
 
-private enum ProxyServerSettingsControllerMode {
+enum ProxyServerSettingsControllerMode {
     case socks5
     case mtp
+    case web
 }
 
-private struct ProxyServerSettingsControllerState: Equatable {
+/// A WEB proxy is host + secret only: its port is always 443, so the editor omits the
+/// port row and `isComplete` must not demand one.
+func proxyServerSettingsControllerMode(for connection: ProxyServerConnection) -> ProxyServerSettingsControllerMode {
+    switch connection {
+        case .socks5:
+            return .socks5
+        case .mtp:
+            return .mtp
+        case .web:
+            return .web
+    }
+}
+
+struct ProxyServerSettingsControllerState: Equatable {
     var mode: ProxyServerSettingsControllerMode
     var host: String
     var port: String
@@ -202,9 +207,31 @@ private struct ProxyServerSettingsControllerState: Equatable {
     var password: String
     var secret: String
     
+    /// Switching away from `.web` must drop the base path from the shared server field.
+    /// Only a WEB address is `host/base-path`; SOCKS5 and MTProxy take a bare host, and
+    /// leaving the path in place saves a server whose host contains a slash and can never
+    /// resolve. Trimmed rather than canonicalized, so the user's own casing survives.
+    func withMode(_ mode: ProxyServerSettingsControllerMode) -> ProxyServerSettingsControllerState {
+        var state = self
+        state.mode = mode
+        if case .web = mode {
+        } else if let separator = state.host.firstIndex(of: "/") {
+            state.host = String(state.host[state.host.startIndex ..< separator])
+        }
+        return state
+    }
+
     var isComplete: Bool {
-        if self.host.isEmpty || self.port.isEmpty || Int(self.port) == nil {
+        if self.host.isEmpty {
             return false
+        }
+        switch self.mode {
+            case .socks5, .mtp:
+                if self.port.isEmpty || Int(self.port) == nil {
+                    return false
+                }
+            case .web:
+                break
         }
         switch self.mode {
             case .socks5:
@@ -212,6 +239,12 @@ private struct ProxyServerSettingsControllerState: Equatable {
             case .mtp:
                 let secretIsValid = MTProxySecret.parse(self.secret) != nil
                 if !secretIsValid {
+                    return false
+                }
+            case .web:
+                // Deliberately not MTProxySecret.parse: that accepts `ee` and domain
+                // secret forms the WEB transport cannot carry.
+                if canonicalWebProxyAddress(self.host) == nil || parseWebProxySecret(self.secret) == nil {
                     return false
                 }
         }
@@ -228,10 +261,15 @@ private func proxyServerSettingsControllerEntries(presentationData: Presentation
     
     entries.append(.modeSocks5(presentationData.theme, presentationData.strings.SocksProxySetup_ProxySocks5, state.mode == .socks5))
     entries.append(.modeMtp(presentationData.theme, presentationData.strings.SocksProxySetup_ProxyTelegram, state.mode == .mtp))
+    entries.append(.modeWeb(presentationData.theme, presentationData.strings.SocksProxySetup_ProxyWeb, state.mode == .web))
     
     entries.append(.connectionHeader(presentationData.theme, presentationData.strings.SocksProxySetup_Connection.uppercased()))
     entries.append(.connectionServer(presentationData.theme, presentationData.strings, presentationData.strings.SocksProxySetup_Hostname, state.host))
-    entries.append(.connectionPort(presentationData.theme, presentationData.strings, presentationData.strings.SocksProxySetup_Port, state.port))
+    if case .web = state.mode {
+        // A WEB relay is always HTTPS on 443; ProxyServerSettings.init pins it.
+    } else {
+        entries.append(.connectionPort(presentationData.theme, presentationData.strings, presentationData.strings.SocksProxySetup_Port, state.port))
+    }
     
     switch state.mode {
         case .socks5:
@@ -241,6 +279,9 @@ private func proxyServerSettingsControllerEntries(presentationData: Presentation
         case .mtp:
             entries.append(.credentialsHeader(presentationData.theme, presentationData.strings.SocksProxySetup_RequiredCredentials))
             entries.append(.credentialsSecret(presentationData.theme, presentationData.strings, presentationData.strings.SocksProxySetup_SecretPlaceholder, state.secret))
+        case .web:
+            entries.append(.credentialsHeader(presentationData.theme, presentationData.strings.SocksProxySetup_RequiredCredentials))
+            entries.append(.credentialsSecret(presentationData.theme, presentationData.strings, presentationData.strings.SocksProxySetup_SecretPlaceholder, state.secret))
     }
     
     entries.append(.share(presentationData.theme, presentationData.strings.Conversation_ContextMenuShare, state.isComplete))
@@ -248,19 +289,27 @@ private func proxyServerSettingsControllerEntries(presentationData: Presentation
     return entries
 }
 
-private func proxyServerSettings(with state: ProxyServerSettingsControllerState) -> ProxyServerSettings? {
-    if state.isComplete, let port = Int32(state.port) {
-        switch state.mode {
-            case .socks5:
-                return ProxyServerSettings(host: state.host, port: port, connection: .socks5(username: state.username.isEmpty ? nil : state.username, password: state.password.isEmpty ? nil : state.password))
-            case .mtp:
-                let parsedSecret = MTProxySecret.parse(state.secret)
-                if let parsedSecret = parsedSecret {
-                    return ProxyServerSettings(host: state.host, port: port, connection: .mtp(secret: parsedSecret.serialize()))
-                }
-        }
+func proxyServerSettings(with state: ProxyServerSettingsControllerState) -> ProxyServerSettings? {
+    guard state.isComplete else {
+        return nil
     }
-    return nil
+    if case .web = state.mode {
+        return makeWebProxySettings(address: state.host, secret: state.secret)
+    }
+    guard let port = Int32(state.port) else {
+        return nil
+    }
+    switch state.mode {
+        case .socks5:
+            return ProxyServerSettings(host: state.host, port: port, connection: .socks5(username: state.username.isEmpty ? nil : state.username, password: state.password.isEmpty ? nil : state.password))
+        case .mtp:
+            if let parsedSecret = MTProxySecret.parse(state.secret) {
+                return ProxyServerSettings(host: state.host, port: port, connection: .mtp(secret: parsedSecret.serialize()))
+            }
+            return nil
+        case .web:
+            return nil
+    }
 }
 
 public func proxyServerSettingsController(context: AccountContext, currentSettings: ProxyServerSettings? = nil) -> ViewController {
@@ -270,6 +319,7 @@ public func proxyServerSettingsController(context: AccountContext, currentSettin
 
 func proxyServerSettingsController(sharedContext: SharedAccountContext, context: AccountContext? = nil, presentationData: PresentationData, updatedPresentationData: Signal<PresentationData, NoError>, accountManager: AccountManager<TelegramAccountManagerTypes>, network: Network, currentSettings: ProxyServerSettings?) -> ViewController {
     var currentMode: ProxyServerSettingsControllerMode = .socks5
+    var currentAddress: String?
     var currentUsername: String?
     var currentPassword: String?
     var currentSecret: String?
@@ -283,9 +333,18 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
             case let .mtp(secret):
                 currentSecret = hexString(secret)
                 currentMode = .mtp
+            case let .web(secret, _):
+                // The editor's server field holds the whole `host/base-path` address, so the
+                // base path survives a round trip through it.
+                currentAddress = currentSettings.webProxyAddress
+                currentSecret = webProxySecretString(secret)
+                currentMode = .web
         }
     } else {
-        if let proxy = parseProxyUrl(sharedContext: sharedContext, url: UIPasteboard.general.string ?? "") {
+        let pasteboardText = UIPasteboard.general.string ?? ""
+        if let webSettings = parseWebProxySettingsLink(pasteboardText) {
+            pasteboardSettings = webSettings
+        } else if let proxy = parseProxyUrl(sharedContext: sharedContext, url: pasteboardText) {
             if let secret = proxy.secret, let parsedSecret = MTProxySecret.parseData(secret) {
                 pasteboardSettings = ProxyServerSettings(host: proxy.host, port: proxy.port, connection: .mtp(secret: parsedSecret.serialize()))
             } else {
@@ -294,14 +353,14 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
         }
     }
 
-    let initialState = ProxyServerSettingsControllerState(mode: currentMode, host: currentSettings?.host ?? "", port: (currentSettings?.port).flatMap { "\($0)" } ?? "", username: currentUsername ?? "", password: currentPassword ?? "", secret: currentSecret ?? "")
+    let initialState = ProxyServerSettingsControllerState(mode: currentMode, host: currentAddress ?? currentSettings?.host ?? "", port: (currentSettings?.port).flatMap { "\($0)" } ?? "", username: currentUsername ?? "", password: currentPassword ?? "", secret: currentSecret ?? "")
     let stateValue = Atomic(value: initialState)
     let statePromise = ValuePromise(initialState, ignoreRepeated: true)
     let updateState: ((ProxyServerSettingsControllerState) -> ProxyServerSettingsControllerState) -> Void = { f in
         statePromise.set(stateValue.modify { f($0) })
     }
     
-    var presentControllerImpl: ((ViewController, Any?) -> Void)?
+    var pushControllerImpl: ((ViewController) -> Void)?
     var dismissImpl: (() -> Void)?
     
     var shareImpl: (() -> Void)?
@@ -324,6 +383,10 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
                     case let .mtp(secret):
                         state.mode = .mtp
                         state.secret = hexString(secret)
+                    case let .web(secret, _):
+                        state.mode = .web
+                        state.host = pasteboardSettings.webProxyAddress ?? pasteboardSettings.host
+                        state.secret = webProxySecretString(secret)
                 }
                 return state
             }
@@ -333,10 +396,14 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
     let signal = combineLatest(updatedPresentationData, statePromise.get())
     |> deliverOnMainQueue
     |> map { presentationData, state -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        let leftNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Cancel), style: .regular, enabled: true, action: {
+        var presentationData = presentationData
+        let updatedTheme = presentationData.theme.withModalBlocksBackground()
+        presentationData = presentationData.withUpdated(theme: updatedTheme)
+        
+        let leftNavigationButton = ItemListNavigationButton(content: .icon(.close), style: .regular, enabled: true, action: {
             dismissImpl?()
         })
-        let rightNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Done), style: .bold, enabled: state.isComplete, action: {
+        let rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: state.isComplete, action: {
             if let proxyServerSettings = proxyServerSettings(with: state) {
                 let _ = (updateProxySettingsInteractively(accountManager: accountManager, { settings in
                     var settings = settings
@@ -348,8 +415,11 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
                             }
                         }
                     } else {
-                        settings.servers.append(proxyServerSettings)
-                        if settings.servers.count == 1 {
+                        let wasEmpty = settings.servers.isEmpty
+                        if !settings.servers.contains(proxyServerSettings) {
+                            settings.servers.append(proxyServerSettings)
+                        }
+                        if wasEmpty && settings.servers.count == 1 {
                             settings.activeServer = proxyServerSettings
                         }
                     }
@@ -368,8 +438,8 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
     
     let controller = ItemListController(presentationData: ItemListPresentationData(presentationData), updatedPresentationData: updatedPresentationData |> map(ItemListPresentationData.init(_:)), state: signal, tabBarItem: nil)
     controller.navigationPresentation = .modal
-    presentControllerImpl = { [weak controller] c, d in
-        controller?.present(c, in: .window(.root), with: d)
+    pushControllerImpl = { [weak controller] c in
+        controller?.push(c)
     }
     dismissImpl = { [weak controller] in
         let _ = controller?.dismiss()
@@ -379,14 +449,15 @@ func proxyServerSettingsController(sharedContext: SharedAccountContext, context:
         guard let server = proxyServerSettings(with: state) else {
             return
         }
-        
-        let link = shareLink(for: server)
         controller?.view.endEditing(true)
         
-        let controller = ShareProxyServerActionSheetController(presentationData: presentationData, updatedPresentationData: updatedPresentationData, link: link)
-        presentControllerImpl?(controller, nil)
+        let controller = QrCodeScreen(
+            sharedContext: sharedContext,
+            updatedPresentationData: (presentationData, updatedPresentationData),
+            subject: .proxy(server: server, externalLink: false)
+        )
+        pushControllerImpl?(controller)
     }
     
     return controller
 }
-

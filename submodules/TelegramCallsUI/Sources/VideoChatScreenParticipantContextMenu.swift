@@ -9,11 +9,15 @@ import ContextUI
 import DeleteChatPeerActionSheetItem
 import UndoUI
 import LegacyComponents
-import WebSearchUI
 import MapResourceToAvatarSizes
 import LegacyUI
 import LegacyMediaPickerUI
 import AVFoundation
+import ComponentFlow
+import TelegramPresentationData
+import AlertComponent
+import AlertHeaderComponent
+import AvatarComponent
 
 extension VideoChatScreenComponent.View {
     func openParticipantContextMenu(id: EnginePeer.Id, sourceView: ContextExtractedContentContainingView, gesture: ContextGesture?) {
@@ -28,6 +32,7 @@ extension VideoChatScreenComponent.View {
         }
         
         let muteStatePromise = Promise<GroupCallParticipantsContext.Participant.MuteState?>(participant.muteState)
+        let contentSource = ParticipantExtractedContentSource(contentView: sourceView, participantsView: self.participants.view as? VideoChatParticipantsComponent.View)
            
         let itemsForEntry: (GroupCallParticipantsContext.Participant.MuteState?) -> [ContextMenuItem] = { [weak self] muteState in
             guard let self, let environment = self.environment, let currentCall = self.currentCall else {
@@ -117,7 +122,7 @@ extension VideoChatScreenComponent.View {
                         } else {
                             maxBioLength = 100
                         }
-                        let controller = voiceChatTitleEditController(sharedContext: currentCall.accountContext.sharedContext, account: currentCall.accountContext.account, forceTheme: environment.theme, title: environment.strings.VoiceChat_EditBioTitle, text: environment.strings.VoiceChat_EditBioText, placeholder: environment.strings.VoiceChat_EditBioPlaceholder, doneButtonTitle: environment.strings.VoiceChat_EditBioSave, value: participant.about, maxLength: maxBioLength, apply: { [weak self] bio in
+                        let controller = voiceChatTitleEditController(context: currentCall.accountContext, forceTheme: environment.theme, title: environment.strings.VoiceChat_EditBioTitle, text: environment.strings.VoiceChat_EditBioText, placeholder: environment.strings.VoiceChat_EditBioPlaceholder, doneButtonTitle: environment.strings.VoiceChat_EditBioSave, value: participant.about, maxLength: maxBioLength, apply: { [weak self] bio in
                             guard let self, let environment = self.environment, let currentCall = self.currentCall, let bio else {
                                 return
                             }
@@ -133,7 +138,7 @@ extension VideoChatScreenComponent.View {
                                 }).start()
                             }
                             
-                            self.presentUndoOverlay(content: .info(title: nil, text: environment.strings.VoiceChat_EditBioSuccess, timeout: nil, customUndoText: nil), action: { _ in return false })
+                            self.presentToast(icon: .animation("anim_infotip"), text: environment.strings.VoiceChat_EditBioSuccess, duration: 4)
                         })
                         environment.controller()?.present(controller, in: .window(.root))
                     }
@@ -149,13 +154,13 @@ extension VideoChatScreenComponent.View {
                             guard let self, let environment = self.environment, let currentCall = self.currentCall else {
                                 return
                             }
-                            let controller = voiceChatUserNameController(sharedContext: currentCall.accountContext.sharedContext, account: currentCall.accountContext.account, forceTheme: environment.theme, title: environment.strings.VoiceChat_ChangeNameTitle, firstNamePlaceholder: environment.strings.UserInfo_FirstNamePlaceholder, lastNamePlaceholder: environment.strings.UserInfo_LastNamePlaceholder, doneButtonTitle: environment.strings.VoiceChat_EditBioSave, firstName: peer.firstName, lastName: peer.lastName, maxLength: 128, apply: { [weak self] firstAndLastName in
+                            let controller = voiceChatUserNameController(context: currentCall.accountContext, forceTheme: environment.theme, title: environment.strings.VoiceChat_ChangeNameTitle, firstNamePlaceholder: environment.strings.UserInfo_FirstNamePlaceholder, lastNamePlaceholder: environment.strings.UserInfo_LastNamePlaceholder, doneButtonTitle: environment.strings.VoiceChat_EditBioSave, firstName: peer.firstName, lastName: peer.lastName, maxLength: 128, apply: { [weak self] firstAndLastName in
                                 guard let self, let environment = self.environment, let currentCall = self.currentCall, let (firstName, lastName) = firstAndLastName else {
                                     return
                                 }
                                 let _ = currentCall.accountContext.engine.accountData.updateAccountPeerName(firstName: firstName, lastName: lastName).startStandalone()
                                 
-                                self.presentUndoOverlay(content: .info(title: nil, text: environment.strings.VoiceChat_EditNameSuccess, timeout: nil, customUndoText: nil), action: { _ in return false })
+                                self.presentToast(icon: .animation("anim_infotip"), text: environment.strings.VoiceChat_EditNameSuccess, duration: 4)
                             })
                             environment.controller()?.present(controller, in: .window(.root))
                         }
@@ -190,7 +195,8 @@ extension VideoChatScreenComponent.View {
                                 f(.default)
                                 
                                 if let participantPeer = participant.peer {
-                                    self.presentUndoOverlay(content: .voiceChatCanSpeak(text: environment.strings.VoiceChat_UserCanNowSpeak(participantPeer.displayTitle(strings: environment.strings, displayOrder: groupCall.accountContext.sharedContext.currentPresentationData.with({ $0 }).nameDisplayOrder)).string), action: { _ in return true })
+                                    let text = environment.strings.VoiceChat_UserCanNowSpeak(participantPeer.displayTitle(strings: environment.strings, displayOrder: groupCall.accountContext.sharedContext.currentPresentationData.with({ $0 }).nameDisplayOrder)).string
+                                    self.presentToast(icon: .animation("anim_vcspeak"), text: text, duration: 3)
                                 }
                             })))
                         } else {
@@ -248,24 +254,28 @@ extension VideoChatScreenComponent.View {
                 items.append(.action(ContextMenuActionItem(text: openTitle, icon: { theme in
                     return generateTintedImage(image: openIcon, color: theme.actionSheet.primaryTextColor)
                 }, action: { [weak self] _, f in
-                    guard let self, let environment = self.environment, let currentCall = self.currentCall else {
+                    guard let self else {
                         return
                     }
+                    self.openPeer(peer)
                     
-                    guard let controller = environment.controller() as? VideoChatScreenV2Impl, let navigationController = controller.parentNavigationController else {
+                    contentSource.returnsToList = false
+                    f(.dismissWithoutContent)
+                })))
+                
+                var isChannel = false
+                if case let .channel(peer) = peer, case .broadcast = peer.info {
+                    isChannel = true
+                }
+                items.append(.action(ContextMenuActionItem(text: isChannel ? environment.strings.Conversation_ContextMenuOpenChannelProfile : environment.strings.Conversation_ContextMenuOpenProfile, icon: { theme in
+                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/User"), color: theme.actionSheet.primaryTextColor)
+                }, action: { [weak self] _, f in
+                    guard let self else {
                         return
                     }
-                
-                    let context = currentCall.accountContext
-                    controller.dismiss(completion: { [weak navigationController] in
-                        Queue.mainQueue().after(0.1) {
-                            guard let navigationController else {
-                                return
-                            }
-                            context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), keepStack: .always, purposefulAction: {}, peekData: nil))
-                        }
-                    })
-                
+                    self.openPeerInfo(peer)
+                    
+                    contentSource.returnsToList = false
                     f(.dismissWithoutContent)
                 })))
             
@@ -294,47 +304,71 @@ extension VideoChatScreenComponent.View {
                                 }
                                 
                                 let presentationData = groupCall.accountContext.sharedContext.currentPresentationData.with({ $0 }).withUpdated(theme: environment.theme)
-                                let actionSheet = ActionSheetController(presentationData: presentationData)
-                                var items: [ActionSheetItem] = []
-                                
                                 let nameDisplayOrder = presentationData.nameDisplayOrder
+                                
+                                let text: PresentationStrings.FormattedString?
                                 if let chatPeer {
-                                    items.append(DeleteChatPeerActionSheetItem(context: groupCall.accountContext, peer: peer, chatPeer: chatPeer, action: .removeFromGroup, strings: environment.strings, nameDisplayOrder: nameDisplayOrder))
+                                    text = deleteChatPeerConfirmationText(context: groupCall.accountContext, peer: peer, chatPeer: chatPeer, action: .removeFromGroup, strings: environment.strings, nameDisplayOrder: nameDisplayOrder)
                                 } else {
-                                    items.append(ActionSheetTextItem(title: environment.strings.VoiceChat_RemoveConferencePeerConfirmation(peer.displayTitle(strings: environment.strings, displayOrder: nameDisplayOrder)).string, parseMarkdown: true))
+                                    text = environment.strings.VoiceChat_RemoveConferencePeerConfirmation(peer.displayTitle(strings: environment.strings, displayOrder: nameDisplayOrder))
                                 }
-
-                                items.append(ActionSheetButtonItem(title: environment.strings.VoiceChat_RemovePeerRemove, color: .destructive, action: { [weak self, weak actionSheet] in
-                                    actionSheet?.dismissAnimated()
-                                    
-                                    guard let self, let environment = self.environment, case let .group(groupCall) = self.currentCall else {
-                                        return
+                                
+                                var content: [AnyComponentWithIdentity<AlertComponentEnvironment>] = []
+                                content.append(AnyComponentWithIdentity(
+                                    id: "header",
+                                    component: AnyComponent(
+                                        AlertHeaderComponent(
+                                            component: AnyComponentWithIdentity(id: "avatar", component: AnyComponent(
+                                                AvatarComponent(
+                                                    context: groupCall.accountContext,
+                                                    theme: environment.theme,
+                                                    peer: peer
+                                                )
+                                            ))
+                                        )
+                                    )
+                                ))
+                                if let text {
+                                    let markdownText = NSMutableString(string: text.string)
+                                    for range in text.ranges.map({ $0.range }).sorted(by: { $0.location > $1.location }) {
+                                        markdownText.insert("**", at: range.location + range.length)
+                                        markdownText.insert("**", at: range.location)
                                     }
-                                    
-                                    if groupCall.isConference {
-                                        groupCall.kickPeer(id: peer.id)
-                                        
-                                        //TODO:localize
-                                        self.presentUndoOverlay(content: .banned(text: "You removed \(peer.displayTitle(strings: environment.strings, displayOrder: nameDisplayOrder)) from this call. They will no longer be able to join using the invite link."), action: { _ in return false })
-                                    } else {
-                                        if let callPeerId = groupCall.peerId {
-                                            let _ = groupCall.accountContext.peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(engine: groupCall.accountContext.engine, peerId: callPeerId, memberId: peer.id, bannedRights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: Int32.max)).start()
-                                            groupCall.removedPeer(peer.id)
-                                        }
-                                        
-                                        self.presentUndoOverlay(content: .banned(text: environment.strings.VoiceChat_RemovedPeerText(peer.displayTitle(strings: environment.strings, displayOrder: nameDisplayOrder)).string), action: { _ in return false })
-                                    }
-                                }))
-
-                                actionSheet.setItemGroups([
-                                    ActionSheetItemGroup(items: items),
-                                    ActionSheetItemGroup(items: [
-                                        ActionSheetButtonItem(title: environment.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                            actionSheet?.dismissAnimated()
-                                        })
-                                    ])
-                                ])
-                                environment.controller()?.present(actionSheet, in: .window(.root))
+                                    content.append(AnyComponentWithIdentity(
+                                        id: "text",
+                                        component: AnyComponent(
+                                            AlertTextComponent(content: .plain(markdownText as String))
+                                        )
+                                    ))
+                                }
+                                
+                                let alertController = AlertScreen(
+                                    configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+                                    content: content,
+                                    actions: [
+                                        .init(title: environment.strings.VoiceChat_RemovePeerRemove, type: .destructive, action: { [weak self] in
+                                            guard let self, let environment = self.environment, case let .group(groupCall) = self.currentCall else {
+                                                return
+                                            }
+                                            
+                                            if groupCall.isConference {
+                                                groupCall.kickPeer(id: peer.id)
+                                                
+                                                self.presentToast(icon: .animation("anim_banned"), text: environment.strings.VoiceChat_RemovedConferencePeerText(peer.displayTitle(strings: environment.strings, displayOrder: nameDisplayOrder)).string, duration: 3)
+                                            } else {
+                                                if let callPeerId = groupCall.peerId {
+                                                    let _ = groupCall.accountContext.peerChannelMemberCategoriesContextsManager.updateMemberBannedRights(engine: groupCall.accountContext.engine, peerId: callPeerId, memberId: peer.id, bannedRights: TelegramChatBannedRights(flags: [.banReadMessages], untilDate: Int32.max)).start()
+                                                    groupCall.removedPeer(peer.id)
+                                                }
+                                                
+                                                self.presentToast(icon: .animation("anim_banned"), text: environment.strings.VoiceChat_RemovedPeerText(peer.displayTitle(strings: environment.strings, displayOrder: nameDisplayOrder)).string, duration: 3)
+                                            }
+                                        }),
+                                        .init(title: environment.strings.Common_Cancel)
+                                    ],
+                                    updatedPresentationData: (presentationData, .single(presentationData))
+                                )
+                                environment.controller()?.present(alertController, in: .window(.root))
                             })
                         })
                     })))
@@ -349,9 +383,9 @@ extension VideoChatScreenComponent.View {
         }
         
         let presentationData = currentCall.accountContext.sharedContext.currentPresentationData.with({ $0 }).withUpdated(theme: environment.theme)
-        let contextController = ContextController(
+        let contextController = makeContextController(
             presentationData: presentationData,
-            source: .extracted(ParticipantExtractedContentSource(contentView: sourceView)),
+            source: .extracted(contentSource),
             items: items |> map { items in
                 return ContextController.Items(content: .list(items))
             },
@@ -379,6 +413,8 @@ extension VideoChatScreenComponent.View {
         guard case .group = self.currentCall else {
             return
         }
+        
+        let contentSource = ParticipantExtractedContentSource(contentView: sourceView, participantsView: self.participants.view as? VideoChatParticipantsComponent.View)
            
         let itemsForEntry: () -> [ContextMenuItem] = { [weak self] in
             guard let self, let environment = self.environment else {
@@ -390,6 +426,7 @@ extension VideoChatScreenComponent.View {
             items.append(.action(ContextMenuActionItem(text: environment.strings.VoiceChat_RemovePeer, textColor: .destructive, icon: { theme in
                 return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Clear"), color: theme.actionSheet.destructiveActionTextColor)
             }, action: { [weak self] c, _ in
+                contentSource.returnsToList = false
                 c?.dismiss(result: .dismissWithoutContent, completion: nil)
                 
                 guard let self else {
@@ -407,9 +444,9 @@ extension VideoChatScreenComponent.View {
         let items = itemsForEntry()
         
         let presentationData = currentCall.accountContext.sharedContext.currentPresentationData.with({ $0 }).withUpdated(theme: environment.theme)
-        let contextController = ContextController(
+        let contextController = makeContextController(
             presentationData: presentationData,
-            source: .extracted(ParticipantExtractedContentSource(contentView: sourceView)),
+            source: .extracted(contentSource),
             items: .single(ContextController.Items(content: .list(items))),
             recognizer: nil,
             gesture: gesture
@@ -423,6 +460,46 @@ extension VideoChatScreenComponent.View {
         })
         
         environment.controller()?.presentInGlobalOverlay(contextController)
+    }
+    
+    func openPeer(_ peer: EnginePeer) {
+        guard let environment = self.environment, let currentCall = self.currentCall else {
+            return
+        }
+        guard let controller = environment.controller() as? VideoChatScreenV2Impl, let navigationController = controller.parentNavigationController else {
+            return
+        }
+        let context = currentCall.accountContext
+        controller.dismiss(completion: { [weak navigationController] in
+            Queue.mainQueue().after(0.1) {
+                guard let navigationController else {
+                    return
+                }
+                context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: context, chatLocation: .peer(peer), keepStack: .always, purposefulAction: {}, peekData: nil))
+            }
+        })
+    }
+    
+    func openPeerInfo(_ peer: EnginePeer) {
+        guard let environment = self.environment, let currentCall = self.currentCall else {
+            return
+        }
+        guard let controller = environment.controller() as? VideoChatScreenV2Impl, let navigationController = controller.parentNavigationController else {
+            return
+        }
+        let context = currentCall.accountContext
+        let avatarInitiallyExpanded = videoChatParticipantProfileAvatarInitiallyExpanded(hasProfilePhoto: peer.smallProfileImage != nil, isTablet: environment.deviceMetrics.type == .tablet)
+        controller.dismiss(completion: { [weak navigationController] in
+            Queue.mainQueue().after(0.1) {
+                guard let navigationController else {
+                    return
+                }
+                // No source: the call screen, on top at the tap, was dismissed before this runs.
+                context.sharedContext.pushPeerInfoController(context: context, peer: peer, avatarInitiallyExpanded: avatarInitiallyExpanded, push: { infoController in
+                    navigationController.pushViewController(infoController)
+                })
+            }
+        })
     }
     
     private func openAvatarForEditing(fromGallery: Bool = false, completion: @escaping () -> Void = {}) {
@@ -443,6 +520,28 @@ extension VideoChatScreenComponent.View {
                 return
             }
             guard let peer else {
+                return
+            }
+            
+            if currentCall.accountContext.routesToChatMediaEditorV2(.videoChatAvatar), let parentController = environment.controller() {
+                self.endEditing(true)
+                let context = currentCall.accountContext
+                context.sharedContext.displaySetPhoto(
+                    parentController: parentController,
+                    context: context,
+                    peer: peer,
+                    canDelete: videoChatAvatarCanDelete(hasPhotos: !peer.profileImageRepresentations.isEmpty, fromGallery: fromGallery),
+                    performDelete: { [weak self] in
+                        self?.presentAvatarRemovalConfirmation(peerId: peerId)
+                    },
+                    options: SetPhotoOptions(forceDark: true, allowsEmojiAvatar: false, splitsVideoExportProgress: true),
+                    completion: { _ in },
+                    completedWithUploadingImage: { [weak self] image, uploadStatus in
+                        completion()
+                        self?.displayUploadingAvatar(image: image, uploadStatus: uploadStatus)
+                        return nil
+                    }
+                )
                 return
             }
             
@@ -470,25 +569,6 @@ extension VideoChatScreenComponent.View {
             mixin.forceDark = true
             mixin.stickersContext = LegacyPaintStickersContext(context: currentCall.accountContext)
             let _ = self.currentAvatarMixin.swap(mixin)
-            mixin.requestSearchController = { [weak self] assetsController in
-                guard let self, let currentCall = self.currentCall, let environment = self.environment else {
-                    return
-                }
-                let controller = WebSearchController(context: currentCall.accountContext, peer: peer, chatLocation: nil, configuration: searchBotsConfiguration, mode: .avatar(initialQuery: peer.id.namespace == Namespaces.Peer.CloudUser ? nil : peer.displayTitle(strings: environment.strings, displayOrder: presentationData.nameDisplayOrder), completion: { [weak self] result in
-                    assetsController?.dismiss()
-                    
-                    guard let self else {
-                        return
-                    }
-                    self.updateProfilePhoto(result)
-                }))
-                controller.navigationPresentation = .modal
-                environment.controller()?.push(controller)
-                
-                if fromGallery {
-                    completion()
-                }
-            }
             mixin.didFinishWithImage = { [weak self] image in
                 if let image = image {
                     completion()
@@ -512,30 +592,24 @@ extension VideoChatScreenComponent.View {
                     }
                     
                     let _ = self.currentAvatarMixin.swap(nil)
-                    let postbox = currentCall.accountContext.account.postbox
                     self.updateAvatarDisposable.set((currentCall.accountContext.engine.peers.updatePeerPhoto(peerId: peerId, photo: nil, mapResourceToAvatarSizes: { resource, representations in
-                        return mapResourceToAvatarSizes(postbox: postbox, resource: resource, representations: representations)
+                        return mapResourceToAvatarSizes(engine: currentCall.accountContext.engine, resource: resource, representations: representations)
                     })
                     |> deliverOnMainQueue).start())
                 }
                 
-                let actionSheet = ActionSheetController(presentationData: presentationData)
-                let items: [ActionSheetItem] = [
-                    ActionSheetButtonItem(title: environment.strings.Settings_RemoveConfirmation, color: .destructive, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                        proceed()
-                    })
-                ]
-                
-                actionSheet.setItemGroups([
-                    ActionSheetItemGroup(items: items),
-                    ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
+                let alertController = AlertScreen(
+                    title: presentationData.strings.Avatar_RemovePhotoConfirmation_Title,
+                    text: "",
+                    actions: [
+                        .init(title: presentationData.strings.Common_Cancel),
+                        .init(title: environment.strings.Settings_RemoveConfirmation, type: .defaultDestructive, action: {
+                            proceed()
                         })
-                    ])
-                ])
-                environment.controller()?.present(actionSheet, in: .window(.root))
+                    ],
+                    updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                )
+                environment.controller()?.present(alertController, in: .window(.root))
             }
             mixin.didDismiss = { [weak self, weak legacyController] in
                 guard let self else {
@@ -553,6 +627,66 @@ extension VideoChatScreenComponent.View {
         })
     }
     
+    private func presentAvatarRemovalConfirmation(peerId: EnginePeer.Id) {
+        guard let currentCall = self.currentCall, let environment = self.environment else {
+            return
+        }
+        let presentationData = currentCall.accountContext.sharedContext.currentPresentationData.with({ $0 }).withUpdated(theme: environment.theme)
+        
+        let proceed = { [weak self] in
+            guard let self, let currentCall = self.currentCall else {
+                return
+            }
+            self.updateAvatarDisposable.set((currentCall.accountContext.engine.peers.updatePeerPhoto(peerId: peerId, photo: nil, mapResourceToAvatarSizes: { resource, representations in
+                return mapResourceToAvatarSizes(engine: currentCall.accountContext.engine, resource: resource, representations: representations)
+            })
+            |> deliverOnMainQueue).start())
+        }
+        
+        let alertController = AlertScreen(
+            title: presentationData.strings.Avatar_RemovePhotoConfirmation_Title,
+            text: "",
+            actions: [
+                .init(title: presentationData.strings.Common_Cancel),
+                .init(title: environment.strings.Settings_RemoveConfirmation, type: .defaultDestructive, action: {
+                    proceed()
+                })
+            ],
+            updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+        )
+        environment.controller()?.present(alertController, in: .window(.root))
+    }
+    
+    private func displayUploadingAvatar(image: UIImage, uploadStatus: Signal<PeerInfoAvatarUploadStatus, NoError>) {
+        guard let currentCall = self.currentCall else {
+            return
+        }
+        guard let data = image.jpegData(compressionQuality: 0.6) else {
+            return
+        }
+        
+        let resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
+        currentCall.accountContext.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: data)
+        let representation = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 640, height: 640), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false)
+        
+        self.currentUpdatingAvatar = (representation, 0.0)
+        
+        self.updateAvatarDisposable.set((uploadStatus
+        |> deliverOnMainQueue).start(next: { [weak self] status in
+            guard let self else {
+                return
+            }
+            if let progress = videoChatAvatarUploadProgress(status) {
+                self.currentUpdatingAvatar = (representation, Float(progress))
+            } else {
+                self.currentUpdatingAvatar = nil
+            }
+            self.state?.updated(transition: .spring(duration: 0.4))
+        }))
+        
+        self.state?.updated(transition: .spring(duration: 0.4))
+    }
+    
     private func updateProfilePhoto(_ image: UIImage) {
         guard let currentCall = self.currentCall else {
             return
@@ -567,16 +701,15 @@ extension VideoChatScreenComponent.View {
         let peerId = callState.myPeerId
         
         let resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
-        currentCall.accountContext.account.postbox.mediaBox.storeResourceData(resource.id, data: data)
+        currentCall.accountContext.engine.resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: data)
         let representation = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 640, height: 640), resource: resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false)
         
         self.currentUpdatingAvatar = (representation, 0.0)
 
-        let postbox = currentCall.accountContext.account.postbox
-        let signal = peerId.namespace == Namespaces.Peer.CloudUser ? currentCall.accountContext.engine.accountData.updateAccountPhoto(resource: resource, videoResource: nil, videoStartTimestamp: nil, markup: nil, mapResourceToAvatarSizes: { resource, representations in
-            return mapResourceToAvatarSizes(postbox: postbox, resource: resource, representations: representations)
-        }) : currentCall.accountContext.engine.peers.updatePeerPhoto(peerId: peerId, photo: currentCall.accountContext.engine.peers.uploadedPeerPhoto(resource: resource), mapResourceToAvatarSizes: { resource, representations in
-            return mapResourceToAvatarSizes(postbox: postbox, resource: resource, representations: representations)
+        let signal = peerId.namespace == Namespaces.Peer.CloudUser ? currentCall.accountContext.engine.accountData.updateAccountPhoto(resource: EngineMediaResource(resource), videoResource: nil, videoStartTimestamp: nil, markup: nil, mapResourceToAvatarSizes: { resource, representations in
+            return mapResourceToAvatarSizes(engine: currentCall.accountContext.engine, resource: resource, representations: representations)
+        }) : currentCall.accountContext.engine.peers.updatePeerPhoto(peerId: peerId, photo: currentCall.accountContext.engine.peers.uploadedPeerPhoto(resource: EngineMediaResource(resource)), mapResourceToAvatarSizes: { resource, representations in
+            return mapResourceToAvatarSizes(engine: currentCall.accountContext.engine, resource: resource, representations: representations)
         })
         
         self.updateAvatarDisposable.set((signal
@@ -609,7 +742,7 @@ extension VideoChatScreenComponent.View {
         let peerId = callState.myPeerId
         
         let photoResource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
-        currentCall.accountContext.account.postbox.mediaBox.storeResourceData(photoResource.id, data: data)
+        currentCall.accountContext.engine.resources.storeResourceData(id: EngineMediaResource.Id(photoResource.id), data: data)
         let representation = TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: 640, height: 640), resource: photoResource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false)
         
         self.currentUpdatingAvatar = (representation, 0.0)
@@ -661,7 +794,7 @@ extension VideoChatScreenComponent.View {
             let signalDisposable = signal.start(next: { next in
                 if let result = next as? TGMediaVideoConversionResult {
                     if let image = result.coverImage, let data = image.jpegData(compressionQuality: 0.7) {
-                        account.postbox.mediaBox.storeResourceData(photoResource.id, data: data)
+                        TelegramEngine(account: account).resources.storeResourceData(id: EngineMediaResource.Id(photoResource.id), data: data)
                     }
                     
                     if let timestamp = videoStartTimestamp {
@@ -677,7 +810,7 @@ extension VideoChatScreenComponent.View {
                             } else {
                                 resource = LocalFileMediaResource(fileId: Int64.random(in: Int64.min ... Int64.max))
                             }
-                            account.postbox.mediaBox.storeResourceData(resource.id, data: data, synchronous: true)
+                            TelegramEngine(account: account).resources.storeResourceData(id: EngineMediaResource.Id(resource.id), data: data, synchronous: true)
                             subscriber.putNext(resource)
                             
                             EngineTempBox.shared.dispose(tempFile)
@@ -708,12 +841,12 @@ extension VideoChatScreenComponent.View {
         self.updateAvatarDisposable.set((signal
         |> mapToSignal { videoResource -> Signal<UpdatePeerPhotoStatus, UploadPeerPhotoError> in
             if peerId.namespace == Namespaces.Peer.CloudUser {
-                return context.engine.accountData.updateAccountPhoto(resource: photoResource, videoResource: videoResource, videoStartTimestamp: videoStartTimestamp, markup: nil, mapResourceToAvatarSizes: { resource, representations in
-                    return mapResourceToAvatarSizes(postbox: account.postbox, resource: resource, representations: representations)
+                return context.engine.accountData.updateAccountPhoto(resource: EngineMediaResource(photoResource), videoResource: EngineMediaResource(videoResource), videoStartTimestamp: videoStartTimestamp, markup: nil, mapResourceToAvatarSizes: { resource, representations in
+                    return mapResourceToAvatarSizes(engine: context.engine, resource: resource, representations: representations)
                 })
             } else {
-                return context.engine.peers.updatePeerPhoto(peerId: peerId, photo: context.engine.peers.uploadedPeerPhoto(resource: photoResource), video: context.engine.peers.uploadedPeerVideo(resource: videoResource) |> map(Optional.init), videoStartTimestamp: videoStartTimestamp, mapResourceToAvatarSizes: { resource, representations in
-                    return mapResourceToAvatarSizes(postbox: account.postbox, resource: resource, representations: representations)
+                return context.engine.peers.updatePeerPhoto(peerId: peerId, photo: context.engine.peers.uploadedPeerPhoto(resource: EngineMediaResource(photoResource)), video: context.engine.peers.uploadedPeerVideo(resource: EngineMediaResource(videoResource)) |> map(Optional.init), videoStartTimestamp: videoStartTimestamp, mapResourceToAvatarSizes: { resource, representations in
+                    return mapResourceToAvatarSizes(engine: context.engine, resource: resource, representations: representations)
                 })
             }
         }
@@ -733,22 +866,35 @@ extension VideoChatScreenComponent.View {
     }
 }
 
+/// A participant's profile opens with the avatar expanded when there is a photo to expand, except on a
+/// tablet, as the chat header's profile does.
+func videoChatParticipantProfileAvatarInitiallyExpanded(hasProfilePhoto: Bool, isTablet: Bool) -> Bool {
+    return hasProfilePhoto && !isTablet
+}
+
 private final class ParticipantExtractedContentSource: ContextExtractedContentSource {
     let keepInPlace: Bool = false
     let ignoreContentTouches: Bool = false
     let blurBackground: Bool = true
     
     private let contentView: ContextExtractedContentContainingView
+    private weak var participantsView: VideoChatParticipantsComponent.View?
     
-    init(contentView: ContextExtractedContentContainingView) {
+    /// Cleared by an action that dismisses the menu without its content (`.dismissWithoutContent`): the item then
+    /// fades out where the menu shows it, and must not be put back into the list's transition surface, where it would
+    /// appear in its list slot at once and outlive a removal of its row.
+    var returnsToList: Bool = true
+    
+    init(contentView: ContextExtractedContentContainingView, participantsView: VideoChatParticipantsComponent.View?) {
         self.contentView = contentView
+        self.participantsView = participantsView
     }
     
     func takeView() -> ContextControllerTakeViewInfo? {
-        return ContextControllerTakeViewInfo(containingItem: .view(self.contentView), contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerTakeViewInfo(containingItem: .view(self.contentView), contentAreaInScreenSpace: mainWindowScreenBounds)
     }
     
     func putBack() -> ContextControllerPutBackViewInfo? {
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds, sourceTransitionSurface: self.returnsToList ? self.participantsView?.contextMenuTransitionSurface(for: self.contentView) : nil)
     }
 }

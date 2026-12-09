@@ -10,6 +10,11 @@ import AccountContext
 import TelegramPresentationData
 
 public final class TabSelectorComponent: Component {
+    public enum Style {
+        case glass
+        case legacy
+    }
+    
     public final class TransitionHint {
         public let scrollToEnd: Bool
         
@@ -36,15 +41,18 @@ public final class TabSelectorComponent: Component {
     public struct Colors: Equatable {
         public var foreground: UIColor
         public var selection: UIColor
+        public var normal: UIColor?
         public var simple: Bool
 
         public init(
             foreground: UIColor,
             selection: UIColor,
+            normal: UIColor? = nil,
             simple: Bool = false
         ) {
             self.foreground = foreground
             self.selection = selection
+            self.normal = normal
             self.simple = simple
         }
     }
@@ -53,17 +61,21 @@ public final class TabSelectorComponent: Component {
         public var font: UIFont
         public var spacing: CGFloat
         public var innerSpacing: CGFloat?
+        public var fillWidth: Bool
         public var lineSelection: Bool
         public var verticalInset: CGFloat
         public var allowScroll: Bool
+        public var height: CGFloat?
         
-        public init(font: UIFont, spacing: CGFloat, innerSpacing: CGFloat? = nil, lineSelection: Bool = false, verticalInset: CGFloat = 0.0, allowScroll: Bool = true) {
+        public init(font: UIFont, spacing: CGFloat = 2.0, innerSpacing: CGFloat? = nil, fillWidth: Bool = false, lineSelection: Bool = false, verticalInset: CGFloat = 0.0, allowScroll: Bool = true, height: CGFloat? = nil) {
             self.font = font
             self.spacing = spacing
             self.innerSpacing = innerSpacing
+            self.fillWidth = fillWidth
             self.lineSelection = lineSelection
             self.verticalInset = verticalInset
             self.allowScroll = allowScroll
+            self.height = height
         }
     }
     
@@ -76,27 +88,34 @@ public final class TabSelectorComponent: Component {
         public let id: AnyHashable
         public let content: Content
         public let isReorderable: Bool
-        public let contextAction: ((ASDisplayNode, ContextGesture) -> Void)?
+        /// The long-press menu. The gesture is nil when VoiceOver opens it (`contextAccessibilityLabel`).
+        public let contextAction: ((ASDisplayNode, ContextGesture?) -> Void)?
+        /// VoiceOver: the name of the custom action that opens the long-press menu ("More"); without it the menu has no
+        /// VoiceOver path.
+        public let contextAccessibilityLabel: String?
 
         public init(
             id: AnyHashable,
             content: Content,
             isReorderable: Bool = false,
-            contextAction: ((ASDisplayNode, ContextGesture) -> Void)? = nil
+            contextAction: ((ASDisplayNode, ContextGesture?) -> Void)? = nil,
+            contextAccessibilityLabel: String? = nil
         ) {
             self.id = id
             self.content = content
             self.isReorderable = isReorderable
             self.contextAction = contextAction
+            self.contextAccessibilityLabel = contextAccessibilityLabel
         }
         
         convenience public init(
             id: AnyHashable,
             title: String,
             isReorderable: Bool = false,
-            contextAction: ((ASDisplayNode, ContextGesture) -> Void)? = nil
+            contextAction: ((ASDisplayNode, ContextGesture?) -> Void)? = nil,
+            contextAccessibilityLabel: String? = nil
         ) {
-            self.init(id: id, content: .text(title), isReorderable: isReorderable, contextAction: contextAction)
+            self.init(id: id, content: .text(title), isReorderable: isReorderable, contextAction: contextAction, contextAccessibilityLabel: contextAccessibilityLabel)
         }
         
         public static func ==(lhs: Item, rhs: Item) -> Bool {
@@ -112,6 +131,9 @@ public final class TabSelectorComponent: Component {
             if (lhs.contextAction == nil) != (rhs.contextAction == nil) {
                 return false
             }
+            if lhs.contextAccessibilityLabel != rhs.contextAccessibilityLabel {
+                return false
+            }
             return true
         }
     }
@@ -119,27 +141,36 @@ public final class TabSelectorComponent: Component {
     public let context: AccountContext?
     public let colors: Colors
     public let theme: PresentationTheme
+    public let style: Style
     public let customLayout: CustomLayout?
     public let items: [Item]
     public let selectedId: AnyHashable?
     public let reorderItem: ((AnyHashable, AnyHashable) -> Void)?
     public let setSelectedId: (AnyHashable) -> Void
     public let transitionFraction: CGFloat?
-    
+    /// The colours (the titles', the selection's) animate as layer properties through the update's transition: the titles
+    /// white and tinted, the selection the layer's own background colour, rounded. For a theme update that must not
+    /// cross-fade (Profile v2's look switch). Off: as it always drew.
+    public let tintsColors: Bool
+
     public init(
         context: AccountContext? = nil,
         colors: Colors,
         theme: PresentationTheme,
+        style: Style = .legacy,
         customLayout: CustomLayout? = nil,
         items: [Item],
         selectedId: AnyHashable?,
         reorderItem: ((AnyHashable, AnyHashable) -> Void)? = nil,
         setSelectedId: @escaping (AnyHashable) -> Void,
-        transitionFraction: CGFloat? = nil
+        transitionFraction: CGFloat? = nil,
+        tintsColors: Bool = false
     ) {
+        self.tintsColors = tintsColors
         self.context = context
         self.colors = colors
         self.theme = theme
+        self.style = style
         self.customLayout = customLayout
         self.items = items
         self.selectedId = selectedId
@@ -158,6 +189,9 @@ public final class TabSelectorComponent: Component {
         if lhs.theme !== rhs.theme {
             return false
         }
+        if lhs.style != rhs.style {
+            return false
+        }
         if lhs.customLayout != rhs.customLayout {
             return false
         }
@@ -170,6 +204,9 @@ public final class TabSelectorComponent: Component {
         if (lhs.reorderItem == nil) != (rhs.reorderItem == nil) {
             return false
         }
+        if lhs.tintsColors != rhs.tintsColors {
+            return false
+        }
         if lhs.transitionFraction != rhs.transitionFraction {
             return false
         }
@@ -178,7 +215,7 @@ public final class TabSelectorComponent: Component {
     
     final class VisibleItem: UIView {
         let action: () -> Void
-        let contextAction: (ASDisplayNode, ContextGesture) -> Void
+        let contextAction: (ASDisplayNode, ContextGesture?) -> Void
         
         let extractedContainerNode: ContextExtractedContentContainingNode
         let containerNode: ContextControllerSourceNode
@@ -194,8 +231,82 @@ public final class TabSelectorComponent: Component {
         var theme: PresentationTheme?
         var size: CGSize?
         var isReordering: Bool = false
+        /// VoiceOver: the shown tab.
+        var isSelected: Bool = false
         
-        init(action: @escaping () -> Void, contextAction: @escaping (ASDisplayNode, ContextGesture) -> Void) {
+        // VoiceOver: a tab is one button named by the text it shows; activation selects it, as a tap does.
+        override var isAccessibilityElement: Bool {
+            get {
+                if accessibilityIsInsideViewElementsSubtree(self) {
+                    // Inside the chat's history subtree (see `accessibilityIsInsideViewElementsSubtree` for the boundary) the old result is kept.
+                    return false
+                }
+                return self.accessibilityLabel != nil
+            } set(value) {
+            }
+        }
+        
+        override var accessibilityLabel: String? {
+            get {
+                if case let .text(text)? = self.item?.content, !text.isEmpty {
+                    return text
+                }
+                guard let titleView = self.title.view else {
+                    return nil
+                }
+                let texts = titleView.accessibilityDisplayedContent().texts
+                return texts.isEmpty ? nil : texts.joined(separator: ", ")
+            } set(value) {
+            }
+        }
+        
+        override var accessibilityTraits: UIAccessibilityTraits {
+            get {
+                var traits: UIAccessibilityTraits = .button
+                if self.isSelected {
+                    traits.insert(.selected)
+                }
+                if !self.isUserInteractionEnabled {
+                    traits.insert(.notEnabled)
+                }
+                return traits
+            } set(value) {
+            }
+        }
+        
+        override func accessibilityActivate() -> Bool {
+            guard self.isUserInteractionEnabled, self.tapGesture?.isEnabled == true else {
+                return false
+            }
+            self.action()
+            return true
+        }
+        
+        private var accessibilityContextActionName: String?
+        private var accessibilityContextActions: [UIAccessibilityCustomAction]?
+        
+        /// The long-press menu as "More", offered only while the gesture itself is (not while reordering).
+        override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+            get {
+                guard let item = self.item, item.contextAction != nil, let name = item.contextAccessibilityLabel, self.containerNode.isGestureEnabled else {
+                    return nil
+                }
+                if self.accessibilityContextActionName != name || self.accessibilityContextActions == nil {
+                    self.accessibilityContextActionName = name
+                    self.accessibilityContextActions = [UIAccessibilityCustomAction(name: name, actionHandler: { [weak self] _ in
+                        guard let self, self.containerNode.isGestureEnabled else {
+                            return false
+                        }
+                        self.contextAction(self.extractedContainerNode, nil)
+                        return true
+                    })]
+                }
+                return self.accessibilityContextActions
+            } set(value) {
+            }
+        }
+        
+        init(action: @escaping () -> Void, contextAction: @escaping (ASDisplayNode, ContextGesture?) -> Void) {
             self.action = action
             self.contextAction = contextAction
             
@@ -379,6 +490,8 @@ public final class TabSelectorComponent: Component {
             self.alwaysBounceVertical = false
             self.clipsToBounds = false
             
+            // The selected tab's plate: the tab itself carries `.selected`.
+            self.selectionView.accessibilityElementsHidden = true
             self.addSubview(self.selectionView)
             
             let reorderRecognizer = ReorderGestureRecognizer(
@@ -499,15 +612,34 @@ public final class TabSelectorComponent: Component {
             self.setContentOffset(CGPoint(x: self.contentSize.width - self.bounds.width, y: 0.0), animated: true)
         }
         
+        public func frameForItem(_ id: AnyHashable) -> CGRect? {
+            if let item = self.visibleItems[id] {
+                return item.convert(item.bounds, to: self)
+            }
+            return nil
+        }
+        
         func update(component: TabSelectorComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
-            let selectionColorUpdated = component.colors.selection != self.component?.colors.selection
+            // `tintsColors`: the selection has no image (its colour is the layer's background colour); entering the mode
+            // drops it, leaving it draws it again.
+            let selectionColorUpdated = component.tintsColors ? (self.component?.tintsColors != true) : (component.colors.selection != self.component?.colors.selection || self.component?.tintsColors == true)
            
             self.component = component
             self.state = state
             
             self.reorderRecognizer?.isEnabled = component.reorderItem != nil
             
-            let baseHeight: CGFloat = 28.0
+            let baseHeight: CGFloat
+            if let customLayout = component.customLayout, let height = customLayout.height {
+                baseHeight = height
+            } else {
+                switch component.style {
+                case .glass:
+                    baseHeight = 32.0
+                case .legacy:
+                    baseHeight = 28.0
+                }
+            }
             
             var verticalInset: CGFloat = 0.0
             if let customLayout = component.customLayout {
@@ -529,7 +661,22 @@ public final class TabSelectorComponent: Component {
                 allowScroll = true
             }
             
-            if selectionColorUpdated {
+            if component.tintsColors {
+                // `tintsColors`: the selection is the layer's own background colour, rounded (in the layout below), so its
+                // colour animates through the transition. Not a white image tinted: the image is stretchable, and a
+                // multiply colour's alpha is lost on nine-sliced contents (a 5% selection showed opaque).
+                if selectionColorUpdated {
+                    self.selectionView.image = nil
+                }
+                (self.selectionView.layer.backgroundColor == nil ? .immediate : transition).setBackgroundColor(layer: self.selectionView.layer, color: component.colors.selection)
+            } else if selectionColorUpdated {
+                if self.selectionView.layer.backgroundColor != nil {
+                    // Out of `tintsColors`: the image again.
+                    self.selectionView.layer.removeAnimation(forKey: "backgroundColor")
+                    self.selectionView.layer.backgroundColor = nil
+                    self.selectionView.layer.cornerRadius = 0.0
+                    self.selectionView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                }
                 if isLineSelection {
                     self.selectionView.image = generateImage(CGSize(width: 5.0, height: 3.0), rotatedContext: { size, context in
                         context.clear(CGRect(origin: CGPoint(), size: size))
@@ -602,16 +749,21 @@ public final class TabSelectorComponent: Component {
                 if case .component = item.content {
                     useSelectionFraction = true
                 }
+                if let normal = component.colors.normal, normal != component.colors.foreground {
+                    useSelectionFraction = true
+                }
                 
                 let itemSize = itemView.title.update(
-                    transition: .immediate,
+                    transition: itemTransition,
                     component: AnyComponent(ItemComponent(
                         context: component.context,
                         content: item.content,
                         font: itemFont,
                         color: component.colors.foreground,
+                        normalColor: component.colors.normal,
                         selectedColor: component.colors.selection,
-                        selectionFraction: useSelectionFraction ? selectionFraction : 0.0
+                        selectionFraction: useSelectionFraction ? selectionFraction : 0.0,
+                        tintsColors: component.tintsColors
                     )),
                     environment: {},
                     containerSize: CGSize(width: 200.0, height: 100.0)
@@ -623,7 +775,9 @@ public final class TabSelectorComponent: Component {
             }
             
             let estimatedContentWidth = 2.0 * spacing + innerContentWidth + (CGFloat(component.items.count - 1) * (spacing + innerInset))
-            if estimatedContentWidth > availableSize.width && !allowScroll {
+            if component.customLayout?.fillWidth == true && estimatedContentWidth < availableSize.width && component.items.count > 1 {
+                spacing = (availableSize.width - innerContentWidth) / CGFloat(component.items.count + 1) - innerInset * 2.0
+            } else if estimatedContentWidth > availableSize.width && !allowScroll {
                 spacing = (availableSize.width - innerContentWidth) / CGFloat(component.items.count + 1)
                 innerInset = 0.0
             }
@@ -683,6 +837,7 @@ public final class TabSelectorComponent: Component {
                     }
                     
                     itemView.update(theme: component.theme, size: itemBackgroundRect.size, item: item, isReordering: item.isReorderable && component.reorderItem != nil, transition: itemTransition)
+                    itemView.isSelected = item.id == component.selectedId
                     
                     itemTransition.setPosition(view: itemTitleView, position: CGPoint(x: itemTitleFrame.minX, y: itemTitleFrame.minY))
                     itemTransition.setBounds(view: itemTitleView, bounds: CGRect(origin: CGPoint(), size: itemTitleFrame.size))
@@ -729,14 +884,26 @@ public final class TabSelectorComponent: Component {
                     }
                     
                     var mappedSelectionFrame = effectiveBackgroundRect.insetBy(dx: innerInset, dy: 0.0)
-                    mappedSelectionFrame.origin.y = mappedSelectionFrame.maxY + 6.0
+                    mappedSelectionFrame.origin.y = mappedSelectionFrame.maxY + 7.0
                     mappedSelectionFrame.size.height = 3.0
                     transition.setPosition(view: self.selectionView, position: mappedSelectionFrame.center)
                     transition.setBounds(view: self.selectionView, bounds: CGRect(origin: CGPoint(), size: mappedSelectionFrame.size))
                     transition.setTransform(view: self.selectionView, transform: CATransform3DIdentity)
+                    if component.tintsColors {
+                        // The line image's shape: the top corners rounded (radius 2), the bottom straight.
+                        self.selectionView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
+                        // Constant in the mode: set, not animated (a first animated layout would grow it from 0).
+                        self.selectionView.layer.cornerRadius = 2.0
+                    }
                 } else {
                     transition.setPosition(view: self.selectionView, position: selectedBackgroundRect.center)
                     transition.setBounds(view: self.selectionView, bounds: CGRect(origin: CGPoint(), size: selectedBackgroundRect.size))
+                    if component.tintsColors {
+                        // The capsule the stretchable circle image draws.
+                        self.selectionView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
+                        // Constant in the mode (the height is the base height): set, not animated.
+                        self.selectionView.layer.cornerRadius = selectedBackgroundRect.height / 2.0
+                    }
                     if selectedItemIsReordering {
                         transition.setTransform(view: self.selectionView, transform: CATransform3DMakeScale(1.1, 1.1, 1.0))
                     } else {
@@ -794,21 +961,27 @@ private final class ItemComponent: CombinedComponent {
     let content: TabSelectorComponent.Item.Content
     let font: UIFont
     let color: UIColor
+    let normalColor: UIColor?
     let selectedColor: UIColor
     let selectionFraction: CGFloat
-    
+    let tintsColors: Bool
+
     init(
         context: AccountContext?,
         content: TabSelectorComponent.Item.Content,
         font: UIFont,
         color: UIColor,
+        normalColor: UIColor?,
         selectedColor: UIColor,
-        selectionFraction: CGFloat
+        selectionFraction: CGFloat,
+        tintsColors: Bool
     ) {
+        self.tintsColors = tintsColors
         self.context = context
         self.content = content
         self.font = font
         self.color = color
+        self.normalColor = normalColor
         self.selectedColor = selectedColor
         self.selectionFraction = selectionFraction
     }
@@ -826,10 +999,16 @@ private final class ItemComponent: CombinedComponent {
         if lhs.color != rhs.color {
             return false
         }
+        if lhs.normalColor != rhs.normalColor {
+            return false
+        }
         if lhs.selectedColor != rhs.selectedColor {
             return false
         }
         if lhs.selectionFraction != rhs.selectionFraction {
+            return false
+        }
+        if lhs.tintsColors != rhs.tintsColors {
             return false
         }
         return true
@@ -845,7 +1024,7 @@ private final class ItemComponent: CombinedComponent {
             
             switch component.content {
             case let .text(text):
-                let attributedTitle = NSMutableAttributedString(string: text, font: component.font, textColor: component.color)
+                let attributedTitle = NSMutableAttributedString(string: text, font: component.font, textColor: component.normalColor ?? component.color)
                 var range = (attributedTitle.string as NSString).range(of: "⭐️")
                 if range.location != NSNotFound {
                     attributedTitle.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: .stars(tinted: false)), range: range)
@@ -858,17 +1037,23 @@ private final class ItemComponent: CombinedComponent {
                         animationRenderer: component.context?.animationRenderer,
                         placeholderColor: .white,
                         text: .plain(attributedTitle),
-                        displaysAsynchronously: false
+                        displaysAsynchronously: false,
+                        tintColors: component.tintsColors ? [component.normalColor ?? component.color] : nil
                     ),
                     availableSize: context.availableSize,
-                    transition: .immediate
+                    transition: component.tintsColors ? context.transition : .immediate
                 )
                 context.add(title
                     .position(CGPoint(x: title.size.width / 2.0, y: title.size.height / 2.0))
                     .opacity(1.0 - component.selectionFraction)
                 )
                 
-                let selectedAttributedTitle = NSMutableAttributedString(string: text, font: component.font, textColor: component.selectedColor)
+                var selectedColor = component.selectedColor
+                if let _ = component.normalColor {
+                    selectedColor = component.color
+                }
+                
+                let selectedAttributedTitle = NSMutableAttributedString(string: text, font: component.font, textColor: selectedColor)
                 range = (selectedAttributedTitle.string as NSString).range(of: "⭐️")
                 if range.location != NSNotFound {
                     selectedAttributedTitle.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: .stars(tinted: false)), range: range)
@@ -881,10 +1066,11 @@ private final class ItemComponent: CombinedComponent {
                         animationRenderer: nil,
                         placeholderColor: .white,
                         text: .plain(selectedAttributedTitle),
-                        displaysAsynchronously: false
+                        displaysAsynchronously: false,
+                        tintColors: component.tintsColors ? [selectedColor] : nil
                     ),
                     availableSize: context.availableSize,
-                    transition: .immediate
+                    transition: component.tintsColors ? context.transition : .immediate
                 )
                 context.add(selectedTitle
                     .position(CGPoint(x: selectedTitle.size.width / 2.0, y: selectedTitle.size.height / 2.0))

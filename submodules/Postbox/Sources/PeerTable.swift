@@ -11,7 +11,7 @@ final class PeerTable: Table {
     private let sharedEncoder = PostboxEncoder()
     private let sharedKey = ValueBoxKey(length: 8)
     
-    private var cachedPeers: [PeerId: Peer] = [:]
+    private let cachedPeers = GenerationalCache<PeerId, Peer>()
     private var updatedInitialPeers: [PeerId: Peer?] = [:]
     
     init(valueBox: ValueBox, table: ValueBoxTable, useCaches: Bool, reverseAssociatedTable: ReverseAssociatedPeerTable, peerTimeoutPropertiesTable: PeerTimeoutPropertiesTable) {
@@ -47,6 +47,14 @@ final class PeerTable: Table {
         return nil
     }
     
+    override var memoryCacheEntryCount: Int {
+        return self.cachedPeers.count
+    }
+
+    override func ageMemoryCache() {
+        self.cachedPeers.age()
+    }
+
     override func clearMemoryCache() {
         self.cachedPeers.removeAll()
         assert(self.updatedInitialPeers.isEmpty)
@@ -56,7 +64,17 @@ final class PeerTable: Table {
         var result: [((Peer, Bool)?, (Peer, Bool))] = []
         for (peerId, initialPeer) in self.updatedInitialPeers {
             if let peer = self.get(peerId) {
-                let isContact = contactsTable.isContact(peerId: peerId)
+                // A peer whose identity is overridden by an associated one (a secret chat) has no
+                // contact status of its own. ChatListIndexTable files it into a summary counter
+                // bucket using the associated peer's status, so the tag transitions derived from
+                // this must resolve it the same way or the chat lands in two buckets at once.
+                let contactPeerId: PeerId
+                if let associatedPeerId = peer.associatedPeerId, peer.associatedPeerOverridesIdentity {
+                    contactPeerId = associatedPeerId
+                } else {
+                    contactPeerId = peerId
+                }
+                let isContact = contactsTable.isContact(peerId: contactPeerId)
                 result.append((initialPeer.flatMap { ($0, isContact) }, (peer, isContact)))
             } else {
                 assertionFailure()

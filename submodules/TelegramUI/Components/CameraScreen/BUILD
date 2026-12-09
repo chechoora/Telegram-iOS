@@ -1,4 +1,4 @@
-load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library", "swift_test")
 load(
     "@build_bazel_rules_apple//apple:resources.bzl",
     "apple_resource_bundle",
@@ -68,6 +68,7 @@ swift_library(
         "//submodules/PresentationDataUtils",
         "//submodules/LocalMediaResources",
         "//submodules/Camera",
+        "//submodules/Camera/CameraLegacy",
         "//submodules/Components/MultilineTextComponent",
         "//submodules/Components/BlurredBackgroundComponent",
         "//submodules/Components/LottieAnimationComponent:LottieAnimationComponent",
@@ -76,7 +77,7 @@ swift_library(
         "//submodules/TelegramUI/Components/LottieComponent",
         "//submodules/TooltipUI",
         "//submodules/TelegramUI/Components/MediaEditor",
-        "//submodules/Components/MetalImageView",
+        "//submodules/AttachmentUI",
         "//submodules/TelegramUI/Components/CameraButtonComponent",
         "//submodules/Utils/VolumeButtons",
         "//submodules/TelegramNotices",
@@ -86,9 +87,35 @@ swift_library(
         "//submodules/UndoUI",
         "//submodules/ContextUI",
         "//submodules/AvatarNode",
+        "//submodules/ActivityIndicator",
         "//submodules/TelegramUI/Components/Utils/AnimatableProperty",
+        "//submodules/TelegramUI/Components/GlassBackgroundComponent",
+        "//submodules/TelegramUI/Components/GlassBarButtonComponent",
+        "//submodules/TelegramUI/Components/ShareWithPeersScreen",
+        "//submodules/TelegramUI/Components/PlainButtonComponent",
+        "//submodules/TelegramCallsUI",
+        "//submodules/TelegramUI/Components/Stories/StoryContainerScreen",
+        "//submodules/TelegramUI/Components/ChatEntityKeyboardInputNode",
+        "//submodules/TelegramUI/Components/LiquidLens",
+        "//submodules/TelegramUI/Components/TabSelectionRecognizer",
     ],
     visibility = [
         "//visibility:public",
+    ],
+)
+
+swift_test(
+    name = "CameraScreenTests",
+    srcs = [
+        "Sources/CameraScreenGating.swift",
+        "Sources/CameraBatchModel.swift",
+        "Sources/CameraDualPreviewPlacement.swift",
+        "Tests/CameraScreenGatingTests.swift",
+        "Tests/CameraBatchTests.swift",
+        "Tests/CameraScreenChatChromeTests.swift",
+        "Tests/CameraDualPreviewPlacementTests.swift",
+    ],
+    copts = [
+        "-warnings-as-errors",
     ],
 )

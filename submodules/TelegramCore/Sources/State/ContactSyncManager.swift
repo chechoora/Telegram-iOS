@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 
 
 private func normalizedPhoneNumber(_ value: String) -> String {
@@ -30,7 +30,6 @@ private enum ContactSyncOperationContent {
     case waitForUpdatedState
     case updatePresences
     case sync(importableContacts: [DeviceContactNormalizedPhoneNumber: ImportableDeviceContactData]?)
-    case updateIsContact([(PeerId, Bool)])
 }
 
 private final class ContactSyncManagerImpl {
@@ -102,10 +101,6 @@ private final class ContactSyncManagerImpl {
         }))
     }
     
-    func addIsContactUpdates(_ updates: [(PeerId, Bool)]) {
-        self.addOperation(.updateIsContact(updates))
-    }
-    
     func addOperation(_ content: ContactSyncOperationContent) {
         let id = self.nextId
         self.nextId += 1
@@ -131,26 +126,6 @@ private final class ContactSyncManagerImpl {
                     }
                 }
                 self.operations.append(operation)
-            case let .updateIsContact(updates):
-                var mergedUpdates: [(PeerId, Bool)] = []
-                var removeIndices: [Int] = []
-                for i in 0 ..< self.operations.count {
-                    if case let .updateIsContact(operationUpdates) = self.operations[i].content {
-                        if !self.operations[i].isRunning {
-                            mergedUpdates.append(contentsOf: operationUpdates)
-                            removeIndices.append(i)
-                        }
-                    }
-                }
-                mergedUpdates.append(contentsOf: updates)
-                for index in removeIndices.reversed() {
-                    self.operations.remove(at: index)
-                }
-                if self.operations.isEmpty || !self.operations[0].isRunning {
-                    self.operations.insert(operation, at: 0)
-                } else {
-                    self.operations.insert(operation, at: 1)
-                }
         }
         self.updateOperations()
     }
@@ -210,21 +185,6 @@ private final class ContactSyncManagerImpl {
                         strongSelf.reimportAttempts[identifier] = timestamp
                     }
                     
-                    completion()
-                }))
-            case let .updateIsContact(updates):
-                disposable.add((self.postbox.transaction { transaction -> Void in
-                    var contactPeerIds = transaction.getContactPeerIds()
-                    for (peerId, isContact) in updates {
-                        if isContact {
-                            contactPeerIds.insert(peerId)
-                        } else {
-                            contactPeerIds.remove(peerId)
-                        }
-                    }
-                    transaction.replaceContactPeerIds(contactPeerIds)
-                }
-                |> deliverOnMainQueue).start(completed: {
                     completion()
                 }))
         }
@@ -326,7 +286,7 @@ private func pushDeviceContactData(accountPeerId: PeerId, postbox: Postbox, netw
         batches = batches
         |> mapToSignal { intermediateResult -> Signal<PushDeviceContactsResult, NoError> in
             return network.request(Api.functions.contacts.importContacts(contacts: zip(0 ..< batch.count, batch).map { index, item -> Api.InputContact in
-                return .inputPhoneContact(clientId: Int64(index), phone: item.0.rawValue, firstName: item.1.firstName, lastName: item.1.lastName)
+                return .inputPhoneContact(.init(flags: 0, clientId: Int64(index), phone: item.0.rawValue, firstName: item.1.firstName, lastName: item.1.lastName, note: nil))
             }))
             |> map(Optional.init)
             |> `catch` { _ -> Signal<Api.contacts.ImportedContacts?, NoError> in
@@ -341,12 +301,14 @@ private func pushDeviceContactData(accountPeerId: PeerId, postbox: Postbox, netw
                         var importedCounts: [Int: Int32] = [:]
                         var peerIdByClientId: [Int64: PeerId] = [:]
                         switch result {
-                            case let .importedContacts(imported, popularInvites, retryContacts, users):
-                            updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: AccumulatedPeers(users: users))
+                            case let .importedContacts(importedContactsData):
+                                let (imported, popularInvites, retryContacts, users) = (importedContactsData.imported, importedContactsData.popularInvites, importedContactsData.retryContacts, importedContactsData.users)
+                                updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: AccumulatedPeers(users: users))
                             
                                 for item in imported {
                                     switch item {
-                                    case let .importedContact(userId, clientId):
+                                    case let .importedContact(importedContactData):
+                                        let (userId, clientId) = (importedContactData.userId, importedContactData.clientId)
                                         let peerId = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))
                                         addedContactPeerIds.insert(peerId)
                                         peerIdByClientId[clientId] = peerId
@@ -357,7 +319,8 @@ private func pushDeviceContactData(accountPeerId: PeerId, postbox: Postbox, netw
                                 }
                                 for item in popularInvites {
                                     switch item {
-                                        case let .popularContact(clientId, importers):
+                                        case let .popularContact(popularContactData):
+                                            let (clientId, importers) = (popularContactData.clientId, popularContactData.importers)
                                             importedCounts[Int(clientId)] = importers
                                     }
                                 }
@@ -402,11 +365,12 @@ private func updateContactPresences(postbox: Postbox, network: Network, accountP
     }
     |> mapToSignal { statuses -> Signal<Never, NoError> in
         return postbox.transaction { transaction -> Void in
-            var peerPresences: [PeerId: PeerPresence] = [:]
+            var peerPresences: [PeerId: UpdatedApiPresence] = [:]
             for status in statuses {
                 switch status {
-                    case let .contactStatus(userId, status):
-                        peerPresences[PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))] = TelegramUserPresence(apiStatus: status)
+                case let .contactStatus(contactStatusData):
+                    let (userId, status) = (contactStatusData.userId, contactStatusData.status)
+                    peerPresences[PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(userId))] = UpdatedApiPresence(status: status, isMin: false)
                 }
             }
             updatePeerPresencesClean(transaction: transaction, accountPeerId: accountPeerId, peerPresences: peerPresences)
@@ -429,12 +393,6 @@ final class ContactSyncManager {
     func beginSync(importableContacts: Signal<[DeviceContactNormalizedPhoneNumber: ImportableDeviceContactData], NoError>) {
         self.impl.with { impl in
             impl.beginSync(importableContacts: importableContacts)
-        }
-    }
-    
-    func addIsContactUpdates(_ updates: [(PeerId, Bool)]) {
-        self.impl.with { impl in
-            impl.addIsContactUpdates(updates)
         }
     }
 }

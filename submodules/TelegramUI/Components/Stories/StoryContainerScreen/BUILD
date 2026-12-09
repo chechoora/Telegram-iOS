@@ -1,4 +1,6 @@
 load("@build_bazel_rules_swift//swift:swift.bzl", "swift_library")
+load("@build_bazel_rules_apple//apple:ios.bzl", "ios_unit_test")
+load("@build_bazel_rules_apple//apple/testing/default_runner:ios_test_runner.bzl", "ios_test_runner")
 
 swift_library(
     name = "StoryContainerScreen",
@@ -10,6 +12,7 @@ swift_library(
         "-warnings-as-errors",
     ],
     deps = [
+        "//submodules/UrlWhitelist",
         "//submodules/Display",
         "//submodules/AsyncDisplayKit",
         "//submodules/ComponentFlow",
@@ -34,14 +37,14 @@ swift_library(
         "//submodules/TelegramUI/Components/ChatTimerScreen",
         "//submodules/TextFormat",
         "//submodules/PhoneNumberFormat",
-        "//submodules/ComposePollUI",
         "//submodules/TelegramIntents",
         "//submodules/LegacyUI",
-        "//submodules/WebSearchUI",
         "//submodules/PremiumUI",
         "//submodules/ICloudResources",
         "//submodules/LegacyComponents",
         "//submodules/TelegramUI/Components/LegacyCamera",
+        "//submodules/Camera",
+        "//submodules/TelegramUI/Components/ChatMediaSend",
         "//submodules/TelegramUI/Components/LegacyInstantVideoController",
         "//submodules/TelegramUI/Components/EntityKeyboard",
         "//submodules/TelegramUI/Components/Stories/StoryFooterPanelComponent",
@@ -73,7 +76,6 @@ swift_library(
         "//submodules/StickerPackPreviewUI",
         "//submodules/Components/AnimatedStickerComponent",
         "//submodules/OpenInExternalAppUI",
-        "//submodules/MediaPasteboardUI",
         "//submodules/WebPBinding",
         "//submodules/Utils/RangeSet",
         "//submodules/TelegramUI/Components/Stories/StoryStealthModeSheetScreen",
@@ -81,7 +83,9 @@ swift_library(
         "//submodules/TelegramUI/Components/LottieComponentResourceContent",
         "//submodules/TextSelectionNode",
         "//submodules/Pasteboard",
+        "//submodules/TelegramUI/Components/Chat/ChatRichTextEditorComposer",
         "//submodules/Speak",
+        "//submodules/TelegramUI/Components/TextProcessingScreen",
         "//submodules/TranslateUI",
         "//submodules/TelegramNotices",
         "//submodules/MediaPlayer:UniversalMediaPlayer",
@@ -89,6 +93,7 @@ swift_library(
         "//submodules/TelegramUI/Components/NavigationSearchComponent",
         "//submodules/TelegramUI/Components/TabSelectorComponent",
         "//submodules/TelegramUI/Components/OptionButtonComponent",
+        "//submodules/TelegramUI/Components/GlassBarButtonComponent",
         "//submodules/TelegramUI/Components/EmojiTextAttachmentView",
         "//submodules/Components/BalancedTextComponent",
         "//submodules/AnimatedCountLabelNode",
@@ -101,6 +106,51 @@ swift_library(
         "//submodules/TelegramUI/Components/Chat/ChatMessagePaymentAlertController",
         "//submodules/DirectMediaImageCache",
         "//submodules/PromptUI",
+        "//submodules/TelegramCallsUI",
+        "//submodules/TelegramUI/Components/AsyncListComponent",
+        "//submodules/Components/MultilineTextWithEntitiesComponent",
+        "//submodules/Components/MultilineTextComponent",
+        "//submodules/TelegramUI/Components/Chat/ChatSendStarsScreen",
+        "//submodules/TelegramUI/Components/GlassBackgroundComponent",
+        "//submodules/TelegramUI/Components/Stories/LiveChat/StoryLiveChatMessageComponent",
+        "//submodules/TelegramUI/Components/StarsParticleEffect",
+        "//submodules/TelegramUI/Components/AnimatedTextComponent",
+        "//submodules/TelegramUI/Components/AdminUserActionsSheet",
+        "//submodules/TelegramUI/Components/Chat/ChatSendAsContextMenu",
+        "//submodules/Components/HierarchyTrackingLayer",
+        "//submodules/Utils/LokiRng",
+        "//submodules/TelegramUI/Components/PeerNameTextComponent",
+        "//submodules/TelegramUI/Components/AlertComponent",
+    ],
+    visibility = [
+        "//visibility:public",
+    ],
+)
+
+swift_library(
+    name = "StoryContainerScreenTestsLib",
+    testonly = True,
+    srcs = glob([
+        "Tests/**/*.swift",
+    ]),
+    deps = [
+        ":StoryContainerScreen",
+        "//submodules/TelegramCore",
+    ],
+)
+
+ios_test_runner(
+    name = "StoryContainerScreenTestRunner",
+    device_type = "iPhone 17",
+    os_version = "26.5",
+)
+
+ios_unit_test(
+    name = "StoryContainerScreenTests",
+    minimum_os_version = "15.0",
+    runner = ":StoryContainerScreenTestRunner",
+    deps = [
+        ":StoryContainerScreenTestsLib",
     ],
     visibility = [
         "//visibility:public",

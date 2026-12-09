@@ -5,7 +5,6 @@ import ComponentFlow
 import PagerComponent
 import TelegramPresentationData
 import TelegramCore
-import Postbox
 import BundleIconComponent
 import AudioToolbox
 import SwiftSignalKit
@@ -106,6 +105,7 @@ public final class EntityKeyboardComponent: Component {
     public let defaultToEmojiTab: Bool
     public let externalTopPanelContainer: PagerExternalTopPanelContainer?
     public let externalBottomPanelContainer: PagerExternalTopPanelContainer?
+    public let externalTintMaskContainer: UIView?
     public let displayTopPanelBackground: DisplayTopPanelBackground
     public let topPanelExtensionUpdated: (CGFloat, ComponentTransition) -> Void
     public let topPanelScrollingOffset: (CGFloat, ComponentTransition) -> Void
@@ -125,6 +125,7 @@ public final class EntityKeyboardComponent: Component {
     public let useExternalSearchContainer: Bool
     public let hidePanels: Bool
     public let customTintColor: UIColor?
+    public let alwaysShowsTopPanel: Bool
     
     public init(
         theme: PresentationTheme,
@@ -141,6 +142,7 @@ public final class EntityKeyboardComponent: Component {
         defaultToEmojiTab: Bool,
         externalTopPanelContainer: PagerExternalTopPanelContainer?,
         externalBottomPanelContainer: PagerExternalTopPanelContainer?,
+        externalTintMaskContainer: UIView?,
         displayTopPanelBackground: DisplayTopPanelBackground,
         topPanelExtensionUpdated: @escaping (CGFloat, ComponentTransition) -> Void,
         topPanelScrollingOffset: @escaping (CGFloat, ComponentTransition) -> Void,
@@ -159,7 +161,8 @@ public final class EntityKeyboardComponent: Component {
         clipContentToTopPanel: Bool,
         useExternalSearchContainer: Bool,
         hidePanels: Bool = false,
-        customTintColor: UIColor? = nil
+        customTintColor: UIColor? = nil,
+        alwaysShowsTopPanel: Bool = false
     ) {
         self.theme = theme
         self.strings = strings
@@ -175,6 +178,7 @@ public final class EntityKeyboardComponent: Component {
         self.defaultToEmojiTab = defaultToEmojiTab
         self.externalTopPanelContainer = externalTopPanelContainer
         self.externalBottomPanelContainer = externalBottomPanelContainer
+        self.externalTintMaskContainer = externalTintMaskContainer
         self.displayTopPanelBackground = displayTopPanelBackground
         self.topPanelExtensionUpdated = topPanelExtensionUpdated
         self.topPanelScrollingOffset = topPanelScrollingOffset
@@ -194,6 +198,7 @@ public final class EntityKeyboardComponent: Component {
         self.useExternalSearchContainer = useExternalSearchContainer
         self.hidePanels = hidePanels
         self.customTintColor = customTintColor
+        self.alwaysShowsTopPanel = alwaysShowsTopPanel
     }
     
     public static func ==(lhs: EntityKeyboardComponent, rhs: EntityKeyboardComponent) -> Bool {
@@ -254,6 +259,9 @@ public final class EntityKeyboardComponent: Component {
         if lhs.isExpanded != rhs.isExpanded {
             return false
         }
+        if lhs.alwaysShowsTopPanel != rhs.alwaysShowsTopPanel {
+            return false
+        }
         if lhs.clipContentToTopPanel != rhs.clipContentToTopPanel {
             return false
         }
@@ -269,7 +277,7 @@ public final class EntityKeyboardComponent: Component {
     public final class View: UIView {
         private let tintContainerView: UIView
         
-        private let pagerView: ComponentHostView<EntityKeyboardChildEnvironment>
+        private let pagerView: ComponentView<EntityKeyboardChildEnvironment>
         
         private var component: EntityKeyboardComponent?
         public private(set) weak var state: EmptyComponentState?
@@ -292,18 +300,30 @@ public final class EntityKeyboardComponent: Component {
         
         override init(frame: CGRect) {
             self.tintContainerView = UIView()
-            self.pagerView = ComponentHostView<EntityKeyboardChildEnvironment>()
+            self.pagerView = ComponentView()
             
             super.init(frame: frame)
             
             //self.clipsToBounds = true
             self.disablesInteractiveTransitionGestureRecognizer = true
-            
-            self.addSubview(self.pagerView)
         }
         
         required init?(coder: NSCoder) {
             fatalError("init(coder:) has not been implemented")
+        }
+        
+        override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+            if self.alpha.isZero {
+                return nil
+            }
+            for view in self.subviews.reversed() {
+                if let result = view.hitTest(self.convert(point, to: view), with: event), result.isUserInteractionEnabled {
+                    return result
+                }
+            }
+            
+            let result = super.hitTest(point, with: event)
+            return result
         }
         
         func update(component: EntityKeyboardComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
@@ -314,7 +334,10 @@ public final class EntityKeyboardComponent: Component {
             var contentIcons: [PagerComponentContentIcon] = []
             var contentAccessoryLeftButtons: [AnyComponentWithIdentity<Empty>] = []
             var contentAccessoryRightButtons: [AnyComponentWithIdentity<Empty>] = []
-            
+
+            // The pack rows are clipped to the band beside iPhone Duo's side strip and keep the other inset.
+            let sideStrips = entityKeyboardSideStrips(leftInset: component.containerInsets.left, rightInset: component.containerInsets.right)
+
             let gifsContentItemIdUpdated = ActionSlot<(AnyHashable, AnyHashable?, ComponentTransition)>()
             let stickersContentItemIdUpdated = ActionSlot<(AnyHashable, AnyHashable?, ComponentTransition)>()
             let masksContentItemIdUpdated = ActionSlot<(AnyHashable, AnyHashable?, ComponentTransition)>()
@@ -386,7 +409,7 @@ public final class EntityKeyboardComponent: Component {
                     theme: component.theme,
                     customTintColor: component.customTintColor,
                     items: topMaskItems,
-                    containerSideInset: component.containerInsets.left + component.topPanelInsets.left,
+                    containerSideInset: component.containerInsets.left - sideStrips.left + component.topPanelInsets.left,
                     defaultActiveItemId: maskContent.panelItemGroups.first?.groupId,
                     activeContentItemIdUpdated: masksContentItemIdUpdated,
                     reorderItems: { [weak self] items in
@@ -398,16 +421,13 @@ public final class EntityKeyboardComponent: Component {
                 ))))
                 contentIcons.append(PagerComponentContentIcon(id: "masks", imageName: "Chat/Input/Media/EntityInputMasksIcon", title: component.strings.EmojiInput_TabMasks))
                 if let _ = component.maskContent?.inputInteractionHolder.inputInteraction?.openStickerSettings {
-                    contentAccessoryRightButtons.append(AnyComponentWithIdentity(id: "masks", component: AnyComponent(Button(
-                        content: AnyComponent(BundleIconComponent(
-                            name: "Chat/Input/Media/EntityInputSettingsIcon",
-                            tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                            maxSize: nil
-                        )),
+                    contentAccessoryRightButtons.append(AnyComponentWithIdentity(id: "masks", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                        icon: "Chat/Input/Media/EntityInputSettingsIcon",
+                        theme: component.theme,
                         action: {
                             maskContent.inputInteractionHolder.inputInteraction?.openStickerSettings?()
                         }
-                    ).minSize(CGSize(width: 38.0, height: 38.0)))))
+                    ))))
                 }
             }
             
@@ -415,16 +435,13 @@ public final class EntityKeyboardComponent: Component {
                 contents.append(AnyComponentWithIdentity(id: "gifs", component: AnyComponent(gifContent)))
                 contentIcons.append(PagerComponentContentIcon(id: "gifs", imageName: "Chat/Input/Media/EntityInputGifsIcon", title: component.strings.EmojiInput_TabGifs))
                 if let addImage = component.stickerContent?.inputInteractionHolder.inputInteraction?.addImage {
-                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "gifs", component: AnyComponent(Button(
-                        content: AnyComponent(BundleIconComponent(
-                            name: "Media Editor/AddImage",
-                            tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                            maxSize: nil
-                        )),
+                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "gifs", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                        icon: "Media Editor/AddImage",
+                        theme: component.theme,
                         action: {
                             addImage()
                         }
-                    ).minSize(CGSize(width: 38.0, height: 38.0)))))
+                    ))))
                 }
             }
             
@@ -526,7 +543,7 @@ public final class EntityKeyboardComponent: Component {
                     theme: component.theme,
                     customTintColor: component.customTintColor,
                     items: topStickerItems,
-                    containerSideInset: component.containerInsets.left + component.topPanelInsets.left,
+                    containerSideInset: component.containerInsets.left - sideStrips.left + component.topPanelInsets.left,
                     defaultActiveItemId: stickerContent.panelItemGroups.first?.groupId,
                     activeContentItemIdUpdated: stickersContentItemIdUpdated,
                     reorderItems: { [weak self] items in
@@ -538,28 +555,22 @@ public final class EntityKeyboardComponent: Component {
                 ))))
                 contentIcons.append(PagerComponentContentIcon(id: "stickers", imageName: "Chat/Input/Media/EntityInputStickersIcon", title: component.strings.EmojiInput_TabStickers))
                 if let _ = component.stickerContent?.inputInteractionHolder.inputInteraction?.openStickerSettings {
-                    contentAccessoryRightButtons.append(AnyComponentWithIdentity(id: "stickers", component: AnyComponent(Button(
-                        content: AnyComponent(BundleIconComponent(
-                            name: "Chat/Input/Media/EntityInputSettingsIcon",
-                            tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                            maxSize: nil
-                        )),
+                    contentAccessoryRightButtons.append(AnyComponentWithIdentity(id: "stickers", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                        icon: "Chat/Input/Media/EntityInputSettingsIcon",
+                        theme: component.theme,
                         action: {
                             stickerContent.inputInteractionHolder.inputInteraction?.openStickerSettings?()
                         }
-                    ).minSize(CGSize(width: 38.0, height: 38.0)))))
+                    ))))
                 }
                 if let addImage = component.stickerContent?.inputInteractionHolder.inputInteraction?.addImage {
-                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "stickers", component: AnyComponent(Button(
-                        content: AnyComponent(BundleIconComponent(
-                            name: "Media Editor/AddImage",
-                            tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                            maxSize: nil
-                        )),
+                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "stickers", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                        icon: "Media Editor/AddImage",
+                        theme: component.theme,
                         action: {
                             addImage()
                         }
-                    ).minSize(CGSize(width: 38.0, height: 38.0)))))
+                    ))))
                 }
             }
             
@@ -644,7 +655,7 @@ public final class EntityKeyboardComponent: Component {
                     theme: component.theme,
                     customTintColor: component.customTintColor,
                     items: topEmojiItems,
-                    containerSideInset: component.containerInsets.left + component.topPanelInsets.left,
+                    containerSideInset: component.containerInsets.left - sideStrips.left + component.topPanelInsets.left,
                     activeContentItemIdUpdated: emojiContentItemIdUpdated,
                     activeContentItemMapping: ["popular": "recent"],
                     reorderItems: { [weak self] items in
@@ -656,48 +667,40 @@ public final class EntityKeyboardComponent: Component {
                 ))))
                 contentIcons.append(PagerComponentContentIcon(id: "emoji", imageName: "Chat/Input/Media/EntityInputEmojiIcon", title: component.strings.EmojiInput_TabEmoji))
                 if let _ = deleteBackwards {
-                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "emoji", component: AnyComponent(Button(
-                        content: AnyComponent(BundleIconComponent(
-                            name: "Chat/Input/Media/EntityInputGlobeIcon",
-                            tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                            maxSize: nil
-                        )),
+                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "emoji", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                        icon: "Chat/Input/Media/EntityInputGlobeIcon",
+                        theme: component.theme,
                         action: { [weak self] in
                             guard let strongSelf = self, let component = strongSelf.component else {
                                 return
                             }
                             component.switchToTextInput()
                         }
-                    ).minSize(CGSize(width: 38.0, height: 38.0)))))
+                    ))))
                 } else if let addImage = component.emojiContent?.inputInteractionHolder.inputInteraction?.addImage {
-                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "emoji", component: AnyComponent(Button(
-                        content: AnyComponent(BundleIconComponent(
-                            name: "Media Editor/AddImage",
-                            tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                            maxSize: nil
-                        )),
+                    contentAccessoryLeftButtons.append(AnyComponentWithIdentity(id: "emoji", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                        icon: "Media Editor/AddImage",
+                        theme: component.theme,
                         action: {
                             addImage()
                         }
-                    ).minSize(CGSize(width: 38.0, height: 38.0)))))
+                    ))))
                 }
             }
                             
             if let _ = deleteBackwards {
-                contentAccessoryRightButtons.append(AnyComponentWithIdentity(id: "emoji", component: AnyComponent(Button(
-                    content: AnyComponent(BundleIconComponent(
-                        name: "Chat/Input/Media/EntityInputClearIcon",
-                        tintColor: component.theme.chat.inputMediaPanel.panelIconColor,
-                        maxSize: nil
-                    )),
+                contentAccessoryRightButtons.append(AnyComponentWithIdentity(id: "emoji", component: AnyComponent(EntityKeyboardBottomPanelButton(
+                    icon: "Chat/Input/Media/EntityInputClearIcon",
+                    theme: component.theme,
                     action: {
                         deleteBackwards?()
                         AudioServicesPlaySystemSound(1155)
+                    },
+                    holdAction: {
+                        deleteBackwards?()
+                        AudioServicesPlaySystemSound(1155)
                     }
-                ).withHoldAction({ _ in
-                    deleteBackwards?()
-                    AudioServicesPlaySystemSound(1155)
-                }).minSize(CGSize(width: 38.0, height: 38.0)))))
+                ))))
             }
             
             let panelHideBehavior: PagerComponentPanelHideBehavior
@@ -705,7 +708,7 @@ public final class EntityKeyboardComponent: Component {
                 panelHideBehavior = .hide
             } else if component.hidePanels {
                 panelHideBehavior = .disable
-            } else if component.isExpanded {
+            } else if component.isExpanded || component.alwaysShowsTopPanel {
                 panelHideBehavior = .show
             } else {
                 panelHideBehavior = .hideOnScroll
@@ -714,6 +717,12 @@ public final class EntityKeyboardComponent: Component {
             var forceUpdate = false
             if let _ = transition.userData(PagerComponentForceUpdate.self) {
                 forceUpdate = true
+            }
+            
+            var bottomPanelContainerInsets = component.containerInsets
+            if bottomPanelContainerInsets.left == 0.0 && bottomPanelContainerInsets.bottom != 0.0 {
+                bottomPanelContainerInsets.left += 16.0
+                bottomPanelContainerInsets.right += 16.0
             }
             
             let isContentInFocus = component.isContentInFocus && self.searchComponent == nil
@@ -732,18 +741,22 @@ public final class EntityKeyboardComponent: Component {
                     topPanel: AnyComponent(EntityKeyboardTopContainerPanelComponent(
                         theme: component.theme,
                         overflowHeight: component.hiddenInputHeight,
+                        topInset: component.externalTopPanelContainer == nil ? 8.0 : 0.0,
+                        height: component.externalTopPanelContainer == nil ? 40.0 : 34.0,
+                        sideStrips: sideStrips,
                         displayBackground: component.externalTopPanelContainer != nil ? .none : component.displayTopPanelBackground
                     )),
                     externalTopPanelContainer: component.externalTopPanelContainer,
                     bottomPanel: component.displayBottomPanel ? AnyComponent(EntityKeyboardBottomPanelComponent(
                         theme: component.theme,
-                        containerInsets: component.containerInsets,
+                        containerInsets: bottomPanelContainerInsets,
                         deleteBackwards: { [weak self] in
                             self?.component?.emojiContent?.inputInteractionHolder.inputInteraction?.deleteBackwards?()
                             AudioServicesPlaySystemSound(0x451)
                         }
                     )) : nil,
                     externalBottomPanelContainer: component.externalBottomPanelContainer,
+                    externalTintMaskContainer: component.externalTintMaskContainer,
                     panelStateUpdated: { [weak self] panelState, transition in
                         guard let strongSelf = self else {
                             return
@@ -795,7 +808,12 @@ public final class EntityKeyboardComponent: Component {
                 forceUpdate: forceUpdate,
                 containerSize: availableSize
             )
-            transition.setFrame(view: self.pagerView, frame: CGRect(origin: CGPoint(), size: pagerSize))
+            if let pagerComponentView = self.pagerView.view {
+                if pagerComponentView.superview == nil {
+                    self.insertSubview(pagerComponentView, at: 0)
+                }
+                transition.setFrame(view: pagerComponentView, frame: CGRect(origin: CGPoint(), size: pagerSize))
+            }
             
             let accountContext = component.emojiContent?.context ?? component.stickerContent?.context
             if let searchComponent = self.searchComponent, let accountContext = accountContext {
@@ -822,7 +840,8 @@ public final class EntityKeyboardComponent: Component {
                             context: accountContext,
                             theme: component.theme,
                             deviceMetrics: component.deviceMetrics,
-                            inputHeight: component.inputHeight
+                            inputHeight: component.inputHeight,
+                            sideStrips: sideStrips
                         )
                     },
                     containerSize: availableSize
@@ -994,6 +1013,14 @@ public final class EntityKeyboardComponent: Component {
             
             pagerContentView.scrollToItemGroup(id: groupId, subgroupId: subgroupId, animated: animated)
             pagerView.collapseTopPanel()
+        }
+        
+        public func revealHiddenPanels() {
+            guard let pagerView = self.pagerView.findTaggedView(tag: PagerComponentViewTag()) as? PagerComponent<EntityKeyboardChildEnvironment, EntityKeyboardTopContainerPanelEnvironment>.View else {
+                return
+            }
+            
+            pagerView.revealHiddenPanels()
         }
         
         private func reorderPacks(category: ReorderCategory, items: [EntityKeyboardTopPanelComponent.Item]) {

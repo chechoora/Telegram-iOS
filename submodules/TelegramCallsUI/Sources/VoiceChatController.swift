@@ -9,25 +9,21 @@ import TelegramStringFormatting
 import TelegramVoip
 import TelegramAudio
 import AccountContext
-import Postbox
 import TelegramCore
 import MergeLists
 import ItemListUI
 import AppBundle
 import ContextUI
-import ShareController
 import DeleteChatPeerActionSheetItem
 import UndoUI
 import AlertUI
 import PresentationDataUtils
 import DirectionalPanGesture
-import PeerInfoUI
 import AvatarNode
 import TooltipUI
 import LegacyUI
 import LegacyComponents
 import LegacyMediaPickerUI
-import WebSearchUI
 import MapResourceToAvatarSizes
 import SolidRoundedButtonNode
 import AudioBlob
@@ -127,7 +123,7 @@ struct VoiceChatPeerEntry: Identifiable {
         case raisedHand
     }
     
-    var peer: Peer
+    var peer: EnginePeer
     var about: String?
     var isMyPeer: Bool
     var videoEndpointId: String?
@@ -149,7 +145,7 @@ struct VoiceChatPeerEntry: Identifiable {
     }
 
     init(
-        peer: Peer,
+        peer: EnginePeer,
         about: String?,
         isMyPeer: Bool,
         videoEndpointId: String?,
@@ -184,12 +180,12 @@ struct VoiceChatPeerEntry: Identifiable {
         self.isLandscape = isLandscape
     }
     
-    var stableId: PeerId {
+    var stableId: EnginePeer.Id {
         return self.peer.id
     }
-    
+
     static func ==(lhs: VoiceChatPeerEntry, rhs: VoiceChatPeerEntry) -> Bool {
-        if !lhs.peer.isEqual(rhs.peer) {
+        if lhs.peer != rhs.peer {
             return false
         }
         if lhs.about != rhs.about {
@@ -280,12 +276,12 @@ private final class VoiceChatContextExtractedContentSource: ContextExtractedCont
     
     func takeView() -> ContextControllerTakeViewInfo? {
         self.animateTransitionIn()
-        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: UIScreen.main.bounds, maskView: self.maskView)
+        return ContextControllerTakeViewInfo(containingItem: .node(self.sourceNode), contentAreaInScreenSpace: mainWindowScreenBounds, maskView: self.maskView)
     }
     
     func putBack() -> ContextControllerPutBackViewInfo? {
         self.animateTransitionOut()
-        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: UIScreen.main.bounds, maskView: self.maskView)
+        return ContextControllerPutBackViewInfo(contentAreaInScreenSpace: mainWindowScreenBounds, maskView: self.maskView)
     }
 }
 
@@ -299,7 +295,7 @@ final class VoiceChatContextReferenceContentSource: ContextReferenceContentSourc
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }
 

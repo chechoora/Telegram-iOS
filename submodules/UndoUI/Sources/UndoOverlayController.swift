@@ -8,17 +8,21 @@ import ComponentFlow
 import AnimatedTextComponent
 
 public enum UndoOverlayContent {
+    /// In the text of `actionSucceeded`: the character the Gram icon is drawn in place of (a private-use one, so no
+    /// text carries it by chance).
+    public static let gramIconPlaceholder: String = "\u{E0F8}"
+
     case removedChat(context: AccountContext, title: NSAttributedString, text: String?)
     case archivedChat(peerId: Int64, title: String, text: String, undo: Bool)
     case hidArchive(title: String, text: String, undo: Bool)
     case revealedArchive(title: String, text: String, undo: Bool)
     case succeed(text: String, timeout: Double?, customUndoText: String?)
     case info(title: String?, text: String, timeout: Double?, customUndoText: String?)
-    case emoji(name: String, text: String)
+    case emoji(name: String, text: String, interactive: Bool = false)
     case swipeToReply(title: String, text: String)
     case actionSucceeded(title: String?, text: String, cancel: String?, destructive: Bool)
     case stickersModified(title: String, text: String, undo: Bool, info: StickerPackCollectionInfo, topItem: StickerPackItem?, context: AccountContext)
-    case dice(dice: TelegramMediaDice, context: AccountContext, text: String, action: String?)
+    case dice(dice: TelegramMediaDice, context: AccountContext, text: String, action: String?, changeAction: String?)
     case chatAddedToFolder(context: AccountContext, chatTitle: String, folderTitle: NSAttributedString)
     case chatRemovedFromFolder(context: AccountContext, chatTitle: String, folderTitle: NSAttributedString)
     case messagesUnpinned(title: String, text: String, undo: Bool, isHidden: Bool)
@@ -83,11 +87,13 @@ public final class UndoOverlayController: ViewController {
     }
     
     public struct Appearance {
+        public var isNarrow: Bool?
         public var isBlurred: Bool?
         public var sideInset: CGFloat?
         public var bottomInset: CGFloat?
         
-        public init(isBlurred: Bool? = nil, sideInset: CGFloat? = nil, bottomInset: CGFloat? = nil) {
+        public init(isNarrow: Bool? = nil, isBlurred: Bool? = nil, sideInset: CGFloat? = nil, bottomInset: CGFloat? = nil) {
+            self.isNarrow = isNarrow
             self.isBlurred = isBlurred
             self.sideInset = sideInset
             self.bottomInset = bottomInset

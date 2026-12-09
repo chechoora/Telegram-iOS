@@ -4,7 +4,7 @@ import FactCheckAlertController
 
 extension ChatControllerImpl {
     func openEditMessageFactCheck(messageId: EngineMessage.Id) {
-        guard let message = self.chatDisplayNode.historyNode.messageInCurrentHistoryView(messageId) else {
+        guard let message = self.chatDisplayNode.historyNode.messageInCurrentHistoryView(messageId)?._asMessage() else {
             return
         }
         var currentText: String = ""
@@ -16,7 +16,12 @@ extension ChatControllerImpl {
                 break
             }
         }
-        let controller = factCheckAlertController(context: self.context, updatedPresentationData: self.updatedPresentationData, value: currentText, entities: currentEntities, apply: { [weak self] text, entities in
+        let controller = factCheckAlertController(
+            context: self.context,
+            updatedPresentationData: self.updatedPresentationData,
+            value: currentText,
+            entities: currentEntities,
+            apply: { [weak self] text, entities in
             guard let self else {
                 return
             }

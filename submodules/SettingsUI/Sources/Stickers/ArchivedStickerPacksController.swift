@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
@@ -10,10 +9,10 @@ import ItemListUI
 import PresentationDataUtils
 import OverlayStatusController
 import AccountContext
+import AlertComponent
 import StickerPackPreviewUI
 import ItemListStickerPackItem
 import UndoUI
-import ShareController
 
 public enum ArchivedStickerPacksControllerMode {
     case stickers
@@ -25,12 +24,12 @@ private final class ArchivedStickerPacksControllerArguments {
     let context: AccountContext
     
     let openStickerPack: (StickerPackCollectionInfo) -> Void
-    let setPackIdWithRevealedOptions: (ItemCollectionId?, ItemCollectionId?) -> Void
+    let setPackIdWithRevealedOptions: (EngineItemCollectionId?, EngineItemCollectionId?) -> Void
     let addPack: (StickerPackCollectionInfo) -> Void
     let removePack: (StickerPackCollectionInfo) -> Void
-    let togglePackSelected: (ItemCollectionId) -> Void
-    
-    init(context: AccountContext, openStickerPack: @escaping (StickerPackCollectionInfo) -> Void, setPackIdWithRevealedOptions: @escaping (ItemCollectionId?, ItemCollectionId?) -> Void, addPack: @escaping (StickerPackCollectionInfo) -> Void, removePack: @escaping (StickerPackCollectionInfo) -> Void, togglePackSelected: @escaping (ItemCollectionId) -> Void) {
+    let togglePackSelected: (EngineItemCollectionId) -> Void
+
+    init(context: AccountContext, openStickerPack: @escaping (StickerPackCollectionInfo) -> Void, setPackIdWithRevealedOptions: @escaping (EngineItemCollectionId?, EngineItemCollectionId?) -> Void, addPack: @escaping (StickerPackCollectionInfo) -> Void, removePack: @escaping (StickerPackCollectionInfo) -> Void, togglePackSelected: @escaping (EngineItemCollectionId) -> Void) {
         self.context = context
         self.openStickerPack = openStickerPack
         self.setPackIdWithRevealedOptions = setPackIdWithRevealedOptions
@@ -46,7 +45,7 @@ private enum ArchivedStickerPacksSection: Int32 {
 
 private enum ArchivedStickerPacksEntryId: Hashable {
     case index(Int32)
-    case pack(ItemCollectionId)
+    case pack(EngineItemCollectionId)
 }
 
 private enum ArchivedStickerPacksEntry: ItemListNodeEntry {
@@ -141,7 +140,7 @@ private enum ArchivedStickerPacksEntry: ItemListNodeEntry {
             case let .info(_, text):
                 return ItemListTextItem(presentationData: presentationData, text: .plain(text), sectionId: self.section)
             case let .pack(_, _, _, info, topItem, count, animatedStickers, enabled, editing, selected):
-                return ItemListStickerPackItem(presentationData: presentationData, context: arguments.context, packInfo: StickerPackCollectionInfo.Accessor(info), itemCount: count, topItem: topItem, unread: false, control: editing.editing ? .check(checked: selected ?? false) : .installation(installed: false), editing: editing, enabled: enabled, playAnimatedStickers: animatedStickers, sectionId: self.section, action: {
+                return ItemListStickerPackItem(presentationData: presentationData, context: arguments.context, systemStyle: .glass, packInfo: StickerPackCollectionInfo.Accessor(info), itemCount: count, topItem: topItem, unread: false, control: editing.editing ? .check(checked: selected ?? false) : .installation(installed: false), editing: editing, enabled: enabled, playAnimatedStickers: animatedStickers, sectionId: self.section, action: {
                     arguments.openStickerPack(info)
                 }, setPackIdWithRevealedOptions: { current, previous in
                     arguments.setPackIdWithRevealedOptions(current, previous)
@@ -158,18 +157,18 @@ private enum ArchivedStickerPacksEntry: ItemListNodeEntry {
 
 private struct ArchivedStickerPacksControllerState: Equatable {
     let editing: Bool
-    let selectedPackIds: Set<ItemCollectionId>?
-    let packIdWithRevealedOptions: ItemCollectionId?
-    let removingPackIds: Set<ItemCollectionId>
-    
+    let selectedPackIds: Set<EngineItemCollectionId>?
+    let packIdWithRevealedOptions: EngineItemCollectionId?
+    let removingPackIds: Set<EngineItemCollectionId>
+
     init() {
         self.editing = false
         self.selectedPackIds = nil
         self.packIdWithRevealedOptions = nil
         self.removingPackIds = Set()
     }
-    
-    init(editing: Bool, selectedPackIds: Set<ItemCollectionId>?, packIdWithRevealedOptions: ItemCollectionId?, removingPackIds: Set<ItemCollectionId>) {
+
+    init(editing: Bool, selectedPackIds: Set<EngineItemCollectionId>?, packIdWithRevealedOptions: EngineItemCollectionId?, removingPackIds: Set<EngineItemCollectionId>) {
         self.editing = editing
         self.selectedPackIds = selectedPackIds
         self.packIdWithRevealedOptions = packIdWithRevealedOptions
@@ -197,22 +196,22 @@ private struct ArchivedStickerPacksControllerState: Equatable {
         return ArchivedStickerPacksControllerState(editing: editing, selectedPackIds: self.selectedPackIds, packIdWithRevealedOptions: self.packIdWithRevealedOptions, removingPackIds: self.removingPackIds)
     }
     
-    func withUpdatedSelectedPackIds(_ selectedPackIds: Set<ItemCollectionId>?) -> ArchivedStickerPacksControllerState {
+    func withUpdatedSelectedPackIds(_ selectedPackIds: Set<EngineItemCollectionId>?) -> ArchivedStickerPacksControllerState {
         return ArchivedStickerPacksControllerState(editing: self.editing, selectedPackIds: selectedPackIds, packIdWithRevealedOptions: self.packIdWithRevealedOptions, removingPackIds: self.removingPackIds)
     }
-    
-    func withUpdatedPackIdWithRevealedOptions(_ packIdWithRevealedOptions: ItemCollectionId?) -> ArchivedStickerPacksControllerState {
+
+    func withUpdatedPackIdWithRevealedOptions(_ packIdWithRevealedOptions: EngineItemCollectionId?) -> ArchivedStickerPacksControllerState {
         return ArchivedStickerPacksControllerState(editing: self.editing, selectedPackIds: self.selectedPackIds, packIdWithRevealedOptions: packIdWithRevealedOptions, removingPackIds: self.removingPackIds)
     }
-    
-    func withUpdatedRemovingPackIds(_ removingPackIds: Set<ItemCollectionId>) -> ArchivedStickerPacksControllerState {
+
+    func withUpdatedRemovingPackIds(_ removingPackIds: Set<EngineItemCollectionId>) -> ArchivedStickerPacksControllerState {
         return ArchivedStickerPacksControllerState(editing: self.editing, selectedPackIds: self.selectedPackIds, packIdWithRevealedOptions: self.packIdWithRevealedOptions, removingPackIds: removingPackIds)
     }
 }
 
-private func archivedStickerPacksControllerEntries(context: AccountContext, mode: ArchivedStickerPacksControllerMode, presentationData: PresentationData, state: ArchivedStickerPacksControllerState, packs: [ArchivedStickerPackItem]?, installedView: CombinedView, stickerSettings: StickerSettings) -> [ArchivedStickerPacksEntry] {
+private func archivedStickerPacksControllerEntries(context: AccountContext, mode: ArchivedStickerPacksControllerMode, presentationData: PresentationData, state: ArchivedStickerPacksControllerState, packs: [ArchivedStickerPackItem]?, installedIds: [EngineItemCollectionId], stickerSettings: StickerSettings) -> [ArchivedStickerPacksEntry] {
     var entries: [ArchivedStickerPacksEntry] = []
-    
+
     if let packs = packs {
         let info: String
         switch mode {
@@ -222,11 +221,8 @@ private func archivedStickerPacksControllerEntries(context: AccountContext, mode
             info = presentationData.strings.StickerPacksSettings_ArchivedPacks_Info
         }
         entries.append(.info(presentationData.theme, info + "\n\n"))
-        
-        var installedIds = Set<ItemCollectionId>()
-        if let view = installedView.views[.itemCollectionIds(namespaces: [Namespaces.ItemCollection.CloudStickerPacks])] as? ItemCollectionIdsView, let ids = view.idsByNamespace[Namespaces.ItemCollection.CloudStickerPacks] {
-            installedIds = ids
-        }
+
+        let installedIds = Set(installedIds)
         
         var index: Int32 = 0
         for item in packs {
@@ -249,11 +245,17 @@ private func archivedStickerPacksControllerEntries(context: AccountContext, mode
     return entries
 }
 
-public func archivedStickerPacksController(context: AccountContext, mode: ArchivedStickerPacksControllerMode, archived: [ArchivedStickerPackItem]?, forceTheme: PresentationTheme? = nil, updatedPacks: @escaping ([ArchivedStickerPackItem]?) -> Void) -> ViewController {
+public func archivedStickerPacksController(context: AccountContext, mode: ArchivedStickerPacksControllerMode, archived: [ArchivedStickerPackItem]?, forceTheme: PresentationTheme? = nil, updatedPacks: @escaping ([ArchivedStickerPackItem]?) -> Void, forceEdit: Bool = false) -> ViewController {
     let statePromise = ValuePromise(ArchivedStickerPacksControllerState(), ignoreRepeated: true)
     let stateValue = Atomic(value: ArchivedStickerPacksControllerState())
     let updateState: ((ArchivedStickerPacksControllerState) -> ArchivedStickerPacksControllerState) -> Void = { f in
         statePromise.set(stateValue.modify { f($0) })
+    }
+    
+    if forceEdit {
+        updateState {
+            $0.withUpdatedEditing(true).withUpdatedSelectedPackIds(Set())
+        }
     }
     
     var presentControllerImpl: ((ViewController, ViewControllerPresentationArguments?) -> Void)?
@@ -264,7 +266,7 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
     let resolveDisposable = MetaDisposable()
     actionsDisposable.add(resolveDisposable)
     
-    let removePackDisposables = DisposableDict<ItemCollectionId>()
+    let removePackDisposables = DisposableDict<EngineItemCollectionId>()
     actionsDisposable.add(removePackDisposables)
     
     let namespace: ArchivedStickerPacksNamespace
@@ -283,8 +285,8 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
         updatedPacks(packs)
     }))
     
-    let installedStickerPacks = Promise<CombinedView>()
-    installedStickerPacks.set(context.account.postbox.combinedView(keys: [.itemCollectionIds(namespaces: [Namespaces.ItemCollection.CloudStickerPacks])]))
+    let installedStickerPacks = Promise<[EngineItemCollectionId]>()
+    installedStickerPacks.set(context.engine.data.subscribe(TelegramEngine.EngineData.Item.ItemCollections.InstalledPackIds(namespace: Namespaces.ItemCollection.CloudStickerPacks)))
     
     var presentationData = context.sharedContext.currentPresentationData.with { $0 }
     if let forceTheme {
@@ -423,7 +425,8 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
         }
     }, togglePackSelected: { packId in
         updateState { state in
-            if var selectedPackIds = state.selectedPackIds {
+            if state.editing {
+                var selectedPackIds = state.selectedPackIds ?? Set()
                 if selectedPackIds.contains(packId) {
                     selectedPackIds.remove(packId)
                 } else {
@@ -440,7 +443,7 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
     
     let signal = combineLatest(context.sharedContext.presentationData, statePromise.get() |> deliverOnMainQueue, stickerPacks.get() |> deliverOnMainQueue, installedStickerPacks.get() |> deliverOnMainQueue, context.sharedContext.accountManager.sharedData(keys: [ApplicationSpecificSharedDataKeys.stickerSettings]) |> deliverOnMainQueue)
     |> deliverOnMainQueue
-    |> map { presentationData, state, packs, installedView, sharedData -> (ItemListControllerState, (ItemListNodeState, Any)) in
+    |> map { presentationData, state, packs, installedIds, sharedData -> (ItemListControllerState, (ItemListNodeState, Any)) in
         var presentationData = presentationData
         if let forceTheme {
             presentationData = presentationData.withUpdated(theme: forceTheme)
@@ -455,7 +458,7 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
         var toolbarItem: ItemListToolbarItem?
         if let packs = packs, packs.count != 0 {
             if state.editing {
-                rightNavigationButton = ItemListNavigationButton(content: .text(presentationData.strings.Common_Done), style: .bold, enabled: true, action: {
+                rightNavigationButton = ItemListNavigationButton(content: .icon(.done), style: .bold, enabled: true, staysInRow: true, action: {
                     updateState {
                         $0.withUpdatedEditing(false)
                     }
@@ -463,19 +466,15 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
                 
                 let selectedCount = Int32(state.selectedPackIds?.count ?? 0)
                 toolbarItem = StickersToolbarItem(selectedCount: selectedCount, actions: [.init(title: presentationData.strings.StickerPacks_ActionDelete, isEnabled: selectedCount > 0, action: {
-                    let actionSheet = ActionSheetController(presentationData: presentationData)
-                    var items: [ActionSheetItem] = []
-                    
                     let title: String
                     switch mode {
                     case .emoji:
-                        title = presentationData.strings.StickerPacks_DeleteEmojiPacksConfirmation(selectedCount)
+                        title = presentationData.strings.StickerPacks_DeleteEmojiPacksAlert_Title(selectedCount)
                     default:
-                        title = presentationData.strings.StickerPacks_DeleteStickerPacksConfirmation(selectedCount)
+                        title = presentationData.strings.StickerPacks_DeleteStickerPacksAlert_Title(selectedCount)
                     }
                     
-                    items.append(ActionSheetButtonItem(title: title, color: .destructive, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
+                    let commit: () -> Void = {
                        
                         updateState {
                             $0.withUpdatedEditing(false).withUpdatedSelectedPackIds(nil)
@@ -506,33 +505,33 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
                                 }).start()
                             }
                         }
-                    }))
-                    actionSheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                        })
-                    ])])
-                    presentControllerImpl?(actionSheet, nil)
+                    }
+                    let alertController = AlertScreen(
+                        title: title,
+                        text: presentationData.strings.StickerPacks_DeletePacksAlert_Text(selectedCount),
+                        actions: [
+                            AlertScreen.Action(title: presentationData.strings.Common_Cancel),
+                            AlertScreen.Action(title: presentationData.strings.Common_Delete, type: .defaultDestructive, action: commit)
+                        ],
+                        updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                    )
+                    presentControllerImpl?(alertController, nil)
                 }), .init(title: presentationData.strings.StickerPacks_ActionUnarchive, isEnabled: selectedCount > 0, action: {
-                    let actionSheet = ActionSheetController(presentationData: presentationData)
-                    
                     let text: String
                     switch mode {
                     case .emoji:
-                        text = presentationData.strings.EmojiPacks_UnarchiveEmojiPacksConfirmation(selectedCount)
+                        text = presentationData.strings.StickerPacks_UnarchivePacksAlert_Title(selectedCount)
                     default:
-                        text = presentationData.strings.StickerPacks_UnarchiveStickerPacksConfirmation(selectedCount)
+                        text = presentationData.strings.StickerPacks_UnarchivePacksAlert_Title(selectedCount)
                     }
                     
-                    var items: [ActionSheetItem] = []
-                    items.append(ActionSheetButtonItem(title: text, color: .destructive, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
+                    let commit: () -> Void = {
                        
                         updateState {
                             $0.withUpdatedEditing(false).withUpdatedSelectedPackIds(nil)
                         }
                         
-                        var packIds: [ItemCollectionId] = []
+                        var packIds: [EngineItemCollectionId] = []
                         for entry in packs {
                             if let selectedPackIds = state.selectedPackIds, selectedPackIds.contains(entry.info.id) {
                                 packIds.append(entry.info.id)
@@ -540,16 +539,20 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
                         }
                                                     
                         let _ = context.engine.stickers.removeStickerPacksInteractively(ids: packIds, option: .archive).start()
-                    }))
-                    actionSheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                        })
-                    ])])
-                    presentControllerImpl?(actionSheet, nil)
+                    }
+                    let alertController = AlertScreen(
+                        title: text,
+                        text: presentationData.strings.StickerPacks_UnarchivePacksAlert_Text(selectedCount),
+                        actions: [
+                            AlertScreen.Action(title: presentationData.strings.Common_Cancel),
+                            AlertScreen.Action(title: presentationData.strings.StickerPacks_ActionUnarchive, type: .default, action: commit)
+                        ],
+                        updatedPresentationData: (initial: presentationData, signal: .single(presentationData))
+                    )
+                    presentControllerImpl?(alertController, nil)
                 }), .init(title: presentationData.strings.StickerPacks_ActionShare, isEnabled: selectedCount > 0, action: {
                     updateState {
-                        $0.withUpdatedEditing(true).withUpdatedSelectedPackIds(nil)
+                        $0.withUpdatedEditing(true).withUpdatedSelectedPackIds(Set())
                     }
                     
                     var packNames: [String] = []
@@ -559,7 +562,7 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
                         }
                     }
                     let text = packNames.map { "https://t.me/addstickers/\($0)" }.joined(separator: "\n")
-                    let shareController = ShareController(context: context, subject: .text(text), externalShare: true)
+                    let shareController = context.sharedContext.makeShareScreen(context: context, params: ShareControllerParams(subject: .text(text), externalShare: true))
                     presentControllerImpl?(shareController, nil)
                 })])
             } else {
@@ -589,7 +592,7 @@ public func archivedStickerPacksController(context: AccountContext, mode: Archiv
         
         let controllerState = ItemListControllerState(presentationData: ItemListPresentationData(presentationData), title: .text(title), leftNavigationButton: nil, rightNavigationButton: rightNavigationButton, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back), animateChanges: true)
         
-        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: archivedStickerPacksControllerEntries(context: context, mode: mode, presentationData: presentationData, state: state, packs: packs, installedView: installedView, stickerSettings: stickerSettings), style: .blocks, emptyStateItem: emptyStateItem, toolbarItem: toolbarItem, animateChanges: previous != nil && packs != nil && (previous! != 0 && previous! >= packs!.count - 10))
+        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: archivedStickerPacksControllerEntries(context: context, mode: mode, presentationData: presentationData, state: state, packs: packs, installedIds: installedIds, stickerSettings: stickerSettings), style: .blocks, emptyStateItem: emptyStateItem, toolbarItem: toolbarItem, animateChanges: previous != nil && packs != nil && (previous! != 0 && previous! >= packs!.count - 10))
         return (controllerState, (listState, arguments))
     } |> afterDisposed {
         actionsDisposable.dispose()

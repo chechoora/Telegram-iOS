@@ -1,6 +1,6 @@
 import Foundation
 import UIKit
-import Postbox
+import TelegramCore
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
@@ -8,19 +8,31 @@ import TelegramPresentationData
 import AccountContext
 import WallpaperBackgroundNode
 import ChatControllerInteraction
+import ChatMessageItem
 import ChatMessageItemCommon
+import StaticGlassBackground
 
 private let titleFont = UIFont.systemFont(ofSize: 13.0)
 
-public class ChatReplyCountItem: ListViewItem {
-    public let index: MessageIndex
+public class ChatReplyCountItem: ListViewItem, ChatHistoryItemWithHeaders {
+    public let index: EngineMessage.Index
     public let isComments: Bool
     public let count: Int
     public let presentationData: ChatPresentationData
     public let header: ChatMessageDateHeader
     public let controllerInteraction: ChatControllerInteraction
-    
-    public init(index: MessageIndex, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction) {
+
+    // The item-side mirror of the node's `headers()` override below. Load-bearing under the CoreList
+    // backend: a reply-count row that published nothing would split its day's header run in two.
+    public var headers: [ListViewItemHeader] {
+        return [self.header]
+    }
+
+    public var neighborDescriptor: AnyEquatable {
+        return AnyEquatable(ChatHistoryItemNeighbor.replyCount(dateHeaderId: self.header.id))
+    }
+
+    public init(index: EngineMessage.Index, isComments: Bool, count: Int, presentationData: ChatPresentationData, context: AccountContext, controllerInteraction: ChatControllerInteraction) {
         self.index = index
         self.isComments = isComments
         self.count = count
@@ -29,11 +41,11 @@ public class ChatReplyCountItem: ListViewItem {
         self.controllerInteraction = controllerInteraction
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = ChatReplyCountItemNode()
             Queue.mainQueue().async {
-                node.layoutForParams(params, item: self, previousItem: previousItem, nextItem: nextItem)
+                node.layoutForParams(params, item: self, neighbors: neighbors)
                 completion(node, {
                     return (nil, { _ in })
                 })
@@ -41,13 +53,13 @@ public class ChatReplyCountItem: ListViewItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? ChatReplyCountItemNode {
                 let nodeLayout = nodeValue.asyncLayout()
                 
                 async {
-                    let dateAtBottom = !chatItemsHaveCommonDateHeader(self, nextItem)
+                    let dateAtBottom = !chatItemsHaveCommonDateHeader(self.header.id, ChatHistoryItemNeighbors(neighbors).next)
                     
                     let (layout, apply) = nodeLayout(self, params, dateAtBottom)
                     Queue.mainQueue().async {
@@ -68,6 +80,8 @@ public class ChatReplyCountItemNode: ListViewItemNode {
     private let labelNode: TextNode
     private var backgroundNode: WallpaperBubbleBackgroundNode?
     private let backgroundColorNode: ASDisplayNode
+    // Bubble mode off: the label sits on a glass capsule (an image of it) instead of the wallpaper's plate.
+    private var glassPillView: StaticGlassBackgroundView?
     
     private var theme: ChatPresentationThemeData?
     
@@ -81,7 +95,7 @@ public class ChatReplyCountItemNode: ListViewItemNode {
 
         self.backgroundColorNode = ASDisplayNode()
         
-        super.init(layerBacked: false, dynamicBounce: true, rotated: true)
+        super.init(layerBacked: false, rotated: true)
 
         self.addSubnode(self.labelNode)
         
@@ -101,9 +115,9 @@ public class ChatReplyCountItemNode: ListViewItemNode {
         self.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
     }
     
-    override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, previousItem: ListViewItem?, nextItem: ListViewItem?) {
+    override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
             if let item = item as? ChatReplyCountItem {
-            let dateAtBottom = !chatItemsHaveCommonDateHeader(item, nextItem)
+            let dateAtBottom = !chatItemsHaveCommonDateHeader(item.header.id, ChatHistoryItemNeighbors(neighbors).next)
             let (layout, apply) = self.asyncLayout()(item, params, dateAtBottom)
             apply()
             self.contentSize = layout.contentSize
@@ -116,7 +130,7 @@ public class ChatReplyCountItemNode: ListViewItemNode {
         
         let layoutConstants = self.layoutConstants
         
-        return { item, params, dateAtBottom in
+        return { [weak self] item, params, dateAtBottom in
             let text: String
             if item.count == 0 {
                 text = item.presentationData.strings.Conversation_DiscussionNotStarted
@@ -124,7 +138,8 @@ public class ChatReplyCountItemNode: ListViewItemNode {
                 text = item.presentationData.strings.Conversation_DiscussionStarted
             }
             
-            let textColor = serviceMessageColorComponents(theme: item.presentationData.theme.theme, wallpaper: item.presentationData.theme.wallpaper).primaryText
+            let isBubbleless = !item.presentationData.chatBubbleCorners.bubbleMode
+            let textColor = isBubbleless ? item.presentationData.theme.theme.list.itemPrimaryTextColor : serviceMessageColorComponents(theme: item.presentationData.theme.theme, wallpaper: item.presentationData.theme.wallpaper).primaryText
             
             let attributedString = NSAttributedString(string: text, font: Font.regular(13.0), textColor: textColor)
             
@@ -187,6 +202,24 @@ public class ChatReplyCountItemNode: ListViewItemNode {
                     }
 
                     strongSelf.backgroundColorNode.frame = CGRect(origin: CGPoint(), size: baseBackgroundFrame.size)
+                    
+                    strongSelf.backgroundNode?.isHidden = isBubbleless
+                    if isBubbleless {
+                        let glassPillView: StaticGlassBackgroundView
+                        if let current = strongSelf.glassPillView {
+                            glassPillView = current
+                        } else {
+                            glassPillView = StaticGlassBackgroundView()
+                            glassPillView.isUserInteractionEnabled = false
+                            strongSelf.glassPillView = glassPillView
+                            strongSelf.view.insertSubview(glassPillView, belowSubview: strongSelf.labelNode.view)
+                        }
+                        glassPillView.frame = baseBackgroundFrame
+                        glassPillView.update(size: baseBackgroundFrame.size, cornerRadius: baseBackgroundFrame.height * 0.5, isDark: item.presentationData.theme.theme.overallDarkAppearance, tint: .panel)
+                    } else if let glassPillView = strongSelf.glassPillView {
+                        strongSelf.glassPillView = nil
+                        glassPillView.removeFromSuperview()
+                    }
                 }
             })
         }
@@ -198,21 +231,8 @@ public class ChatReplyCountItemNode: ListViewItemNode {
         
         self.absoluteRect = (rect, containerSize)
 
-        if let backgroundNode = self.backgroundNode {
-            var backgroundFrame = backgroundNode.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += rect.minY
-            
-            backgroundNode.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-        }
     }
 
-    override public func applyAbsoluteOffset(value: CGPoint, animationCurve: ContainedViewLayoutTransitionCurve, duration: Double) {
-        if let backgroundNode = self.backgroundNode {
-            backgroundNode.offset(value: CGPoint(x: value.x, y: -value.y), animationCurve: animationCurve, duration: duration)
-        }
-    }
-    
     override public func headers() -> [ListViewItemHeader]? {
         if let item = self.item {
             return [item.header]

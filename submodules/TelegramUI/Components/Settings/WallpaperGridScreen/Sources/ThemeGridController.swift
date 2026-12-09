@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import AsyncDisplayKit
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import LegacyComponents
@@ -10,13 +9,11 @@ import TelegramPresentationData
 import TelegramUIPreferences
 import OverlayStatusController
 import AccountContext
-import ShareController
 import SearchUI
 import HexColor
 import PresentationDataUtils
 import MediaPickerUI
 import WallpaperGalleryScreen
-import Photos
 
 public enum WallpaperSelectionResult {
     case remove
@@ -40,12 +37,11 @@ public final class ThemeGridController: ViewController {
     
     private let context: AccountContext
     private let mode: Mode
+    private let forceEdit: Bool
     
     private var presentationData: PresentationData
     private let presentationDataPromise = Promise<PresentationData>()
     private var presentationDataDisposable: Disposable?
-    
-    private var searchContentNode: NavigationBarSearchContentNode?
     
     private var isEmpty: Bool?
     private var editingMode: Bool = false
@@ -60,9 +56,10 @@ public final class ThemeGridController: ViewController {
     
     public var completion: (WallpaperSelectionResult) -> Void = { _ in }
     
-    public init(context: AccountContext, mode: Mode = .generic) {
+    public init(context: AccountContext, mode: Mode = .generic, forceEdit: Bool = false) {
         self.context = context
         self.mode = mode
+        self.forceEdit = forceEdit
         
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         self.presentationDataPromise.set(.single(self.presentationData))
@@ -81,9 +78,6 @@ public final class ThemeGridController: ViewController {
         
         self.scrollToTop = { [weak self] in
             if let strongSelf = self {
-                if let searchContentNode = strongSelf.searchContentNode {
-                    searchContentNode.updateExpansionProgress(1.0, animated: true)
-                }
                 strongSelf.controllerNode.scrollToTop()
             }
         }
@@ -120,7 +114,9 @@ public final class ThemeGridController: ViewController {
             if let isEmpty = self.isEmpty, isEmpty {
             } else {
                 if self.editingMode {
-                    self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Done, style: .done, target: self, action: #selector(self.donePressed))
+                    let doneItem = UIBarButtonItem(title: "___done", style: .done, target: self, action: #selector(self.donePressed))
+                    doneItem.staysInRow = true
+                    self.navigationItem.rightBarButtonItem = doneItem
                 } else {
                     self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed))
                 }
@@ -128,8 +124,7 @@ public final class ThemeGridController: ViewController {
         }
         
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
-        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData))
-        self.searchContentNode?.updateThemeAndPlaceholder(theme: self.presentationData.theme, placeholder: self.presentationData.strings.Wallpaper_Search)
+        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData), transition: .immediate)
         
         if self.isNodeLoaded {
             self.controllerNode.updatePresentationData(self.presentationData)
@@ -182,7 +177,6 @@ public final class ThemeGridController: ViewController {
                         } else {
                             uploadCustomWallpaper(context: strongSelf.context, wallpaper: wallpaper, mode: options, editedImage: editedImage, cropRect: cropRect, brightness: brightness, completion: { [weak self, weak controller] in
                                 if let strongSelf = self {
-                                    strongSelf.deactivateSearch(animated: false)
                                     strongSelf.controllerNode.scrollToTop(animated: false)
                                 }
                                 if let controller = controller {
@@ -232,29 +226,22 @@ public final class ThemeGridController: ViewController {
                     }
                 }
                 
-                let controller = MediaPickerScreenImpl(context: strongSelf.context, peer: nil, threadTitle: nil, chatLocation: nil, bannedSendPhotos: nil, bannedSendVideos: nil, subject: .assets(nil, .wallpaper))
-                controller.customSelection = { [weak self] _, asset in
-                    guard let strongSelf = self, let asset = asset as? PHAsset else {
-                        return
-                    }
-                    let controller = WallpaperGalleryController(context: strongSelf.context, source: .asset(asset), mode: mode)
-                    controller.requiredLevel = requiredCustomLevel
-                    controller.apply = { [weak self] wallpaper, options, editedImage, cropRect, brightness, _ in
-                        if let strongSelf = self {
-                            if case .peer = mode {
-                                strongSelf.completion(.custom(wallpaperEntry: wallpaper, options: options, editedImage: editedImage, cropRect: cropRect, brightness: brightness))
-                                Queue.mainQueue().after(0.15) {
-                                    dismissControllers()
-                                }
-                            } else {
-                                uploadCustomWallpaper(context: strongSelf.context, wallpaper: wallpaper, mode: options, editedImage: editedImage, cropRect: cropRect, brightness: brightness, completion: {
-                                    dismissControllers()
-                                })
+                let controller = makeCustomWallpaperMediaPicker(context: strongSelf.context, mode: mode, requiredLevel: requiredCustomLevel, push: { [weak self] controller in
+                    self?.push(controller)
+                }, apply: { [weak self] wallpaper, options, editedImage, cropRect, brightness in
+                    if let strongSelf = self {
+                        if case .peer = mode {
+                            strongSelf.completion(.custom(wallpaperEntry: wallpaper, options: options, editedImage: editedImage, cropRect: cropRect, brightness: brightness))
+                            Queue.mainQueue().after(0.15) {
+                                dismissControllers()
                             }
+                        } else {
+                            uploadCustomWallpaper(context: strongSelf.context, wallpaper: wallpaper, mode: options, editedImage: editedImage, cropRect: cropRect, brightness: brightness, completion: {
+                                dismissControllers()
+                            })
                         }
                     }
-                    strongSelf.push(controller)
-                }
+                })
                 self?.push(controller)
             }
         }, presentColors: { [weak self] in
@@ -272,7 +259,9 @@ public final class ThemeGridController: ViewController {
                             strongSelf.navigationItem.setRightBarButton(nil, animated: true)
                         } else {
                             if strongSelf.editingMode {
-                                strongSelf.navigationItem.rightBarButtonItem = UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Done, style: .done, target: strongSelf, action: #selector(strongSelf.donePressed))
+                                let doneItem = UIBarButtonItem(title: "___done", style: .done, target: strongSelf, action: #selector(strongSelf.donePressed))
+                                doneItem.staysInRow = true
+                                strongSelf.navigationItem.rightBarButtonItem = doneItem
                             } else {
                                 strongSelf.navigationItem.rightBarButtonItem = UIBarButtonItem(title: strongSelf.presentationData.strings.Common_Edit, style: .plain, target: strongSelf, action: #selector(strongSelf.editPressed))
                             }
@@ -282,59 +271,56 @@ public final class ThemeGridController: ViewController {
             }
         }, deleteWallpapers: { [weak self] wallpapers, completed in
             if let strongSelf = self {
-                let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData)
-                var items: [ActionSheetItem] = []
-                items.append(ActionSheetButtonItem(title: strongSelf.presentationData.strings.Wallpaper_DeleteConfirmation(Int32(wallpapers.count)), color: .destructive, action: { [weak self, weak actionSheet] in
-   
-                    actionSheet?.dismissAnimated()
-                    completed()
+                let title = strongSelf.presentationData.strings.Wallpaper_DeleteConfirmation(Int32(wallpapers.count))
+                let alertController = textAlertController(
+                    context: strongSelf.context,
+                    title: title,
+                    text: "",
+                    actions: [
+                        TextAlertAction(type: .defaultDestructiveAction, title: title, action: { [weak self] in
+                            completed()
                     
-                    guard let strongSelf = self else {
-                        return
-                    }
-                    for wallpaper in wallpapers {
-                        if wallpaper == strongSelf.presentationData.chatWallpaper {
-                            let presentationData = strongSelf.presentationData
-                            let _ = (updatePresentationThemeSettingsInteractively(accountManager: strongSelf.context.sharedContext.accountManager, { current in
-                                var themeSpecificChatWallpapers = current.themeSpecificChatWallpapers
-                                let themeReference: PresentationThemeReference
-                                if presentationData.autoNightModeTriggered {
-                                    themeReference = current.automaticThemeSwitchSetting.theme
-                                } else {
-                                    themeReference = current.theme
+                            guard let strongSelf = self else {
+                                return
+                            }
+                            for wallpaper in wallpapers {
+                                if wallpaper == strongSelf.presentationData.chatWallpaper {
+                                    let presentationData = strongSelf.presentationData
+                                    let _ = (updatePresentationThemeSettingsInteractively(accountManager: strongSelf.context.sharedContext.accountManager, { current in
+                                        var themeSpecificChatWallpapers = current.themeSpecificChatWallpapers
+                                        let themeReference: PresentationThemeReference
+                                        if presentationData.autoNightModeTriggered {
+                                            themeReference = current.automaticThemeSwitchSetting.theme
+                                        } else {
+                                            themeReference = current.theme
+                                        }
+                                        themeSpecificChatWallpapers[themeReference.index] = nil
+                                        themeSpecificChatWallpapers[coloredThemeIndex(reference: themeReference, accentColor: current.themeSpecificAccentColors[themeReference.index])] = nil
+                                        return current.withUpdatedThemeSpecificChatWallpapers(themeSpecificChatWallpapers)
+                                    })).start()
+                                    break
                                 }
-                                themeSpecificChatWallpapers[themeReference.index] = nil
-                                themeSpecificChatWallpapers[coloredThemeIndex(reference: themeReference, accentColor: current.themeSpecificAccentColors[themeReference.index])] = nil
-                                return current.withUpdatedThemeSpecificChatWallpapers(themeSpecificChatWallpapers)
-                            })).start()
-                            break
-                        }
-                    }
+                            }
                     
-                    var deleteWallpapers: [Signal<Void, NoError>] = []
-                    for wallpaper in wallpapers {
-                        deleteWallpapers.append(deleteWallpaper(account: strongSelf.context.account, wallpaper: wallpaper))
-                    }
+                            var deleteWallpapers: [Signal<Void, NoError>] = []
+                            for wallpaper in wallpapers {
+                                deleteWallpapers.append(deleteWallpaper(account: strongSelf.context.account, wallpaper: wallpaper))
+                            }
                     
-                    let _ = (combineLatest(deleteWallpapers)
-                    |> deliverOnMainQueue).start(completed: { [weak self] in
-                        if let strongSelf = self {
-                            strongSelf.controllerNode.updateWallpapers()
-                        }
-                    })
+                            let _ = (combineLatest(deleteWallpapers)
+                            |> deliverOnMainQueue).start(completed: { [weak self] in
+                                if let strongSelf = self {
+                                    strongSelf.controllerNode.updateWallpapers()
+                                }
+                            })
                     
-                    strongSelf.donePressed()
-                }))
-                
-                actionSheet.setItemGroups([
-                    ActionSheetItemGroup(items: items),
-                    ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                        })
-                    ])
-                ])
-                strongSelf.present(actionSheet, in: .window(.root))
+                            strongSelf.donePressed()
+                        }),
+                        TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_Cancel, action: {})
+                    ],
+                    actionLayout: .vertical
+                )
+                strongSelf.present(alertController, in: .window(.root))
             }
         }, shareWallpapers: { [weak self] wallpapers in
             if let strongSelf = self {
@@ -342,49 +328,46 @@ public final class ThemeGridController: ViewController {
             }
         }, resetWallpapers: { [weak self] in
             if let strongSelf = self {
-                let actionSheet = ActionSheetController(presentationData: strongSelf.presentationData)
-                let items: [ActionSheetItem] = [
-                    ActionSheetButtonItem(title: strongSelf.presentationData.strings.Wallpaper_ResetWallpapersConfirmation, color: .destructive, action: { [weak self, weak actionSheet] in
-                        actionSheet?.dismissAnimated()
-                        
-                        if let strongSelf = self {
-                            strongSelf.scrollToTop?()
+                let alertController = textAlertController(
+                    context: strongSelf.context,
+                    title: nil,
+                    text: strongSelf.presentationData.strings.Wallpaper_ResetWallpapersInfo,
+                    actions: [
+                        TextAlertAction(type: .defaultDestructiveAction, title: strongSelf.presentationData.strings.Wallpaper_ResetWallpapersConfirmation, action: { [weak self] in
+                            if let strongSelf = self {
+                                strongSelf.scrollToTop?()
                             
-                            let controller = OverlayStatusController(theme: strongSelf.presentationData.theme, type: .loading(cancelled: nil))
-                            strongSelf.present(controller, in: .window(.root))
+                                let controller = OverlayStatusController(theme: strongSelf.presentationData.theme, type: .loading(cancelled: nil))
+                                strongSelf.present(controller, in: .window(.root))
                             
-                            let _ = resetWallpapers(account: strongSelf.context.account).start(completed: { [weak self, weak controller] in
-                                let _ = updatePresentationThemeSettingsInteractively(accountManager: strongSelf.context.sharedContext.accountManager, { current in
-                                    return current.withUpdatedThemeSpecificChatWallpapers([:])
-                                }).start()
+                                let _ = resetWallpapers(account: strongSelf.context.account).start(completed: { [weak self, weak controller] in
+                                    let _ = updatePresentationThemeSettingsInteractively(accountManager: strongSelf.context.sharedContext.accountManager, { current in
+                                        return current.withUpdatedThemeSpecificChatWallpapers([:])
+                                    }).start()
 
-                                let _ = (strongSelf.context.sharedContext.accountManager.transaction { transaction in
-                                    WallpapersState.update(transaction: transaction, { state in
-                                        var state = state
-                                        state.wallpapers.removeAll()
-                                        return state
-                                    })
-                                }).start()
+                                    let _ = (strongSelf.context.sharedContext.accountManager.transaction { transaction in
+                                        WallpapersState.update(transaction: transaction, { state in
+                                            var state = state
+                                            state.wallpapers.removeAll()
+                                            return state
+                                        })
+                                    }).start()
                                 
-                                let _ = (telegramWallpapers(postbox: strongSelf.context.account.postbox, network: strongSelf.context.account.network)
-                                |> deliverOnMainQueue).start(completed: { [weak self, weak controller] in
-                                    controller?.dismiss()
-                                    if let strongSelf = self {
-                                        strongSelf.controllerNode.updateWallpapers()
-                                    }
+                                    let _ = (strongSelf.context.engine.themes.wallpapers()
+                                    |> deliverOnMainQueue).start(completed: { [weak self, weak controller] in
+                                        controller?.dismiss()
+                                        if let strongSelf = self {
+                                            strongSelf.controllerNode.updateWallpapers()
+                                        }
+                                    })
                                 })
-                            })
-                        }
-                    })
-                ]
-                actionSheet.setItemGroups([ActionSheetItemGroup(items: items),
-                    ActionSheetItemGroup(items: [
-                        ActionSheetButtonItem(title: strongSelf.presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
-                        })
-                    ])
-                ])
-                strongSelf.present(actionSheet, in: .window(.root))
+                            }
+                        }),
+                        TextAlertAction(type: .genericAction, title: strongSelf.presentationData.strings.Common_Cancel, action: {})
+                    ],
+                    actionLayout: .vertical
+                )
+                strongSelf.present(alertController, in: .window(.root))
             }
         }, popViewController: { [weak self] in
             if let strongSelf = self {
@@ -392,9 +375,6 @@ public final class ThemeGridController: ViewController {
             }
         })
         self.controllerNode.navigationBar = self.navigationBar
-        self.controllerNode.requestDeactivateSearch = { [weak self] in
-            self?.deactivateSearch(animated: true)
-        }
         self.controllerNode.requestWallpaperRemoval = { [weak self] in
             if let self {
                 self.completion(.remove)
@@ -403,42 +383,18 @@ public final class ThemeGridController: ViewController {
         }
         self.controllerNode.gridNode.visibleContentOffsetChanged = { [weak self] offset in
             if let strongSelf = self {
-                if let searchContentNode = strongSelf.searchContentNode {
-                    searchContentNode.updateGridVisibleContentOffset(offset)
-                }
-                
-                var previousContentOffsetValue: CGFloat?
-                if let previousContentOffset = strongSelf.previousContentOffset, case let .known(value) = previousContentOffset {
-                    previousContentOffsetValue = value
-                }
-                switch offset {
-                    case let .known(value):
-                        let transition: ContainedViewLayoutTransition
-                        if let previousContentOffsetValue = previousContentOffsetValue, value <= 0.0, previousContentOffsetValue > 30.0 {
-                            transition = .animated(duration: 0.2, curve: .easeInOut)
-                        } else {
-                            transition = .immediate
-                        }
-                        strongSelf.navigationBar?.updateBackgroundAlpha(min(30.0, max(0.0, value - 54.0)) / 30.0, transition: transition)
-                    case .unknown, .none:
-                        strongSelf.navigationBar?.updateBackgroundAlpha(1.0, transition: .immediate)
-                }
-                
                 strongSelf.previousContentOffset = offset
-            }
-        }
-
-        self.controllerNode.gridNode.scrollingCompleted = { [weak self] in
-            if let strongSelf = self, let searchContentNode = strongSelf.searchContentNode {
-                let _ = strongSelf.controllerNode.fixNavigationSearchableGridNodeScrolling(searchNode: searchContentNode)
             }
         }
         
         self._ready.set(self.controllerNode.ready.get())
         
-        self.navigationBar?.updateBackgroundAlpha(0.0, transition: .immediate)
         
         self.displayNodeDidLoad()
+        
+        if self.forceEdit {
+            self.editPressed()
+        }
     }
     
     private func shareWallpapers(_ wallpapers: [TelegramWallpaper]) {
@@ -480,7 +436,7 @@ public final class ThemeGridController: ViewController {
         } else {
             subject = .text(string)
         }
-        let shareController = ShareController(context: context, subject: subject)
+        let shareController = context.sharedContext.makeShareScreen(context: context, params: ShareControllerParams(subject: subject))
         self.present(shareController, in: .window(.root), blockInteraction: true)
         
         self.donePressed()
@@ -492,38 +448,11 @@ public final class ThemeGridController: ViewController {
         self.controllerNode.containerLayoutUpdated(layout, navigationBarHeight: self.cleanNavigationHeight, transition: transition)
     }
     
-    func activateSearch() {
-        if self.displayNavigationBar {
-            let _ = (self.controllerNode.ready.get()
-            |> take(1)
-            |> deliverOnMainQueue).start(completed: { [weak self] in
-                guard let strongSelf = self else {
-                    return
-                }
-                if let scrollToTop = strongSelf.scrollToTop {
-                    scrollToTop()
-                }
-                if let searchContentNode = strongSelf.searchContentNode {
-                    strongSelf.controllerNode.activateSearch(placeholderNode: searchContentNode.placeholderNode)
-                }
-                strongSelf.setDisplayNavigationBar(false, transition: .animated(duration: 0.5, curve: .spring))
-            })
-        }
-    }
-    
-    func deactivateSearch(animated: Bool) {
-        if !self.displayNavigationBar {
-            self.setDisplayNavigationBar(true, transition: animated ? .animated(duration: 0.5, curve: .spring) : .immediate)
-            if let searchContentNode = self.searchContentNode {
-                self.controllerNode.deactivateSearch(placeholderNode: searchContentNode.placeholderNode, animated: animated)
-            }
-        }
-    }
-    
     @objc func editPressed() {
         self.editingMode = true
-        self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Done, style: .done, target: self, action: #selector(self.donePressed))
-        self.searchContentNode?.setIsEnabled(false, animated: true)
+        let doneItem = UIBarButtonItem(title: "___done", style: .done, target: self, action: #selector(self.donePressed))
+        doneItem.staysInRow = true
+        self.navigationItem.setRightBarButton(doneItem, animated: true)
         self.controllerNode.updateState { state in
             var state = state
             state.editing = true
@@ -533,8 +462,7 @@ public final class ThemeGridController: ViewController {
     
     @objc func donePressed() {
         self.editingMode = false
-        self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed))
-        self.searchContentNode?.setIsEnabled(true, animated: true)
+        self.navigationItem.setRightBarButton(UIBarButtonItem(title: self.presentationData.strings.Common_Edit, style: .plain, target: self, action: #selector(self.editPressed)), animated: true)
         self.controllerNode.updateState { state in
             var state = state
             state.editing = false

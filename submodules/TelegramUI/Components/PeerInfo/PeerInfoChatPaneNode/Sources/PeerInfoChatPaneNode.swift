@@ -3,7 +3,6 @@ import AsyncDisplayKit
 import Display
 import TelegramCore
 import SwiftSignalKit
-import Postbox
 import TelegramPresentationData
 import AccountContext
 import TelegramStringFormatting
@@ -12,6 +11,7 @@ import TelegramUIPreferences
 import AppBundle
 import PeerInfoPaneNode
 import ContextUI
+import CoreList
 
 private final class SearchNavigationContentNode: ASDisplayNode, PeerInfoPanelNodeNavigationContentNode {
     private struct Params: Equatable {
@@ -54,7 +54,7 @@ private final class SearchNavigationContentNode: ASDisplayNode, PeerInfoPanelNod
         
         let size = CGSize(width: width, height: defaultHeight)
         transition.updateFrame(node: self.contentNode, frame: CGRect(origin: CGPoint(x: 0.0, y: 10.0), size: size))
-        self.contentNode.updateLayout(size: size, leftInset: insets.left, rightInset: insets.right, transition: transition)
+        let _ = self.contentNode.updateLayout(size: size, leftInset: insets.left, rightInset: insets.right, transition: transition)
         
         var contentHeight: CGFloat = size.height + 10.0
         
@@ -92,27 +92,48 @@ private final class SearchNavigationContentNode: ASDisplayNode, PeerInfoPanelNod
 
 public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScrollViewDelegate, ASGestureRecognizerDelegate {
     private let context: AccountContext
-    private let peerId: EnginePeer.Id
     private let navigationController: () -> NavigationController?
     
     private let chatController: ChatController
+    /// The wallpaper Profile v2 owns for its chat tabs (`ProfileChatWallpaper`): with it,
+    /// the chat spans the whole pane and its messages pass under the tab strip and the bar, as other tabs' content does.
+    private let externalWallpaper: ChatExternalWallpaper?
+    /// With it, the wallpaper shown in the chat's area below the strip: a portal of the profile's at that wallpaper's own
+    /// position on the screen, clipped there (`peerInfoChatPaneLayout`).
+    private let wallpaperClipView: UIView?
+    private let wallpaperPortal: PortalView?
+    /// The chat's layout is passed on only when it changes (`PeerInfoChatLayoutGate`).
+    private var chatLayoutGate = PeerInfoChatLayoutGate()
     
     private let coveringView: UIView
     
     public weak var parentController: ViewController? {
         didSet {
             if self.parentController !== oldValue {
+                self.detachChatController()
                 if let parentController = self.parentController {
-                    self.chatController.willMove(toParent: parentController)
-                    parentController.addChild(self.chatController)
-                    self.chatController.didMove(toParent: parentController)
-                } else {
-                    self.chatController.willMove(toParent: nil)
-                    self.chatController.removeFromParent()
-                    self.chatController.didMove(toParent: nil)
+                    self.attachChatController(to: parentController)
                 }
             }
         }
+    }
+
+    private func attachChatController(to parentController: ViewController) {
+        if self.chatController.parent === parentController {
+            return
+        }
+        self.chatController.willMove(toParent: parentController)
+        parentController.addChild(self.chatController)
+        self.chatController.didMove(toParent: parentController)
+    }
+
+    private func detachChatController() {
+        guard self.chatController.parent != nil else {
+            return
+        }
+        self.chatController.willMove(toParent: nil)
+        self.chatController.removeFromParent()
+        self.chatController.didMove(toParent: nil)
     }
     
     private var currentParams: (size: CGSize, topInset: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, presentationData: PresentationData)?
@@ -139,18 +160,43 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
     }
     public var externalDataUpdated: ((ContainedViewLayoutTransition) -> Void)?
 
+    /// The page pins its tabs (a jump in the history while the page is below the pin).
+    public var expandIfNeeded: (() -> Void)?
+
+    /// The history's engine, which the profile links under its page (the history on CoreList's backend); nil while the
+    /// chat holds the history's scrolling (a poll's add-option field is focused), so the page unlinks it and scrolls alone.
+    public var scrollEngine: PhysicsScrollEngine? {
+        if self.chatController.historyScrollIsHeld {
+            return nil
+        }
+        return self.chatController.historyScrollEngine
+    }
+
     private var presentationData: PresentationData
     private var presentationDataDisposable: Disposable?
         
-    public init(context: AccountContext, peerId: EnginePeer.Id, navigationController: @escaping () -> NavigationController?) {
+    public init(context: AccountContext, chatLocation: ChatLocation, tag: EngineMessage.Tags?, hideTopPanels: Bool = false, externalWallpaper: ChatExternalWallpaper? = nil, navigationController: @escaping () -> NavigationController?) {
         self.context = context
-        self.peerId = peerId
         self.navigationController = navigationController
+        self.externalWallpaper = externalWallpaper
+        if let externalWallpaper {
+            let wallpaperClipView = UIView()
+            wallpaperClipView.clipsToBounds = true
+            wallpaperClipView.isUserInteractionEnabled = false
+            self.wallpaperClipView = wallpaperClipView
+            self.wallpaperPortal = externalWallpaper.makeContentPortal()
+            if let wallpaperPortal = self.wallpaperPortal {
+                wallpaperClipView.addSubview(wallpaperPortal.view)
+            }
+        } else {
+            self.wallpaperClipView = nil
+            self.wallpaperPortal = nil
+        }
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
         self.coveringView = UIView()
         
-        self.chatController = context.sharedContext.makeChatController(context: context, chatLocation: .replyThread(message: ChatReplyThreadMessage(peerId: context.account.peerId, threadId: peerId.toInt64(), channelMessageId: nil, isChannelPost: false, isForumPost: false, isMonoforumPost: false, maxMessage: nil, maxReadIncomingMessageId: nil, maxReadOutgoingMessageId: nil, unreadCount: 0, initialFilledHoles: IndexSet(), initialAnchor: .automatic, isNotAvailable: false)), subject: nil, botStart: nil, mode: .standard(.embedded(invertDirection: true)), params: nil)
+        self.chatController = context.sharedContext.makeChatController(context: context, chatLocation: chatLocation, subject: tag.flatMap { .tag($0) }, botStart: nil, mode: .standard(.embedded(invertDirection: true)), params: (hideTopPanels || externalWallpaper != nil) ? ChatControllerParams(hideTopPanels: hideTopPanels, externalWallpaper: externalWallpaper) : nil)
         self.chatController.navigation_setNavigationController(navigationController())
         
         super.init()
@@ -165,13 +211,29 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
             self.presentationData = presentationData
         })
         
+        var peerId: EnginePeer.Id
+        var threadId: Int64?
+        switch chatLocation {
+        case let .peer(peerIdValue):
+            peerId = peerIdValue
+        case let .replyThread(message):
+            peerId = self.context.account.peerId
+            threadId = message.threadId
+        default:
+            fatalError()
+        }
+        
         let strings = self.presentationData.strings
         self.statusPromise.set(self.context.engine.data.subscribe(
-            TelegramEngine.EngineData.Item.Messages.MessageCount(peerId: self.context.account.peerId, threadId: peerId.toInt64(), tag: [])
+            TelegramEngine.EngineData.Item.Messages.MessageCount(peerId: peerId, threadId: threadId, tag: tag ?? [])
         )
         |> map { count in
             if let count {
-                return PeerInfoStatusData(text: strings.Conversation_Messages(Int32(count)), isActivity: false, key: .savedMessages)
+                if tag == .polls {
+                    return PeerInfoStatusData(text: strings.SharedMedia_PollCount(Int32(count)), isActivity: false, key: .polls)
+                } else {
+                    return PeerInfoStatusData(text: strings.Conversation_Messages(Int32(count)), isActivity: false, key: .savedMessages)
+                }
             } else {
                 return nil
             }
@@ -179,11 +241,22 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
         
         self.ready.set(self.chatController.ready.get())
         
+        if let wallpaperClipView = self.wallpaperClipView {
+            self.view.addSubview(wallpaperClipView)
+        }
         self.addSubnode(self.chatController.displayNode)
         self.chatController.displayNode.clipsToBounds = true
         
-        self.view.addSubview(self.coveringView)
-        
+        self.chatController.embeddedHistoryWillJump = { [weak self] in
+            self?.expandIfNeeded?()
+        }
+        self.chatController.historyScrollIsHeldUpdated = { [weak self] in
+            // After the chat's state update: the page re-links (or unlinks) the history on its next update.
+            DispatchQueue.main.async {
+                self?.externalDataUpdated?(.immediate)
+            }
+        }
+
         self.chatController.stateUpdated = { [weak self] transition in
             guard let self else {
                 return
@@ -209,10 +282,11 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
     }
     
     deinit {
+        self.detachChatController()
         self.presentationDataDisposable?.dispose()
     }
 
-    public func ensureMessageIsVisible(id: MessageId) {
+    public func ensureMessageIsVisible(id: EngineMessage.Id) {
     }
     
     public func scrollToTop() -> Bool {
@@ -226,23 +300,21 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
     public func brieflyDisableTouchActions() {
     }
     
-    public func findLoadedMessage(id: MessageId) -> Message? {
+    public func findLoadedMessage(id: EngineMessage.Id) -> EngineMessage? {
         return nil
     }
     
     public func updateHiddenMedia() {
     }
     
+    /// No velocity hand-off: the history is on the page's scroll chain, whose motion carries over by itself.
     public func transferVelocity(_ velocity: CGFloat) {
-        if velocity > 0.0 {
-            self.chatController.transferScrollingVelocity(velocity)
-        }
     }
     
     public func cancelPreviewGestures() {
     }
     
-    public func transitionNodeForGallery(messageId: MessageId, media: Media) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
+    public func transitionNodeForGallery(messageId: EngineMessage.Id, media: EngineMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
         return nil
     }
     
@@ -276,9 +348,18 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
     public func update(size: CGSize, topInset: CGFloat, sideInset: CGFloat, bottomInset: CGFloat, deviceMetrics: DeviceMetrics, visibleHeight: CGFloat, isScrollingLockedAtTop: Bool, expandProgress: CGFloat, navigationHeight: CGFloat, presentationData: PresentationData, synchronous: Bool, transition: ContainedViewLayoutTransition) {
         self.currentParams = (size, topInset, sideInset, bottomInset, visibleHeight, isScrollingLockedAtTop, expandProgress, presentationData)
         
-        let fullHeight = navigationHeight + size.height
-        
-        let chatFrame = CGRect(origin: CGPoint(x: 0.0, y: -navigationHeight), size: CGSize(width: size.width, height: fullHeight))
+        // With the profile's wallpaper the chat spans the pane, its history starting below the strip (and the Saved search's
+        // field) over the wallpaper's portal, clipped below the strip; without it (today's screen) the chat starts there,
+        // on its own wallpaper.
+        let paneLayout = peerInfoChatPaneLayout(size: size, topInset: topInset, navigationHeight: navigationHeight, hasExternalWallpaper: self.externalWallpaper != nil)
+        let chatTopInset = paneLayout.chatTopInset
+        let chatFrame = paneLayout.chatFrame
+        if let wallpaperClipView = self.wallpaperClipView, let clipFrame = paneLayout.wallpaperClipFrame, let portalFrame = paneLayout.wallpaperPortalFrame {
+            transition.updateFrame(view: wallpaperClipView, frame: clipFrame)
+            if let wallpaperPortal = self.wallpaperPortal {
+                transition.updateFrame(view: wallpaperPortal.view, frame: portalFrame)
+            }
+        }
         
         if !self.chatController.displayNode.bounds.isEmpty {
             if let contextController = self.chatController.visibleContextController as? ContextController {
@@ -293,7 +374,11 @@ public final class PeerInfoChatPaneNode: ASDisplayNode, PeerInfoPaneNode, ASScro
         let combinedBottomInset = bottomInset
         transition.updateFrame(node: self.chatController.displayNode, frame: chatFrame)
         self.chatController.updateIsScrollingLockedAtTop(isScrollingLockedAtTop: isScrollingLockedAtTop)
-        self.chatController.containerLayoutUpdated(ContainerViewLayout(size: chatFrame.size, metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil), deviceMetrics: deviceMetrics, intrinsicInsets: UIEdgeInsets(top: topInset + navigationHeight, left: sideInset, bottom: combinedBottomInset, right: sideInset), safeInsets: UIEdgeInsets(top: navigationHeight + topInset + 4.0, left: sideInset, bottom: combinedBottomInset, right: sideInset), additionalInsets: UIEdgeInsets(), statusBarHeight: nil, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false), transition: transition)
+        // The pane is laid out on every step of a profile's scroll; the chat only when its layout changes.
+        let chatLayout = ContainerViewLayout(size: chatFrame.size, metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: nil), deviceMetrics: deviceMetrics, intrinsicInsets: UIEdgeInsets(top: chatTopInset, left: sideInset, bottom: combinedBottomInset, right: sideInset), safeInsets: UIEdgeInsets(top: chatTopInset + 4.0, left: sideInset, bottom: combinedBottomInset, right: sideInset), reservedCorners: .none, division: nil, additionalInsets: UIEdgeInsets(), statusBarHeight: nil, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false, presentedInFormSheet: false)
+        if self.chatLayoutGate.admits(chatLayout) {
+            self.chatController.containerLayoutUpdated(chatLayout, transition: transition)
+        }
     }
     
     override public func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

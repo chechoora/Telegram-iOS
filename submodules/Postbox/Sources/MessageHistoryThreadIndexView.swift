@@ -1,39 +1,73 @@
 import Foundation
 
-final class MutableMessageHistoryThreadIndexView: MutablePostboxView {
-    final class Item {
-        let id: Int64
-        let pinnedIndex: Int?
-        let index: MessageIndex
-        var info: CodableEntry
-        var tagSummaryInfo: [ChatListEntryMessageTagSummaryKey: ChatListMessageTagSummaryInfo]
-        var topMessage: Message?
-        var embeddedInterfaceState: StoredPeerChatInterfaceState?
-        
-        init(
-            id: Int64,
-            pinnedIndex: Int?,
-            index: MessageIndex,
-            info: CodableEntry,
-            tagSummaryInfo: [ChatListEntryMessageTagSummaryKey: ChatListMessageTagSummaryInfo],
-            topMessage: Message?,
-            embeddedInterfaceState: StoredPeerChatInterfaceState?
-        ) {
-            self.id = id
-            self.pinnedIndex = pinnedIndex
-            self.index = index
-            self.info = info
-            self.tagSummaryInfo = tagSummaryInfo
-            self.topMessage = topMessage
-            self.embeddedInterfaceState = embeddedInterfaceState
-        }
+public final class MessageHistoryThreadIndexItem: Equatable {
+    public let id: Int64
+    public let pinnedIndex: Int?
+    public let index: MessageIndex
+    public var info: CodableEntry
+    /// The thread's counter keys of the view's `counterKinds` that have stats.
+    public var messageCounters: [MessageCounterKind: MessageCounterStats]
+    public var topMessage: Message?
+    public var embeddedInterfaceState: StoredPeerChatInterfaceState?
+
+    public init(
+        id: Int64,
+        pinnedIndex: Int?,
+        index: MessageIndex,
+        info: CodableEntry,
+        messageCounters: [MessageCounterKind: MessageCounterStats],
+        topMessage: Message?,
+        embeddedInterfaceState: StoredPeerChatInterfaceState?
+    ) {
+        self.id = id
+        self.pinnedIndex = pinnedIndex
+        self.index = index
+        self.info = info
+        self.messageCounters = messageCounters
+        self.topMessage = topMessage
+        self.embeddedInterfaceState = embeddedInterfaceState
     }
-    
+
+    public static func ==(lhs: MessageHistoryThreadIndexItem, rhs: MessageHistoryThreadIndexItem) -> Bool {
+        if lhs.id != rhs.id {
+            return false
+        }
+        if lhs.pinnedIndex != rhs.pinnedIndex {
+            return false
+        }
+        if lhs.index != rhs.index {
+            return false
+        }
+        if lhs.info != rhs.info {
+            return false
+        }
+        if lhs.messageCounters != rhs.messageCounters {
+            return false
+        }
+        if let lhsMessage = lhs.topMessage, let rhsMessage = rhs.topMessage {
+            if lhsMessage.index != rhsMessage.index {
+                return false
+            }
+            if lhsMessage.stableVersion != rhsMessage.stableVersion {
+                return false
+            }
+        } else if (lhs.topMessage == nil) != (rhs.topMessage == nil) {
+            return false
+        }
+        if lhs.embeddedInterfaceState != rhs.embeddedInterfaceState {
+            return false
+        }
+
+        return true
+    }
+}
+
+final class MutableMessageHistoryThreadIndexView: MutablePostboxView {
     fileprivate let peerId: PeerId
     fileprivate let summaryComponents: ChatListEntrySummaryComponents
     fileprivate var peer: Peer?
     fileprivate var peerNotificationSettings: PeerNotificationSettings?
-    fileprivate var items: [Item] = []
+    fileprivate var items: [MessageHistoryThreadIndexItem] = []
     private var hole: ForumTopicListHolesEntry?
     fileprivate var isLoading: Bool = false
     
@@ -73,38 +107,15 @@ final class MutableMessageHistoryThreadIndexView: MutablePostboxView {
                     pinnedIndex = index
                 }
                 
-                var tagSummaryInfo: [ChatListEntryMessageTagSummaryKey: ChatListMessageTagSummaryInfo] = [:]
-                for (key, component) in self.summaryComponents.components {
-                    var tagSummaryCount: Int32?
-                    var actionsSummaryCount: Int32?
-                    
-                    if let tagSummary = component.tagSummary {
-                        let key = MessageHistoryTagsSummaryKey(tag: key.tag, peerId: self.peerId, threadId: item.threadId, namespace: tagSummary.namespace, customTag: nil)
-                        if let summary = postbox.messageHistoryTagsSummaryTable.get(key) {
-                            tagSummaryCount = summary.count
-                        }
-                    }
-                    
-                    if let actionsSummary = component.actionsSummary {
-                        let key = PendingMessageActionsSummaryKey(type: key.actionType, peerId: self.peerId, namespace: actionsSummary.namespace)
-                        actionsSummaryCount = postbox.pendingMessageActionsMetadataTable.getCount(.peerNamespaceAction(key.peerId, key.namespace, key.type))
-                    }
-                    
-                    tagSummaryInfo[key] = ChatListMessageTagSummaryInfo(
-                        tagSummaryCount: tagSummaryCount,
-                        actionsSummaryCount: actionsSummaryCount
-                    )
-                }
-                
                 var embeddedInterfaceState: StoredPeerChatInterfaceState?
                 embeddedInterfaceState = postbox.peerChatThreadInterfaceStateTable.get(PeerChatThreadId(peerId: self.peerId, threadId: item.threadId))
                 
-                self.items.append(Item(
+                self.items.append(MessageHistoryThreadIndexItem(
                     id: item.threadId,
                     pinnedIndex: pinnedIndex,
                     index: item.index,
                     info: item.info.data,
-                    tagSummaryInfo: tagSummaryInfo,
+                    messageCounters: messageCounterStats(postbox: postbox, peerId: self.peerId, threadId: item.threadId, kinds: self.summaryComponents.counterKinds),
                     topMessage: postbox.getMessage(item.index.id),
                     embeddedInterfaceState: embeddedInterfaceState
                 ))
@@ -129,7 +140,7 @@ final class MutableMessageHistoryThreadIndexView: MutablePostboxView {
     func replay(postbox: PostboxImpl, transaction: PostboxTransaction) -> Bool {
         var updated = false
         
-        if transaction.updatedMessageThreadPeerIds.contains(self.peerId) || transaction.updatedPinnedThreads.contains(self.peerId) || transaction.updatedPeerThreadCombinedStates.contains(self.peerId) || transaction.currentUpdatedMessageTagSummaries.contains(where: { $0.key.peerId == self.peerId }) || transaction.currentUpdatedMessageActionsSummaries.contains(where: { $0.key.peerId == self.peerId }) || transaction.currentUpdatedPeerChatListEmbeddedStates.contains(self.peerId) || transaction.currentUpdatedPeerNotificationSettings[self.peerId] != nil || transaction.updatedPinnedThreads.contains(self.peerId) {
+        if transaction.updatedMessageThreadPeerIds.contains(self.peerId) || transaction.updatedPinnedThreads.contains(self.peerId) || transaction.updatedPeerThreadCombinedStates.contains(self.peerId) || (!self.summaryComponents.counterKinds.isEmpty && transaction.currentUpdatedMessageCounterStats.contains(where: { $0.key.peerId == self.peerId && $0.key.threadId != nil && self.summaryComponents.counterKinds.contains($0.key.kind) })) || transaction.currentUpdatedPeerChatListEmbeddedStates.contains(self.peerId) || transaction.currentUpdatedPeerNotificationSettings[self.peerId] != nil || transaction.updatedPinnedThreads.contains(self.peerId) {
             self.reload(postbox: postbox)
             updated = true
         }
@@ -152,93 +163,16 @@ final class MutableMessageHistoryThreadIndexView: MutablePostboxView {
     }
 }
 
-public final class EngineMessageHistoryThread {
-    public final class Item: Equatable {
-        public let id: Int64
-        public let pinnedIndex: Int?
-        public let index: MessageIndex
-        public let info: CodableEntry
-        public let tagSummaryInfo: [ChatListEntryMessageTagSummaryKey: ChatListMessageTagSummaryInfo]
-        public let topMessage: Message?
-        public let embeddedInterfaceState: StoredPeerChatInterfaceState?
-        
-        public init(
-            id: Int64,
-            pinnedIndex: Int?,
-            index: MessageIndex,
-            info: CodableEntry,
-            tagSummaryInfo: [ChatListEntryMessageTagSummaryKey: ChatListMessageTagSummaryInfo],
-            topMessage: Message?,
-            embeddedInterfaceState: StoredPeerChatInterfaceState?
-        ) {
-            self.id = id
-            self.pinnedIndex = pinnedIndex
-            self.index = index
-            self.info = info
-            self.tagSummaryInfo = tagSummaryInfo
-            self.topMessage = topMessage
-            self.embeddedInterfaceState = embeddedInterfaceState
-        }
-        
-        public static func ==(lhs: Item, rhs: Item) -> Bool {
-            if lhs.id != rhs.id {
-                return false
-            }
-            if lhs.pinnedIndex != rhs.pinnedIndex {
-                return false
-            }
-            if lhs.index != rhs.index {
-                return false
-            }
-            if lhs.info != rhs.info {
-                return false
-            }
-            if lhs.tagSummaryInfo != rhs.tagSummaryInfo {
-                return false
-            }
-            if let lhsMessage = lhs.topMessage, let rhsMessage = rhs.topMessage {
-                if lhsMessage.index != rhsMessage.index {
-                    return false
-                }
-                if lhsMessage.stableVersion != rhsMessage.stableVersion {
-                    return false
-                }
-            } else if (lhs.topMessage == nil) != (rhs.topMessage == nil) {
-                return false
-            }
-            if lhs.embeddedInterfaceState != rhs.embeddedInterfaceState {
-                return false
-            }
-            
-            return true
-        }
-    }
-}
-
 public final class MessageHistoryThreadIndexView: PostboxView {
     public let peer: Peer?
     public let peerNotificationSettings: PeerNotificationSettings?
-    public let items: [EngineMessageHistoryThread.Item]
+    public let items: [MessageHistoryThreadIndexItem]
     public let isLoading: Bool
-    
+
     init(_ view: MutableMessageHistoryThreadIndexView) {
         self.peer = view.peer
         self.peerNotificationSettings = view.peerNotificationSettings
-        
-        var items: [EngineMessageHistoryThread.Item] = []
-        for item in view.items {
-            items.append(EngineMessageHistoryThread.Item(
-                id: item.id,
-                pinnedIndex: item.pinnedIndex,
-                index: item.index,
-                info: item.info,
-                tagSummaryInfo: item.tagSummaryInfo,
-                topMessage: item.topMessage,
-                embeddedInterfaceState: item.embeddedInterfaceState
-            ))
-        }
-        self.items = items
-        
+        self.items = view.items
         self.isLoading = view.isLoading
     }
 }

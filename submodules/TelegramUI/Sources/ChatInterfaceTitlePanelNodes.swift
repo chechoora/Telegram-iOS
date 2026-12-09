@@ -6,6 +6,7 @@ import ChatPresentationInterfaceState
 import ChatControllerInteraction
 import ComponentFlow
 import ChatSideTopicsPanel
+import LegacyChatHeaderPanelComponent
 
 func titlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, currentPanel: ChatTitleAccessoryPanelNode?, controllerInteraction: ChatControllerInteraction?, interfaceInteraction: ChatPanelInterfaceInteraction?, force: Bool) -> ChatTitleAccessoryPanelNode? {
     if !force, case .standard(.embedded) = chatPresentationInterfaceState.mode {
@@ -60,6 +61,8 @@ func titlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceStat
             break
         case .quickReplyMessageInput:
             break
+        case .welcomeMessages:
+            break
         case .businessLinkSetup:
             if let currentPanel = currentPanel as? ChatBusinessLinkTitlePanelNode {
                 return currentPanel
@@ -84,7 +87,7 @@ func titlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceStat
                 case .pinnedMessage:
                     if case .pinnedMessages = chatPresentationInterfaceState.subject {
                     } else {
-                        if let pinnedMessage = chatPresentationInterfaceState.pinnedMessage, pinnedMessage.topMessageId != chatPresentationInterfaceState.interfaceState.messageActionsState.closedPinnedMessageId, !chatPresentationInterfaceState.pendingUnpinnedAllMessages {
+                        if chatPinnedPanelIsVisible(pinnedMessageTopId: chatPresentationInterfaceState.pinnedMessage?.topMessageId, skeletonId: chatPresentationInterfaceState.pinnedMessageSkeletonId, closedPinnedMessageId: chatPresentationInterfaceState.interfaceState.messageActionsState.closedPinnedMessageId, pendingUnpinnedAllMessages: chatPresentationInterfaceState.pendingUnpinnedAllMessages) {
                             selectedContext = context
                             break loop
                         }
@@ -141,6 +144,14 @@ func titlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceStat
                 }
             }
         }
+    } else if chatPresentationInterfaceState.isManagedBot, let user = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser, user.profileImageRepresentations.isEmpty {
+        if let currentPanel = currentPanel as? ChatReportPeerTitlePanelNode {
+            return currentPanel
+        } else if let controllerInteraction = controllerInteraction {
+            let panel = ChatReportPeerTitlePanelNode(context: context, animationCache: controllerInteraction.presentationContext.animationCache, animationRenderer: controllerInteraction.presentationContext.animationRenderer)
+            panel.interfaceInteraction = interfaceInteraction
+            return panel
+        }
     }
     
     var displayActionsPanel = false
@@ -169,14 +180,6 @@ func titlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceStat
                 return currentPanel
             } else if let controllerInteraction = controllerInteraction {
                 let panel = ChatReportPeerTitlePanelNode(context: context, animationCache: controllerInteraction.presentationContext.animationCache, animationRenderer: controllerInteraction.presentationContext.animationRenderer)
-                panel.interfaceInteraction = interfaceInteraction
-                return panel
-            }
-        } else if !chatPresentationInterfaceState.peerIsBlocked && !inhibitTitlePanelDisplay, let contactStatus = chatPresentationInterfaceState.contactStatus, contactStatus.managingBot != nil {
-            if let currentPanel = currentPanel as? ChatManagingBotTitlePanelNode {
-                return currentPanel
-            } else {
-                let panel = ChatManagingBotTitlePanelNode(context: context)
                 panel.interfaceInteraction = interfaceInteraction
                 return panel
             }
@@ -229,105 +232,305 @@ func titlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceStat
     return nil
 }
 
-func titleTopicsPanelForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, currentPanel: ChatTitleAccessoryPanelNode?, controllerInteraction: ChatControllerInteraction?, interfaceInteraction: ChatPanelInterfaceInteraction?, force: Bool) -> ChatTopicListTitleAccessoryPanelNode? {
-    if !(chatPresentationInterfaceState.subject?.isService ?? false) {
-        if let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForumOrMonoForum, let linkedMonoforumId = channel.linkedMonoforumId, let mainChannel = chatPresentationInterfaceState.renderedPeer?.peers[linkedMonoforumId] as? TelegramChannel, mainChannel.hasPermission(.manageDirect), chatPresentationInterfaceState.search == nil {
-            let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation
-            if !topicListDisplayModeOnTheSide, let peerId = chatPresentationInterfaceState.chatLocation.peerId {
-                if let currentPanel = currentPanel as? ChatTopicListTitleAccessoryPanelNode {
-                    return currentPanel
-                } else {
-                    let panel = ChatTopicListTitleAccessoryPanelNode(context: context, peerId: peerId, isMonoforum: true)
-                    panel.interfaceInteraction = interfaceInteraction
-                    return panel
-                }
-            }
-        } else if let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForum, (channel.flags.contains(.displayForumAsTabs) || context.sharedContext.immediateExperimentalUISettings.allForumsHaveTabs), chatPresentationInterfaceState.search == nil {
-            let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation
-            if !topicListDisplayModeOnTheSide, let peerId = chatPresentationInterfaceState.chatLocation.peerId {
-                if let currentPanel = currentPanel as? ChatTopicListTitleAccessoryPanelNode {
-                    return currentPanel
-                } else {
-                    let panel = ChatTopicListTitleAccessoryPanelNode(context: context, peerId: peerId, isMonoforum: false)
-                    panel.interfaceInteraction = interfaceInteraction
-                    return panel
-                }
-            }
-        }
+/// The "bot manages this chat" bar of a business chat.
+///
+/// It is deliberately NOT one of the mutually exclusive panels returned by
+/// `titlePanelForChatPresentationInterfaceState`: it used to be, ranked above the pinned-message
+/// context, so for as long as a business bot managed a chat the pinned-message bar was replaced by
+/// the bot bar and the pinned messages were unreachable from the chat (bugs.telegram.org/c/45791).
+/// The chat node gives this panel its own slot in the header-panel stack, above the pinned bar,
+/// so both are visible.
+///
+/// `displayedTitlePanel` is the panel `titlePanelForChatPresentationInterfaceState` chose for the
+/// same state. The bot bar still yields to the two dismissable notices that outranked it before,
+/// the peer-actions (report / add contact) bar and the peer-verification bar, but only while one
+/// of them is actually on screen: deciding from the bar's *eligibility* instead would blank the
+/// bot bar for the lifetime of every transient context (an in-progress request, a toast) that
+/// displaces the report bar without showing it.
+func managingBotTitlePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, displayedTitlePanel: ChatTitleAccessoryPanelNode?, currentPanel: ChatManagingBotTitlePanelNode?, interfaceInteraction: ChatPanelInterfaceInteraction?) -> ChatManagingBotTitlePanelNode? {
+    guard let contactStatus = chatPresentationInterfaceState.contactStatus, contactStatus.managingBot != nil else {
+        return nil
     }
-
-    return nil
+    if chatPresentationInterfaceState.peerIsBlocked {
+        return nil
+    }
+    switch chatPresentationInterfaceState.mode {
+    case .standard(.embedded), .overlay:
+        return nil
+    default:
+        break
+    }
+    if chatPresentationInterfaceState.renderedPeer?.peer?.restrictionText(platform: "ios", contentSettings: context.currentContentSettings.with { $0 }) != nil {
+        return nil
+    }
+    if chatPresentationInterfaceState.search != nil {
+        return nil
+    }
+    switch chatPresentationInterfaceState.subject {
+    case .messageOptions, .scheduledMessages, .pinnedMessages:
+        return nil
+    case let .customChatContents(customChatContents):
+        if case .businessLinkSetup = customChatContents.kind {
+            return nil
+        }
+    default:
+        break
+    }
+    guard case .peer = chatPresentationInterfaceState.chatLocation else {
+        return nil
+    }
+    if displayedTitlePanel is ChatReportPeerTitlePanelNode || displayedTitlePanel is ChatVerifiedPeerTitlePanelNode {
+        return nil
+    }
+    
+    if let currentPanel {
+        return currentPanel
+    }
+    let panel = ChatManagingBotTitlePanelNode(context: context)
+    panel.interfaceInteraction = interfaceInteraction
+    return panel
 }
 
-func sidePanelForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, currentPanel: AnyComponentWithIdentity<ChatSidePanelEnvironment>?, controllerInteraction: ChatControllerInteraction?, interfaceInteraction: ChatPanelInterfaceInteraction?, force: Bool) -> AnyComponentWithIdentity<ChatSidePanelEnvironment>? {
+func headerTopicsPanelForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, controllerInteraction: ChatControllerInteraction?, interfaceInteraction: ChatPanelInterfaceInteraction?, force: Bool, sideListActive: Bool) -> AnyComponent<Empty>? {
+    // The side list replaces the strip.
+    if sideListActive {
+        return nil
+    }
     guard let peerId = chatPresentationInterfaceState.chatLocation.peerId else {
         return nil
     }
-    
     if chatPresentationInterfaceState.subject?.isService ?? false {
         return nil
     }
+    if peerId.namespace == Namespaces.Peer.CloudUser {
+        guard let chatHistoryState = chatPresentationInterfaceState.chatHistoryState else {
+            return nil
+        }
+        switch chatHistoryState {
+        case .loading:
+            return nil
+        case let .loaded(isEmpty, _):
+            if isEmpty && chatPresentationInterfaceState.chatLocation.threadId == nil {
+                return nil
+            }
+        }
+    }
     
     if let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isMonoForum, let linkedMonoforumId = channel.linkedMonoforumId, let mainChannel = chatPresentationInterfaceState.renderedPeer?.peers[linkedMonoforumId] as? TelegramChannel, mainChannel.hasPermission(.manageDirect), chatPresentationInterfaceState.search == nil {
-        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation
-        if topicListDisplayModeOnTheSide {
-            return AnyComponentWithIdentity(
-                id: "topics",
-                component: AnyComponent(ChatSideTopicsPanel(
-                    context: context,
-                    theme: chatPresentationInterfaceState.theme,
-                    strings: chatPresentationInterfaceState.strings,
-                    location: .side,
-                    peerId: peerId,
-                    isMonoforum: true,
-                    topicId: chatPresentationInterfaceState.chatLocation.threadId,
-                    controller: { [weak interfaceInteraction] in
-                        return interfaceInteraction?.chatController()
-                    },
-                    togglePanel: { [weak interfaceInteraction] in
-                        interfaceInteraction?.toggleChatSidebarMode()
-                    },
-                    updateTopicId: { [weak interfaceInteraction] topicId, direction in
-                        interfaceInteraction?.updateChatLocationThread(topicId, direction ? .down : .up)
-                    },
-                    openDeletePeer: { [weak interfaceInteraction] threadId in
-                        guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
-                            return
-                        }
-                        controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation == .side
+        if !topicListDisplayModeOnTheSide {
+            return AnyComponent(ChatTopicsHeaderPanelComponent(
+                context: context,
+                theme: chatPresentationInterfaceState.theme,
+                strings: chatPresentationInterfaceState.strings,
+                peerId: peerId,
+                kind: .monoforum,
+                location: chatPresentationInterfaceState.persistentData.topicListPanelLocation == .top ? .top : .bottom,
+                topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                controller: { [weak interfaceInteraction] in
+                    return interfaceInteraction?.chatController()
+                },
+                togglePanel: { [weak interfaceInteraction] in
+                    interfaceInteraction?.toggleChatSidebarMode()
+                },
+                updateTopicId: { [weak interfaceInteraction] topicId, direction in
+                    interfaceInteraction?.updateChatLocationThread(topicId, direction)
+                },
+                openDeletePeer: { [weak interfaceInteraction] threadId in
+                    guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
+                        return
                     }
-                ))
+                    controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+                }
+            ))
+        }
+    } else if let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForum, chatPresentationInterfaceState.search == nil {
+        if !chatPresentationInterfaceState.viewForumAsMessages {
+            return nil
+        }
+        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation == .side
+        if !topicListDisplayModeOnTheSide {
+            return AnyComponent(ChatTopicsHeaderPanelComponent(
+                context: context,
+                theme: chatPresentationInterfaceState.theme,
+                strings: chatPresentationInterfaceState.strings,
+                peerId: peerId,
+                kind: .forum,
+                location: chatPresentationInterfaceState.persistentData.topicListPanelLocation == .top ? .top : .bottom,
+                topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                controller: { [weak interfaceInteraction] in
+                    return interfaceInteraction?.chatController()
+                },
+                togglePanel: { [weak interfaceInteraction] in
+                    interfaceInteraction?.toggleChatSidebarMode()
+                },
+                updateTopicId: { [weak interfaceInteraction] topicId, direction in
+                    interfaceInteraction?.updateChatLocationThread(topicId, direction)
+                },
+                openDeletePeer: { [weak interfaceInteraction] threadId in
+                    guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
+                        return
+                    }
+                    controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+                }
+            ))
+        }
+    } else if let user = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), chatPresentationInterfaceState.search == nil {
+        if !botInfo.flags.contains(.forumManagedByUser) {
+            if !chatPresentationInterfaceState.hasTopics {
+                return nil
+            }
+        }
+        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation == .side
+        if !topicListDisplayModeOnTheSide {
+            return AnyComponent(ChatTopicsHeaderPanelComponent(
+                context: context,
+                theme: chatPresentationInterfaceState.theme,
+                strings: chatPresentationInterfaceState.strings,
+                peerId: peerId,
+                kind: .botForum(forumManagedByUser: botInfo.flags.contains(.forumManagedByUser)),
+                location: chatPresentationInterfaceState.persistentData.topicListPanelLocation == .top ? .top : .bottom,
+                topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                controller: { [weak interfaceInteraction] in
+                    return interfaceInteraction?.chatController()
+                },
+                togglePanel: { [weak interfaceInteraction] in
+                    interfaceInteraction?.toggleChatSidebarMode()
+                },
+                updateTopicId: { [weak interfaceInteraction] topicId, direction in
+                    interfaceInteraction?.updateChatLocationThread(topicId, direction)
+                },
+                openDeletePeer: { [weak interfaceInteraction] threadId in
+                    guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
+                        return
+                    }
+                    controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+                }
+            ))
+        }
+    }
+    
+    return nil
+}
+
+func floatingTopicsPanelForChatPresentationInterfaceState(_ chatPresentationInterfaceState: ChatPresentationInterfaceState, context: AccountContext, controllerInteraction: ChatControllerInteraction?, interfaceInteraction: ChatPanelInterfaceInteraction?, force: Bool, sideListActive: Bool) -> ChatFloatingTopicsPanel? {
+    // The side list replaces the strip.
+    if sideListActive {
+        return nil
+    }
+    guard let peerId = chatPresentationInterfaceState.chatLocation.peerId else {
+        return nil
+    }
+    if chatPresentationInterfaceState.subject?.isService ?? false {
+        return nil
+    }
+    if peerId.namespace == Namespaces.Peer.CloudUser {
+        guard let chatHistoryState = chatPresentationInterfaceState.chatHistoryState else {
+            return nil
+        }
+        switch chatHistoryState {
+        case .loading:
+            return nil
+        case let .loaded(isEmpty, _):
+            if isEmpty && chatPresentationInterfaceState.chatLocation.threadId == nil {
+                return nil
+            }
+        }
+    }
+    
+    if let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isMonoForum, let linkedMonoforumId = channel.linkedMonoforumId, let mainChannel = chatPresentationInterfaceState.renderedPeer?.peers[linkedMonoforumId] as? TelegramChannel, mainChannel.hasPermission(.manageDirect), chatPresentationInterfaceState.search == nil {
+        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation == .side
+        if topicListDisplayModeOnTheSide {
+            return ChatFloatingTopicsPanel(
+                context: context,
+                theme: chatPresentationInterfaceState.theme,
+                preferClearGlass: chatPresentationInterfaceState.preferredGlassType == .clear,
+                strings: chatPresentationInterfaceState.strings,
+                location: .side,
+                peerId: peerId,
+                kind: .monoforum,
+                topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                controller: { [weak interfaceInteraction] in
+                    return interfaceInteraction?.chatController()
+                },
+                togglePanel: { [weak interfaceInteraction] in
+                    interfaceInteraction?.toggleChatSidebarMode()
+                },
+                updateTopicId: { [weak interfaceInteraction] topicId, direction in
+                    interfaceInteraction?.updateChatLocationThread(topicId, direction)
+                },
+                openDeletePeer: { [weak interfaceInteraction] threadId in
+                    guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
+                        return
+                    }
+                    controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+                }
             )
         }
     } else if let channel = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, channel.isForum, chatPresentationInterfaceState.search == nil {
-        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation
+        if !chatPresentationInterfaceState.viewForumAsMessages {
+            return nil
+        }
+        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation == .side
         if topicListDisplayModeOnTheSide {
-            return AnyComponentWithIdentity(
-                id: "topics",
-                component: AnyComponent(ChatSideTopicsPanel(
-                    context: context,
-                    theme: chatPresentationInterfaceState.theme,
-                    strings: chatPresentationInterfaceState.strings,
-                    location: .side,
-                    peerId: peerId,
-                    isMonoforum: false,
-                    topicId: chatPresentationInterfaceState.chatLocation.threadId,
-                    controller: { [weak interfaceInteraction] in
-                        return interfaceInteraction?.chatController()
-                    },
-                    togglePanel: { [weak interfaceInteraction] in
-                        interfaceInteraction?.toggleChatSidebarMode()
-                    },
-                    updateTopicId: { [weak interfaceInteraction] topicId, direction in
-                        interfaceInteraction?.updateChatLocationThread(topicId, direction ? .down : .up)
-                    },
-                    openDeletePeer: { [weak interfaceInteraction] threadId in
-                        guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
-                            return
-                        }
-                        controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+            return ChatFloatingTopicsPanel(
+                context: context,
+                theme: chatPresentationInterfaceState.theme,
+                preferClearGlass: chatPresentationInterfaceState.preferredGlassType == .clear,
+                strings: chatPresentationInterfaceState.strings,
+                location: .side,
+                peerId: peerId,
+                kind: .forum,
+                topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                controller: { [weak interfaceInteraction] in
+                    return interfaceInteraction?.chatController()
+                },
+                togglePanel: { [weak interfaceInteraction] in
+                    interfaceInteraction?.toggleChatSidebarMode()
+                },
+                updateTopicId: { [weak interfaceInteraction] topicId, direction in
+                    interfaceInteraction?.updateChatLocationThread(topicId, direction)
+                },
+                openDeletePeer: { [weak interfaceInteraction] threadId in
+                    guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
+                        return
                     }
-                ))
+                    controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+                }
+            )
+        }
+    } else if let user = chatPresentationInterfaceState.renderedPeer?.peer as? TelegramUser, let botInfo = user.botInfo, botInfo.flags.contains(.hasForum), chatPresentationInterfaceState.search == nil {
+        if !botInfo.flags.contains(.forumManagedByUser) {
+            if !chatPresentationInterfaceState.hasTopics {
+                return nil
+            }
+        }
+        let topicListDisplayModeOnTheSide = chatPresentationInterfaceState.persistentData.topicListPanelLocation == .side
+        if topicListDisplayModeOnTheSide {
+            return ChatFloatingTopicsPanel(
+                context: context,
+                theme: chatPresentationInterfaceState.theme,
+                preferClearGlass: chatPresentationInterfaceState.preferredGlassType == .clear,
+                strings: chatPresentationInterfaceState.strings,
+                location: .side,
+                peerId: peerId,
+                kind: .botForum(forumManagedByUser: botInfo.flags.contains(.forumManagedByUser)),
+                topicId: chatPresentationInterfaceState.chatLocation.threadId,
+                controller: { [weak interfaceInteraction] in
+                    return interfaceInteraction?.chatController()
+                },
+                togglePanel: { [weak interfaceInteraction] in
+                    interfaceInteraction?.toggleChatSidebarMode()
+                },
+                updateTopicId: { [weak interfaceInteraction] topicId, direction in
+                    interfaceInteraction?.updateChatLocationThread(topicId, direction)
+                },
+                openDeletePeer: { [weak interfaceInteraction] threadId in
+                    guard let controller = interfaceInteraction?.chatController() as? ChatControllerImpl else {
+                        return
+                    }
+                    controller.openDeleteMonoforumPeer(peerId: EnginePeer.Id(threadId))
+                }
             )
         }
     }

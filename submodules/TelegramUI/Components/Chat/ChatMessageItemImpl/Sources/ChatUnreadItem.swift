@@ -1,6 +1,6 @@
 import Foundation
 import UIKit
-import Postbox
+import TelegramCore
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
@@ -8,28 +8,39 @@ import TelegramPresentationData
 import AccountContext
 import WallpaperBackgroundNode
 import ChatControllerInteraction
+import ChatMessageItem
 import ChatMessageItemCommon
 
 private let titleFont = UIFont.systemFont(ofSize: 13.0)
 
-public class ChatUnreadItem: ListViewItem {
-    public let index: MessageIndex
+public class ChatUnreadItem: ListViewItem, ChatHistoryItemWithHeaders {
+    public let index: EngineMessage.Index
     public let presentationData: ChatPresentationData
     public let controllerInteraction: ChatControllerInteraction
     public let header: ChatMessageDateHeader
-    
-    public init(index: MessageIndex, presentationData: ChatPresentationData, controllerInteraction: ChatControllerInteraction, context: AccountContext) {
+
+    // The item-side mirror of the node's `headers()` override below. Load-bearing under the CoreList
+    // backend: an unread separator that published nothing would split its day's header run in two.
+    public var headers: [ListViewItemHeader] {
+        return [self.header]
+    }
+
+    public var neighborDescriptor: AnyEquatable {
+        return AnyEquatable(ChatHistoryItemNeighbor.unread(dateHeaderId: self.header.id))
+    }
+
+    public init(index: EngineMessage.Index, presentationData: ChatPresentationData, controllerInteraction: ChatControllerInteraction, context: AccountContext) {
         self.index = index
         self.presentationData = presentationData
         self.controllerInteraction = controllerInteraction
         self.header = ChatMessageDateHeader(timestamp: index.timestamp, separableThreadId: nil, scheduled: false, displayHeader: nil, presentationData: presentationData, controllerInteraction: controllerInteraction, context: context)
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = ChatUnreadItemNode()
             
-            let dateAtBottom = !chatItemsHaveCommonDateHeader(self, nextItem)
+            let dateAtBottom = !chatItemsHaveCommonDateHeader(self.header.id, ChatHistoryItemNeighbors(neighbors).next)
             let (layout, apply) = node.asyncLayout()(self, params, dateAtBottom)
             
             node.contentSize = layout.contentSize
@@ -45,13 +56,13 @@ public class ChatUnreadItem: ListViewItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? ChatUnreadItemNode {
                 let nodeLayout = nodeValue.asyncLayout()
                 
                 async {
-                    let dateAtBottom = !chatItemsHaveCommonDateHeader(self, nextItem)
+                    let dateAtBottom = !chatItemsHaveCommonDateHeader(self.header.id, ChatHistoryItemNeighbors(neighbors).next)
                     
                     let (layout, apply) = nodeLayout(self, params, dateAtBottom)
                     Queue.mainQueue().async {
@@ -77,6 +88,9 @@ public class ChatUnreadItemNode: ListViewItemNode {
     private var wallpaperBackgroundNode: WallpaperBackgroundNode?
     private var backgroundContent: WallpaperBubbleBackgroundNode?
     
+    /// Without bubbles (bubble mode off): no strip, just the gray label with a row of down chevrons on each side.
+    private var bubblelessDecorations: (leading: UIImageView, trailing: UIImageView)?
+    
     private var absolutePosition: (CGRect, CGSize)?
     
     private var theme: ChatPresentationThemeData?
@@ -94,7 +108,7 @@ public class ChatUnreadItemNode: ListViewItemNode {
         self.activateArea = AccessibilityAreaNode()
         self.activateArea.accessibilityTraits = .staticText
         
-        super.init(layerBacked: false, dynamicBounce: true, rotated: true)
+        super.init(layerBacked: false, rotated: true)
         
         self.addSubnode(self.backgroundNode)
         
@@ -118,9 +132,9 @@ public class ChatUnreadItemNode: ListViewItemNode {
         self.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
     }
     
-    override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, previousItem: ListViewItem?, nextItem: ListViewItem?) {
+    override public func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
         if let item = item as? ChatUnreadItem {
-            let dateAtBottom = !chatItemsHaveCommonDateHeader(item, nextItem)
+            let dateAtBottom = !chatItemsHaveCommonDateHeader(item.header.id, ChatHistoryItemNeighbors(neighbors).next)
             let (layout, apply) = self.asyncLayout()(item, params, dateAtBottom)
             apply(.None)
             self.contentSize = layout.contentSize
@@ -139,8 +153,11 @@ public class ChatUnreadItemNode: ListViewItemNode {
                 updatedBackgroundImage = PresentationResourcesChat.chatUnreadBarBackgroundImage(item.presentationData.theme.theme)
             }
             
+            let isBubbleless = !item.presentationData.chatBubbleCorners.bubbleMode
+            let textColor = isBubbleless ? item.presentationData.theme.theme.chat.serviceMessage.dateTextColor.withoutWallpaper : item.presentationData.theme.theme.chat.serviceMessage.unreadBarTextColor
+            
             let string = item.presentationData.strings.Conversation_UnreadMessages
-            let (size, apply) = labelLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: string, font: titleFont, textColor: item.presentationData.theme.theme.chat.serviceMessage.unreadBarTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: params.width - params.leftInset - params.rightInset, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
+            let (size, apply) = labelLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: string, font: titleFont, textColor: textColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: params.width - params.leftInset - params.rightInset, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
             
             let backgroundSize = CGSize(width: params.width, height: 25.0)
             
@@ -185,6 +202,35 @@ public class ChatUnreadItemNode: ListViewItemNode {
                     } else {
                         strongSelf.backgroundNode.isHidden = false
                     }
+                    
+                    if isBubbleless {
+                        strongSelf.backgroundNode.isHidden = true
+                        strongSelf.backgroundContent?.isHidden = true
+                        
+                        let decorations: (leading: UIImageView, trailing: UIImageView)
+                        if let current = strongSelf.bubblelessDecorations {
+                            decorations = current
+                        } else {
+                            decorations = (UIImageView(), UIImageView())
+                            strongSelf.bubblelessDecorations = decorations
+                            strongSelf.view.addSubview(decorations.leading)
+                            strongSelf.view.addSubview(decorations.trailing)
+                        }
+                        let color = textColor.withMultipliedAlpha(0.6)
+                        decorations.leading.image = chatBubblelessChevronsImage(color: color, leading: true)
+                        decorations.trailing.image = chatBubblelessChevronsImage(color: color, leading: false)
+                        
+                        let decorationSize = chatBubblelessSeparatorSize
+                        let decorationY = floorToScreenPixels(labelFrame.midY - decorationSize.height * 0.5)
+                        animation.animator.updateFrame(layer: decorations.leading.layer, frame: CGRect(origin: CGPoint(x: labelFrame.minX - chatBubblelessSeparatorSpacing - decorationSize.width, y: decorationY), size: decorationSize), completion: nil)
+                        animation.animator.updateFrame(layer: decorations.trailing.layer, frame: CGRect(origin: CGPoint(x: labelFrame.maxX + chatBubblelessSeparatorSpacing, y: decorationY), size: decorationSize), completion: nil)
+                    } else if let decorations = strongSelf.bubblelessDecorations {
+                        // Back in bubbles: undo what the bubble-free layout changed, and nothing else.
+                        strongSelf.bubblelessDecorations = nil
+                        decorations.leading.removeFromSuperview()
+                        decorations.trailing.removeFromSuperview()
+                        strongSelf.backgroundContent?.isHidden = false
+                    }
                 }
             })
         }
@@ -194,12 +240,6 @@ public class ChatUnreadItemNode: ListViewItemNode {
         super.updateAbsoluteRect(rect, within: containerSize)
         
         self.absolutePosition = (rect, containerSize)
-        if let backgroundContent = self.backgroundContent {
-            var backgroundFrame = backgroundContent.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += containerSize.height - rect.minY
-            backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-        }
     }
     
     override public func headers() -> [ListViewItemHeader]? {

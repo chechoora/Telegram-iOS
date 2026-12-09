@@ -11,20 +11,27 @@ swift_library(
     ],
     deps = [
         "//submodules/Display",
+        "//submodules/ItemListUI",
         "//submodules/TelegramPresentationData",
         "//submodules/ComponentFlow",
+        "//submodules/TelegramCore",
         "//submodules/Components/MultilineTextComponent",
         "//submodules/TelegramUI/Components/SliderComponent",
         "//submodules/TelegramUI/Components/ListSectionComponent",
         "//submodules/TelegramUI/Components/TextFieldComponent",
         "//submodules/TelegramUI/Components/LottieComponent",
         "//submodules/TelegramUI/Components/PlainButtonComponent",
+        "//submodules/TelegramUI/Components/EmojiTextAttachmentView",
+        "//submodules/Components/BundleIconComponent",
         "//submodules/CheckNode",
         "//submodules/AccountContext",
+        "//submodules/TextFormat",
         "//submodules/PresentationDataUtils",
+        "//submodules/PhotoResources",
+        "//submodules/LocationResources",
+        "//submodules/RadialStatusNode",
     ],
     visibility = [
         "//visibility:public",
     ],
 )
-

@@ -19,8 +19,10 @@ private class PeerNameColorIconItem {
     let selected: Bool
     let isLocked: Bool
     let action: (PeerNameColor?) -> Void
+    let accessibilityLabel: String
     
-    public init(index: PeerNameColor?, colors: PeerNameColors.Colors?, isDark: Bool, selected: Bool, isLocked: Bool, action: @escaping (PeerNameColor?) -> Void) {
+    public init(index: PeerNameColor?, colors: PeerNameColors.Colors?, isDark: Bool, selected: Bool, isLocked: Bool, accessibilityLabel: String, action: @escaping (PeerNameColor?) -> Void) {
+        self.accessibilityLabel = accessibilityLabel
         self.index = index
         self.colors = colors
         self.isDark = isDark
@@ -204,6 +206,11 @@ private final class PeerNameColorIconItemNode : ASDisplayNode {
         item.action(item.index)
     }
     
+    override func accessibilityActivate() -> Bool {
+        self.tapped()
+        return true
+    }
+    
     func setSelected(_ selected: Bool, animated: Bool = false) {
         let transition: ContainedViewLayoutTransition = animated ? .animated(duration: 0.3, curve: .easeInOut) : .immediate
         if selected {
@@ -229,6 +236,11 @@ private final class PeerNameColorIconItemNode : ASDisplayNode {
         }
         
         self.item = item
+        
+        // VoiceOver: each swatch is a button ("Color 3", or "No Color"), the current one selected.
+        self.isAccessibilityElement = true
+        self.accessibilityLabel = item.accessibilityLabel
+        self.accessibilityTraits = item.selected ? [.button, .selected] : .button
         
         if updatedAccentColor {
             self.fillNode.image = generatePeerNameColorImage(nameColor: item.colors, isDark: item.isDark, isLocked: item.selected && item.isLocked, isEmpty: item.colors == nil, bounds: size, size: size)
@@ -261,6 +273,7 @@ public final class PeerNameColorItem: ListViewItem, ItemListItem, ListItemCompon
     public var sectionId: ItemListSectionId
     
     public let theme: PresentationTheme
+    public let systemStyle: ItemListSystemStyle
     public let colors: PeerNameColors
     public let mode: Mode
     public let displayEmptyColor: Bool
@@ -268,9 +281,13 @@ public final class PeerNameColorItem: ListViewItem, ItemListItem, ListItemCompon
     public let currentColor: PeerNameColor?
     public let updated: (PeerNameColor?) -> Void
     public let tag: ItemListItemTag?
+    /// For the swatches' VoiceOver labels ("Color 3", "No Color").
+    public let strings: PresentationStrings
     
-    public init(theme: PresentationTheme, colors: PeerNameColors, mode: Mode, displayEmptyColor: Bool = false, currentColor: PeerNameColor?, isLocked: Bool = false, updated: @escaping (PeerNameColor?) -> Void, tag: ItemListItemTag? = nil, sectionId: ItemListSectionId) {
+    public init(theme: PresentationTheme, systemStyle: ItemListSystemStyle = .legacy, colors: PeerNameColors, mode: Mode, displayEmptyColor: Bool = false, currentColor: PeerNameColor?, isLocked: Bool = false, updated: @escaping (PeerNameColor?) -> Void, tag: ItemListItemTag? = nil, sectionId: ItemListSectionId, strings: PresentationStrings) {
+        self.strings = strings
         self.theme = theme
+        self.systemStyle = systemStyle
         self.colors = colors
         self.mode = mode
         self.displayEmptyColor = displayEmptyColor
@@ -281,10 +298,10 @@ public final class PeerNameColorItem: ListViewItem, ItemListItem, ListItemCompon
         self.sectionId = sectionId
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = PeerNameColorItemNode()
-            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topItem: previousItem as? ItemListItem, bottomItem: nextItem as? ItemListItem))
+            let (layout, apply) = node.asyncLayout()(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
             
             node.contentSize = layout.contentSize
             node.insets = layout.insets
@@ -297,13 +314,13 @@ public final class PeerNameColorItem: ListViewItem, ItemListItem, ListItemCompon
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? PeerNameColorItemNode {
                 let makeLayout = nodeValue.asyncLayout()
                 
                 async {
-                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topItem: previousItem as? ItemListItem, bottomItem: nextItem as? ItemListItem))
+                    let (layout, apply) = makeLayout(self, params, itemListNeighbors(item: self, topFacet: neighbors.previous?.base(ItemListNeighborFacet.self), bottomFacet: neighbors.next?.base(ItemListNeighborFacet.self)))
                     Queue.mainQueue().async {
                         completion(layout, { _ in
                             apply()
@@ -368,7 +385,7 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
         
         self.maskNode = ASImageNode()
         
-        super.init(layerBacked: false, dynamicBounce: false)
+        super.init(layerBacked: false)
         
         self.addSubnode(self.containerNode)
     }
@@ -376,7 +393,7 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
     public func asyncLayout() -> (_ item: PeerNameColorItem, _ params: ListViewItemLayoutParams, _ neighbors: ItemListNeighbors) -> (ListViewItemNodeLayout, () -> Void) {
         let currentItem = self.item
         
-        return { item, params, neighbors in
+        return { [weak self] item, params, neighbors in
             var themeUpdated = false
             if currentItem?.theme !== item.theme {
                 themeUpdated = true
@@ -385,6 +402,12 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
             let contentSize: CGSize
             let insets: UIEdgeInsets
             let separatorHeight = UIScreenPixel
+            let separatorRightInset: CGFloat = item.systemStyle == .glass ? 16.0 : 0.0
+            
+            var verticalInset: CGFloat = 0.0
+            if case .glass = item.systemStyle {
+                verticalInset += 4.0
+            }
             
             let itemsPerRow: Int
             let displayOrder: [Int32]
@@ -407,7 +430,7 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
             
             let rowsCount = ceil(CGFloat(numItems) / CGFloat(itemsPerRow))
             
-            contentSize = CGSize(width: params.width, height: 10.0 + 42.0 * rowsCount)
+            contentSize = CGSize(width: params.width, height: 10.0 + 42.0 * rowsCount + verticalInset * 2.0)
             insets = itemListNeighborsGroupedInsets(neighbors, params)
             
             let layout = ListViewItemNodeLayout(contentSize: contentSize, insets: insets)
@@ -471,15 +494,15 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
                             hasBottomCorners = true
                             strongSelf.bottomStripeNode.isHidden = hasCorners
                         }
-                        strongSelf.maskNode.image = hasCorners ? PresentationResourcesItemList.cornersImage(item.theme, top: hasTopCorners, bottom: hasBottomCorners) : nil
+                        strongSelf.maskNode.image = hasCorners ? PresentationResourcesItemList.cornersImage(item.theme, top: hasTopCorners, bottom: hasBottomCorners, glass: item.systemStyle == .glass) : nil
                         
-                        strongSelf.bottomStripeNode.frame = CGRect(origin: CGPoint(x: bottomStripeInset, y: contentSize.height + bottomStripeOffset), size: CGSize(width: layoutSize.width - bottomStripeInset, height: separatorHeight))
+                        strongSelf.bottomStripeNode.frame = CGRect(origin: CGPoint(x: bottomStripeInset, y: contentSize.height + bottomStripeOffset), size: CGSize(width: layoutSize.width - bottomStripeInset - params.rightInset - separatorRightInset, height: separatorHeight))
                     }
                     
                     strongSelf.containerNode.frame = CGRect(x: 0.0, y: 0.0, width: contentSize.width, height: contentSize.height)
                     
                     strongSelf.backgroundNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: params.width, height: contentSize.height + min(insets.top, separatorHeight) + min(insets.bottom, separatorHeight)))
-                    strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.insetBy(dx: params.leftInset, dy: 0.0)
+                    strongSelf.maskNode.frame = strongSelf.backgroundNode.frame.inset(by: UIEdgeInsets(top: 0.0, left: params.leftInset, bottom: 0.0, right: params.rightInset))
                     strongSelf.topStripeNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -min(insets.top, separatorHeight)), size: CGSize(width: layoutSize.width, height: separatorHeight))
                     
                     let action: (PeerNameColor?) -> Void = { color in
@@ -501,11 +524,11 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
                             colors = item.colors.getChatFolderTag(color, dark: item.theme.overallDarkAppearance)
                         }
                         
-                        items.append(PeerNameColorIconItem(index: color, colors: colors, isDark: item.theme.overallDarkAppearance, selected: color == item.currentColor, isLocked: item.isLocked, action: action))
+                        items.append(PeerNameColorIconItem(index: color, colors: colors, isDark: item.theme.overallDarkAppearance, selected: color == item.currentColor, isLocked: item.isLocked, accessibilityLabel: item.strings.VoiceOver_Common_ColorNumber("\(i + 1)").string, action: action))
                         i += 1
                     }
                     if item.displayEmptyColor {
-                        items.append(PeerNameColorIconItem(index: nil, colors: nil, isDark: item.theme.overallDarkAppearance, selected: item.currentColor == nil, isLocked: item.isLocked, action: action))
+                        items.append(PeerNameColorIconItem(index: nil, colors: nil, isDark: item.theme.overallDarkAppearance, selected: item.currentColor == nil, isLocked: item.isLocked, accessibilityLabel: item.strings.VoiceOver_Common_NoColor, action: action))
                         i += 1
                     }
                     strongSelf.items = items
@@ -513,9 +536,9 @@ public final class PeerNameColorItemNode: ListViewItemNode, ItemListItemNode {
                     let sideInset: CGFloat = params.leftInset + 10.0
                     let iconSize = CGSize(width: 32.0, height: 32.0)
                     
-                    let spacing = floorToScreenPixels((params.width - sideInset * 2.0 - iconSize.width * CGFloat(itemsPerRow)) / CGFloat(itemsPerRow - 1))
+                    let spacing = floorToScreenPixels((params.width - sideInset - (params.rightInset + 10.0) - iconSize.width * CGFloat(itemsPerRow)) / CGFloat(itemsPerRow - 1))
                     
-                    var origin = CGPoint(x: sideInset, y: 10.0)
+                    var origin = CGPoint(x: sideInset, y: 10.0 + verticalInset)
                     
                     i = 0
                     var validIds = Set<Int32>()

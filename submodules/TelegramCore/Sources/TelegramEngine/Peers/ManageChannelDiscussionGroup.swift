@@ -1,7 +1,7 @@
 import Foundation
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 
 
 public enum AvailableChannelDiscussionGroupError {
@@ -16,9 +16,11 @@ func _internal_availableGroupsForChannelDiscussion(accountPeerId: PeerId, postbo
     |> mapToSignal { result -> Signal<[Peer], AvailableChannelDiscussionGroupError> in
         let chats: [Api.Chat]
         switch result {
-        case let .chats(c):
+        case let .chats(chatsData):
+            let c = chatsData.chats
             chats = c
-        case let .chatsSlice(_, c):
+        case let .chatsSlice(chatsSliceData):
+            let c = chatsSliceData.chats
             chats = c
         }
         

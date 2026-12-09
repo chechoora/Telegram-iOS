@@ -7,7 +7,6 @@ import ComponentFlow
 import SwiftSignalKit
 import AccountContext
 import TelegramCore
-import Postbox
 import MultilineTextComponent
 import AvatarNode
 import TelegramPresentationData
@@ -23,7 +22,7 @@ import PhotoResources
 import ListSectionComponent
 import ListItemSwipeOptionContainer
 
-private let avatarFont = avatarPlaceholderFont(size: 15.0)
+private let avatarFont = avatarPlaceholderFont(size: 17.0)
 private let readIconImage: UIImage? = generateTintedImage(image: UIImage(bundleImageName: "Chat/Message/MenuReadIcon"), color: .white)?.withRenderingMode(.alwaysTemplate)
 private let repostIconImage: UIImage? = generateTintedImage(image: UIImage(bundleImageName: "Stories/HeaderRepost"), color: .white)?.withRenderingMode(.alwaysTemplate)
 private let forwardIconImage: UIImage? = generateTintedImage(image: UIImage(bundleImageName: "Stories/HeaderForward"), color: .white)?.withRenderingMode(.alwaysTemplate)
@@ -58,7 +57,9 @@ public final class PeerListItemComponent: Component {
     
     public enum Style {
         case generic
+        case share
         case compact
+        case list
     }
     
     public enum SelectionState: Equatable {
@@ -197,6 +198,11 @@ public final class PeerListItemComponent: Component {
         }
     }
     
+    public enum TitleAccessory: Equatable {
+        case none
+        case hidden
+    }
+    
     public final class ExtractedTheme: Equatable {
         public let inset: CGFloat
         public let background: UIColor
@@ -226,10 +232,14 @@ public final class PeerListItemComponent: Component {
     let style: Style
     let sideInset: CGFloat
     let title: String
+    let titleAccessory: TitleAccessory
+    let titleColor: UIColor?
     let avatar: Avatar?
     let avatarComponent: AnyComponent<Empty>?
+    let avatarPeer: EnginePeer?
+    let avatarOverrideImage: AvatarNodeImageOverride?
     let peer: EnginePeer?
-    let storyStats: PeerStoryStats?
+    let storyStats: EnginePeerStoryStats?
     let subtitle: Subtitle?
     let subtitleComponent: AnyComponent<Empty>?
     let subtitleAccessory: SubtitleAccessory
@@ -257,10 +267,14 @@ public final class PeerListItemComponent: Component {
         style: Style,
         sideInset: CGFloat,
         title: String,
+        titleAccessory: TitleAccessory = .none,
+        titleColor: UIColor? = nil,
         avatar: Avatar? = nil,
         avatarComponent: AnyComponent<Empty>? = nil,
         peer: EnginePeer?,
-        storyStats: PeerStoryStats? = nil,
+        avatarPeer: EnginePeer? = nil,
+        avatarOverrideImage: AvatarNodeImageOverride? = nil,
+        storyStats: EnginePeerStoryStats? = nil,
         subtitle: Subtitle?,
         subtitleComponent: AnyComponent<Empty>? = nil,
         subtitleAccessory: SubtitleAccessory,
@@ -287,8 +301,12 @@ public final class PeerListItemComponent: Component {
         self.style = style
         self.sideInset = sideInset
         self.title = title
+        self.titleAccessory = titleAccessory
+        self.titleColor = titleColor
         self.avatar = avatar
         self.avatarComponent = avatarComponent
+        self.avatarPeer = avatarPeer
+        self.avatarOverrideImage = avatarOverrideImage
         self.peer = peer
         self.storyStats = storyStats
         self.subtitle = subtitle
@@ -331,12 +349,20 @@ public final class PeerListItemComponent: Component {
         if lhs.title != rhs.title {
             return false
         }
+        if lhs.titleAccessory != rhs.titleAccessory {
+            return false
+        }
+        if lhs.titleColor != rhs.titleColor {
+            return false
+        }
         if lhs.avatar != rhs.avatar {
             return false
         }
         if lhs.avatarComponent != rhs.avatarComponent {
             return false
         }
+        if lhs.avatarPeer != rhs.avatarPeer { return false }
+        if lhs.avatarOverrideImage != rhs.avatarOverrideImage { return false }
         if lhs.peer != rhs.peer {
             return false
         }
@@ -400,17 +426,136 @@ public final class PeerListItemComponent: Component {
         return true
     }
     
+    /// The row's tap target. For VoiceOver it is the row: its title as the label, the rest of its text (status,
+    /// subtitle, accessory) as the value, selection and swipe actions included. Computed when VoiceOver asks.
+    private final class ContainerButton: HighlightTrackingButton {
+        weak var row: View?
+        
+        /// Inside the chat's history subtree (`accessibilityIsInsideViewElementsSubtree`) the row keeps the plain button it
+        /// was. No chat part uses this row today; the guard keeps it so if one does.
+        private var describesRow: Bool {
+            return self.row != nil && !accessibilityIsInsideViewElementsSubtree(self)
+        }
+        
+        override var isAccessibilityElement: Bool {
+            get {
+                if !self.describesRow {
+                    return super.isAccessibilityElement
+                }
+                return self.row?.rowAccessibilityLabel != nil
+            } set(value) {
+                super.isAccessibilityElement = value
+            }
+        }
+        
+        override var accessibilityLabel: String? {
+            get {
+                if !self.describesRow {
+                    return super.accessibilityLabel
+                }
+                return self.row?.rowAccessibilityLabel
+            } set(value) {
+                super.accessibilityLabel = value
+            }
+        }
+        
+        override var accessibilityValue: String? {
+            get {
+                if !self.describesRow {
+                    return super.accessibilityValue
+                }
+                return self.row?.rowAccessibilityValue
+            } set(value) {
+                super.accessibilityValue = value
+            }
+        }
+        
+        override var accessibilityTraits: UIAccessibilityTraits {
+            get {
+                if !self.describesRow {
+                    return super.accessibilityTraits
+                }
+                return self.row?.rowAccessibilityTraits ?? []
+            } set(value) {
+                super.accessibilityTraits = value
+            }
+        }
+        
+        override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+            get {
+                if !self.describesRow {
+                    return super.accessibilityCustomActions
+                }
+                return self.row?.rowAccessibilityCustomActions
+            } set(value) {
+                super.accessibilityCustomActions = value
+            }
+        }
+    }
+    
     public final class View: ContextControllerSourceView, ListSectionComponent.ChildView {
         public let extractedContainerView: ContextExtractedContentContainingView
         private let containerButton: HighlightTrackingButton
         
+        fileprivate var rowAccessibilityLabel: String? {
+            guard let component = self.component else {
+                return nil
+            }
+            if let titleView = self.title.view {
+                let texts = titleView.accessibilityDisplayedContent().texts
+                if !texts.isEmpty {
+                    return texts.joined(separator: ", ")
+                }
+            }
+            return component.title.isEmpty ? nil : component.title
+        }
+        
+        fileprivate var rowAccessibilityValue: String? {
+            var texts: [String] = []
+            for view in [self.label.view, self.subtitleView?.view, self.rightAccessoryComponentView?.view] {
+                if let view, !view.isHidden, view.alpha >= 0.01, view.superview != nil {
+                    texts.append(contentsOf: view.accessibilityDisplayedContent().texts)
+                }
+            }
+            return texts.isEmpty ? nil : texts.joined(separator: ", ")
+        }
+        
+        fileprivate var rowAccessibilityTraits: UIAccessibilityTraits {
+            guard let component = self.component else {
+                return []
+            }
+            var traits: UIAccessibilityTraits = component.action != nil ? .button : .staticText
+            if case let .editing(isSelected, _) = component.selectionState, isSelected {
+                traits.insert(.selected)
+            }
+            if !component.isEnabled {
+                traits.insert(.notEnabled)
+            }
+            return traits
+        }
+        
+        fileprivate var rowAccessibilityCustomActions: [UIAccessibilityCustomAction]? {
+            guard let component = self.component, let inlineActions = component.inlineActions, !inlineActions.actions.isEmpty else {
+                return nil
+            }
+            // The swipe options, as the row's actions.
+            return inlineActions.actions.map { inlineAction in
+                return UIAccessibilityCustomAction(name: inlineAction.title, actionHandler: { _ in
+                    inlineAction.action()
+                    return true
+                })
+            }
+        }
+        
         private let swipeOptionContainer: ListItemSwipeOptionContainer
         
         private let title = ComponentView<Empty>()
+        private var titleAccessoryView: UIImageView?
         private var label = ComponentView<Empty>()
         private var subtitleView: ComponentView<Empty>?
         private let separatorLayer: SimpleLayer
         private var avatarNode: AvatarNode?
+        private var communityAvatarShadow: UIImageView?
         private var avatarImageView: UIImageView?
         private let avatarButtonView: HighlightTrackingButton
         private var avatarIcon: ComponentView<Empty>?
@@ -464,13 +609,15 @@ public final class PeerListItemComponent: Component {
         private var isExtractedToContextMenu: Bool = false
         
         public var customUpdateIsHighlighted: ((Bool) -> Void)?
+        public var enumerateSiblings: (((UIView) -> Void) -> Void)?
         public private(set) var separatorInset: CGFloat = 0.0
         
         override init(frame: CGRect) {
             self.separatorLayer = SimpleLayer()
             
             self.extractedContainerView = ContextExtractedContentContainingView()
-            self.containerButton = HighlightTrackingButton()
+            let containerButton = ContainerButton()
+            self.containerButton = containerButton
             self.containerButton.layer.anchorPoint = CGPoint()
             self.containerButton.isExclusiveTouch = true
             
@@ -479,6 +626,8 @@ public final class PeerListItemComponent: Component {
             self.avatarButtonView = HighlightTrackingButton()
             
             super.init(frame: frame)
+            
+            containerButton.row = self
             
             self.addSubview(self.extractedContainerView)
             self.targetViewForActivationProgress = self.extractedContainerView.contentView
@@ -508,7 +657,7 @@ public final class PeerListItemComponent: Component {
                 
                 self.containerButton.clipsToBounds = value
                 self.containerButton.backgroundColor = value ? extractedBackgroundColor : nil
-                self.containerButton.layer.cornerRadius = value ? 10.0 : 0.0
+                self.containerButton.layer.cornerRadius = value ? 26.0 : 0.0
             }
             self.extractedContainerView.willUpdateIsExtractedToContextPreview = { [weak self] value, transition in
                 guard let self else {
@@ -678,16 +827,22 @@ public final class PeerListItemComponent: Component {
             self.component = component
             self.state = state
             
+            let presentationData = component.context.sharedContext.currentPresentationData.with { $0 }
+            
             self.containerButton.alpha = component.isEnabled ? 1.0 : 0.3
             self.containerButton.isEnabled = component.action != nil
             
             self.avatarButtonView.isUserInteractionEnabled = component.storyStats != nil && component.openStories != nil
+            // Without stories to open the avatar's button does nothing: not an element then.
+            let avatarButtonHidden = !self.avatarButtonView.isUserInteractionEnabled
+            if self.avatarButtonView.accessibilityElementsHidden != avatarButtonHidden && (!avatarButtonHidden || !accessibilityIsInsideViewElementsSubtree(self)) {
+                self.avatarButtonView.accessibilityElementsHidden = avatarButtonHidden
+            }
             
             let labelData: (String, Subtitle.Color)
             if let presence = component.presence {
                 let timestamp = CFAbsoluteTimeGetCurrent() + NSTimeIntervalSince1970
-                let dateTimeFormat = component.context.sharedContext.currentPresentationData.with { $0 }.dateTimeFormat
-                let labelDataValue = stringAndActivityForUserPresence(strings: component.strings, dateTimeFormat: dateTimeFormat, presence: presence, relativeTo: Int32(timestamp))
+                let labelDataValue = stringAndActivityForUserPresence(strings: component.strings, dateTimeFormat: presentationData.dateTimeFormat, presence: presence, relativeTo: Int32(timestamp))
                 labelData = (labelDataValue.0, labelDataValue.1 ? .accent : .neutral)
             } else if let subtitle = component.subtitle {
                 labelData = (subtitle.text, subtitle.color)
@@ -708,8 +863,8 @@ public final class PeerListItemComponent: Component {
             
             let verticalInset: CGFloat = component.insets?.top ?? 1.0
             
-            var leftInset: CGFloat = 53.0 + component.sideInset
-            if case .generic = component.style {
+            var leftInset: CGFloat = (component.style == .share ? 56.0 : 53.0) + component.sideInset
+            if [.generic, .list].contains(component.style) {
                 leftInset += 9.0
             }
             var rightInset: CGFloat = contextInset * 2.0 + 8.0 + component.sideInset
@@ -719,7 +874,7 @@ public final class PeerListItemComponent: Component {
             if component.story != nil {
                 rightInset += 40.0
             }
-            
+                        
             var subtitleComponentSize: CGSize?
             if let subtitleComponent = component.subtitleComponent {
                 let subtitleView: ComponentView<Empty>
@@ -744,6 +899,10 @@ public final class PeerListItemComponent: Component {
             let titleFont: UIFont
             let subtitleFont: UIFont
             switch component.style {
+            case .share:
+                titleFont = Font.regular(17.0)
+                subtitleFont = Font.regular(15.0)
+                height = 60.0
             case .generic:
                 titleFont = Font.semibold(17.0)
                 subtitleFont = Font.regular(15.0)
@@ -762,6 +921,10 @@ public final class PeerListItemComponent: Component {
                 } else {
                     height = 40.0 + verticalInset * 2.0
                 }
+            case .list:
+                titleFont = Font.semibold(floor(presentationData.listsFontSize.itemListBaseFontSize * 16.0 / 17.0))
+                subtitleFont = Font.regular(14.0)
+                height = 48.0 + verticalInset * 2.0
             }
 
             if let rightAccessoryComponentView = self.rightAccessoryComponentView, component.rightAccessoryComponent?.id != previousComponent?.rightAccessoryComponent?.id {
@@ -794,7 +957,7 @@ public final class PeerListItemComponent: Component {
                 rightInset += 8.0 + rightAccessoryComponentSize.width
             }
             
-            var avatarLeftInset: CGFloat = component.sideInset + 10.0
+            var avatarLeftInset: CGFloat = component.sideInset + (component.style == .share ? 0.0 : 10.0)
             
             if case let .editing(isSelected, isTinted) = component.selectionState {
                 let checkSize: CGFloat = 22.0
@@ -806,26 +969,23 @@ public final class PeerListItemComponent: Component {
                     checkOriginX = floor((54.0 - checkSize) * 0.5)
                 case .right:
                     rightInset += 44.0
-                    checkOriginX = availableSize.width - 11.0 - checkSize
+                    checkOriginX = availableSize.width - (component.style == .share ? 16.0 : 11.0) - checkSize
                 }
                 
+                var checkTheme = CheckNodeTheme(theme: component.theme, style: .plain)
+                checkTheme.checkmarkStyle = component.style == .share ? .narrow : .regular
+                if isTinted {
+                    checkTheme.backgroundColor = checkTheme.backgroundColor.mixedWith(component.theme.list.itemBlocksBackgroundColor, alpha: 0.5)
+                }
                 let checkLayer: CheckLayer
                 if let current = self.checkLayer {
                     checkLayer = current
-                    if themeUpdated {
-                        var theme = CheckNodeTheme(theme: component.theme, style: .plain)
-                        if isTinted {
-                            theme.backgroundColor = theme.backgroundColor.mixedWith(component.theme.list.itemBlocksBackgroundColor, alpha: 0.5)
-                        }
-                        checkLayer.theme = theme
+                    if checkLayer.theme != checkTheme {
+                        checkLayer.theme = checkTheme
                     }
                     checkLayer.setSelected(isSelected, animated: !transition.animation.isImmediate)
                 } else {
-                    var theme = CheckNodeTheme(theme: component.theme, style: .plain)
-                    if isTinted {
-                        theme.backgroundColor = theme.backgroundColor.mixedWith(component.theme.list.itemBlocksBackgroundColor, alpha: 0.5)
-                    }
-                    checkLayer = CheckLayer(theme: theme)
+                    checkLayer = CheckLayer(theme: checkTheme)
                     self.checkLayer = checkLayer
                     self.containerButton.layer.addSublayer(checkLayer)
                     checkLayer.frame = CGRect(origin: CGPoint(x: -checkSize, y: floor((height - verticalInset * 2.0 - checkSize) / 2.0)), size: CGSize(width: checkSize, height: checkSize))
@@ -842,7 +1002,7 @@ public final class PeerListItemComponent: Component {
                 }
             }
             
-            let avatarSize: CGFloat = component.style == .compact ? 30.0 : 40.0
+            let avatarSize: CGFloat = component.style == .compact ? 30.0 : (component.style == .share ? 44.0 : 40.0)
             
             let avatarFrame = CGRect(origin: CGPoint(x: avatarLeftInset, y: floorToScreenPixels((height - verticalInset * 2.0 - avatarSize) / 2.0)), size: CGSize(width: avatarSize, height: avatarSize))
             
@@ -854,7 +1014,7 @@ public final class PeerListItemComponent: Component {
                 } else if peer.isFake {
                     statusIcon = .text(color: component.theme.chat.message.incoming.scamColor, string: component.strings.Message_FakeAccount.uppercased())
                 } else if let emojiStatus = peer.emojiStatus {
-                    statusIcon = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: component.theme.list.mediaPlaceholderColor, themeColor: component.theme.list.itemAccentColor, loopMode: .count(2))
+                    statusIcon = .animation(content: .customEmoji(fileId: emojiStatus.fileId), size: CGSize(width: 20.0, height: 20.0), placeholderColor: component.theme.list.mediaPlaceholderColor, themeColor: component.theme.list.itemAccentColor, loopMode: .count(0))
                     if let color = emojiStatus.color {
                         particleColor = UIColor(rgb: UInt32(bitPattern: color))
                     }
@@ -913,15 +1073,20 @@ public final class PeerListItemComponent: Component {
                 
                 if let peer = component.peer {
                     let clipStyle: AvatarNodeClipStyle
-                    if case let .channel(channel) = peer, channel.isForumOrMonoForum {
+                    if case .community = peer {
+                        clipStyle = .roundedRect
+                    } else if peer._asPeer().isMonoForum {
+                        clipStyle = .bubble
+                    } else if case let .channel(channel) = peer, channel.isForumOrMonoForum {
                         clipStyle = .roundedRect
                     } else {
                         clipStyle = .round
                     }
-                    let _ = clipStyle
-                    let _ = synchronousLoad
                     
-                    if peer.smallProfileImage != nil {
+                    let peer = component.avatarPeer ?? peer
+                    if let overrideImage = component.avatarOverrideImage {
+                        avatarNode.setPeer(context: component.context, theme: component.theme, peer: peer, overrideImage: overrideImage, clipStyle: clipStyle, synchronousLoad: synchronousLoad, displayDimensions: CGSize(width: avatarSize, height: avatarSize))
+                    } else if peer.smallProfileImage != nil {
                         avatarNode.setPeerV2(
                             context: component.context,
                             theme: component.theme,
@@ -929,7 +1094,7 @@ public final class PeerListItemComponent: Component {
                             authorOfMessage: nil,
                             overrideImage: nil,
                             emptyColor: nil,
-                            clipStyle: .round,
+                            clipStyle: clipStyle,
                             synchronousLoad: synchronousLoad,
                             displayDimensions: CGSize(width: avatarSize, height: avatarSize)
                         )
@@ -940,7 +1105,8 @@ public final class PeerListItemComponent: Component {
                         return AvatarNode.StoryStats(
                             totalCount: storyStats.totalCount == 0 ? 0 : 1,
                             unseenCount: storyStats.unseenCount == 0 ? 0 : 1,
-                            hasUnseenCloseFriendsItems: storyStats.hasUnseenCloseFriends
+                            hasUnseenCloseFriendsItems: storyStats.hasUnseenCloseFriends,
+                            hasLiveItems: storyStats.hasLiveItems
                         )
                     }, presentationParams: AvatarNode.StoryPresentationParams(
                         colors: AvatarNode.Colors(theme: component.theme),
@@ -958,6 +1124,32 @@ public final class PeerListItemComponent: Component {
                 }
             }
             
+            if case .community = component.peer, component.avatarComponent == nil, component.avatar == nil,
+                let avatarNode = self.avatarNode, let image = UIImage(bundleImageName: "Components/CommunityShadow") {
+                let shadow: UIImageView
+                let shadowTransition: ComponentTransition
+                if let current = self.communityAvatarShadow {
+                    shadow = current
+                    shadowTransition = transition
+                } else {
+                    shadow = UIImageView()
+                    shadow.isUserInteractionEnabled = false
+                    self.communityAvatarShadow = shadow
+                    self.containerButton.addSubview(shadow)
+                    self.containerButton.layer.insertSublayer(shadow.layer, below: avatarNode.layer)
+                    shadowTransition = .immediate
+                }
+                if shadow.image == nil || previousComponent?.theme !== component.theme {
+                    shadow.image = generateTintedImage(image: image, color: component.theme.chatList.titleColor.withAlphaComponent(0.9))
+                }
+                let shadowSize = CGSize(width: floor(avatarSize * image.size.width / image.size.height * 0.84), height: floor(avatarSize * 0.97))
+                shadowTransition.setBounds(view: shadow, bounds: CGRect(origin: .zero, size: shadowSize))
+                shadowTransition.setPosition(view: shadow, position: CGPoint(x: avatarFrame.midX - 12.0 * avatarSize / 60.0 + UIScreenPixel, y: avatarFrame.midY))
+            } else if let shadow = self.communityAvatarShadow {
+                self.communityAvatarShadow = nil
+                shadow.removeFromSuperview()
+            }
+
             transition.setFrame(view: self.avatarButtonView, frame: avatarFrame)
             
             if let avatar = component.avatar {
@@ -988,6 +1180,24 @@ public final class PeerListItemComponent: Component {
             
             let availableTextWidth = availableSize.width - leftInset - rightInset
             var titleAvailableWidth = component.style == .compact ? availableTextWidth * 0.7 : availableSize.width - leftInset - rightInset
+            let titleAccessorySpacing: CGFloat = 4.0
+            var titleAccessorySize = CGSize()
+            if case .hidden = component.titleAccessory, let image = generateTintedImage(image: UIImage(bundleImageName: "Chat List/HiddenIcon"), color: component.theme.list.itemSecondaryTextColor) {
+                let titleAccessoryView: UIImageView
+                if let current = self.titleAccessoryView {
+                    titleAccessoryView = current
+                } else {
+                    titleAccessoryView = UIImageView()
+                    titleAccessoryView.isUserInteractionEnabled = false
+                    self.titleAccessoryView = titleAccessoryView
+                }
+                titleAccessoryView.image = image
+                titleAccessorySize = image.size
+                titleAvailableWidth -= titleAccessorySize.width + titleAccessorySpacing
+            } else if let titleAccessoryView = self.titleAccessoryView {
+                self.titleAccessoryView = nil
+                titleAccessoryView.removeFromSuperview()
+            }
             switch component.rightAccessory {
             case .disclosure:
                 titleAvailableWidth -= 32.0
@@ -1004,7 +1214,7 @@ public final class PeerListItemComponent: Component {
             let titleSize = self.title.update(
                 transition: .immediate,
                 component: AnyComponent(MultilineTextComponent(
-                    text: .plain(NSAttributedString(string: component.title, font: titleFont, textColor: component.theme.list.itemPrimaryTextColor))
+                    text: .plain(NSAttributedString(string: component.title, font: titleFont, textColor: component.titleColor ?? component.theme.list.itemPrimaryTextColor))
                 )),
                 environment: {},
                 containerSize: CGSize(width: titleAvailableWidth, height: 100.0)
@@ -1054,7 +1264,7 @@ public final class PeerListItemComponent: Component {
             let centralContentHeight: CGFloat
             if let subtitleComponentSize {
                 centralContentHeight = titleSize.height + subtitleComponentSize.height + titleSpacing
-            } else if labelSize.height > 0.0, case .generic = component.style {
+            } else if labelSize.height > 0.0, [.generic, .share, .list].contains(component.style) {
                 centralContentHeight = titleSize.height + labelSize.height + titleSpacing
             } else {
                 centralContentHeight = titleSize.height
@@ -1083,7 +1293,25 @@ public final class PeerListItemComponent: Component {
                 }
             }
             
-            if let statusIcon, case .generic = component.style {
+            var nextTitleIconOriginX = titleFrame.maxX
+            if let titleAccessoryView = self.titleAccessoryView, !titleAccessorySize.width.isZero {
+                var transition = transition
+                if titleAccessoryView.superview == nil {
+                    transition = .immediate
+                    self.containerButton.addSubview(titleAccessoryView)
+                }
+                let titleAccessoryFrame = CGRect(
+                    origin: CGPoint(
+                        x: nextTitleIconOriginX + titleAccessorySpacing,
+                        y: floorToScreenPixels(titleFrame.midY - titleAccessorySize.height / 2.0) + 1.0
+                    ),
+                    size: titleAccessorySize
+                )
+                transition.setFrame(view: titleAccessoryView, frame: titleAccessoryFrame)
+                nextTitleIconOriginX = titleAccessoryFrame.maxX
+            }
+            
+            if let statusIcon, component.style == .generic || component.style == .share {
                 let animationCache = component.context.animationCache
                 let animationRenderer = component.context.animationRenderer
                 
@@ -1119,7 +1347,7 @@ public final class PeerListItemComponent: Component {
                         avatarIconView.isUserInteractionEnabled = false
                         self.containerButton.addSubview(avatarIconView)
                     }
-                    avatarIconTransition.setFrame(view: avatarIconView, frame: CGRect(origin: CGPoint(x: titleFrame.maxX + 4.0, y: floorToScreenPixels(titleFrame.midY - iconSize.height / 2.0)), size: iconSize))
+                    avatarIconTransition.setFrame(view: avatarIconView, frame: CGRect(origin: CGPoint(x: nextTitleIconOriginX + 4.0, y: floorToScreenPixels(titleFrame.midY - iconSize.height / 2.0)), size: iconSize))
                 }
             } else if let avatarIcon = self.avatarIcon {
                 self.avatarIcon = nil
@@ -1164,10 +1392,10 @@ public final class PeerListItemComponent: Component {
                 
                 let labelFrame: CGRect
                 switch component.style {
-                case .generic:
+                case .generic, .share, .list:
                     labelFrame = CGRect(origin: CGPoint(x: titleFrame.minX + iconLabelOffset, y: titleFrame.maxY + titleSpacing), size: labelSize)
                 case .compact:
-                    labelFrame = CGRect(origin: CGPoint(x: titleFrame.maxX + 4.0, y: floor((height - verticalInset * 2.0 - centralContentHeight) / 2.0)), size: labelSize)
+                    labelFrame = CGRect(origin: CGPoint(x: nextTitleIconOriginX + 4.0, y: floor((height - verticalInset * 2.0 - centralContentHeight) / 2.0)), size: labelSize)
                 }
                 
                 if labelView.superview == nil {
@@ -1318,11 +1546,11 @@ public final class PeerListItemComponent: Component {
             
             
             var mediaReference: AnyMediaReference?
-            if let peer = component.peer, let peerReference = PeerReference(peer._asPeer()) {
+            if let peer = component.peer, let peerReference = PeerReference(peer) {
                 if let story = component.story {
                     mediaReference = .story(peer: peerReference, id: story.id, media: story.media._asMedia())
                 } else if let message = component.message {
-                    var selectedMedia: Media?
+                    var selectedMedia: EngineRawMedia?
                     for media in message.media {
                         if let image = media as? TelegramMediaImage {
                             selectedMedia = image
@@ -1393,7 +1621,7 @@ public final class PeerListItemComponent: Component {
             if themeUpdated {
                 self.separatorLayer.backgroundColor = component.theme.list.itemPlainSeparatorColor.cgColor
             }
-            transition.setFrame(layer: self.separatorLayer, frame: CGRect(origin: CGPoint(x: leftInset, y: height), size: CGSize(width: availableSize.width - leftInset, height: UIScreenPixel)))
+            transition.setFrame(layer: self.separatorLayer, frame: CGRect(origin: CGPoint(x: leftInset, y: height), size: CGSize(width: availableSize.width - leftInset - 16.0, height: UIScreenPixel)))
             self.separatorLayer.isHidden = !component.hasNext
             
             let resultBounds = CGRect(origin: CGPoint(), size: CGSize(width: availableSize.width, height: height))

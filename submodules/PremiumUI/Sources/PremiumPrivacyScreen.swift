@@ -13,8 +13,10 @@ import BundleIconComponent
 import BalancedTextComponent
 import MultilineTextComponent
 import SolidRoundedButtonComponent
+import ButtonComponent
 import LottieComponent
 import AccountContext
+import GlassBarButtonComponent
 
 private final class SheetContent: CombinedComponent {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
@@ -54,7 +56,6 @@ private final class SheetContent: CombinedComponent {
     }
     
     final class State: ComponentState {
-        var cachedCloseImage: (UIImage, PresentationTheme)?
         var cachedIconImage: UIImage?
         
         let playOnce =  ActionSlot<Void>()
@@ -95,7 +96,7 @@ private final class SheetContent: CombinedComponent {
     }
     
     static var body: Body {
-        let closeButton = Child(Button.self)
+        let closeButton = Child(GlassBarButtonComponent.self)
         
         let iconBackground = Child(Image.self)
         let icon = Child(LottieComponent.self)
@@ -110,7 +111,7 @@ private final class SheetContent: CombinedComponent {
         
         let premiumTitle = Child(BalancedTextComponent.self)
         let premiumText = Child(BalancedTextComponent.self)
-        let premiumButton = Child(SolidRoundedButtonComponent.self)
+        let premiumButton = Child(ButtonComponent.self)
         
         return { context in
             let environment = context.environment[EnvironmentType.self]
@@ -160,27 +161,28 @@ private final class SheetContent: CombinedComponent {
             
             let spacing: CGFloat = 8.0
             var contentSize = CGSize(width: context.availableSize.width, height: 32.0)
-            
-            let closeImage: UIImage
-            if let (image, theme) = state.cachedCloseImage, theme === environment.theme {
-                closeImage = image
-            } else {
-                closeImage = generateCloseButtonImage(backgroundColor: UIColor(rgb: 0x808084, alpha: 0.1), foregroundColor: theme.actionSheet.inputClearButtonColor)!
-                state.cachedCloseImage = (closeImage, theme)
-            }
-            
+                        
             let closeButton = closeButton.update(
-                component: Button(
-                    content: AnyComponent(Image(image: closeImage)),
-                    action: { [weak component] in
-                        component?.dismiss()
+                component: GlassBarButtonComponent(
+                    size: CGSize(width: 44.0, height: 44.0),
+                    backgroundColor: nil,
+                    isDark: theme.overallDarkAppearance,
+                    state: .glass,
+                    component: AnyComponentWithIdentity(id: "close", component: AnyComponent(
+                        BundleIconComponent(
+                            name: "Navigation/Close",
+                            tintColor: theme.chat.inputPanel.panelControlColor
+                        )
+                    )),
+                    action: { _ in
+                        component.dismiss()
                     }
                 ),
-                availableSize: CGSize(width: 30.0, height: 30.0),
+                availableSize: CGSize(width: 44.0, height: 44.0),
                 transition: .immediate
             )
             context.add(closeButton
-                .position(CGPoint(x: context.availableSize.width - environment.safeInsets.left - closeButton.size.width, y: 28.0))
+                .position(CGPoint(x: 16.0 + closeButton.size.width / 2.0, y: 16.0 + closeButton.size.height / 2.0))
             )
             
             let iconSize = CGSize(width: 90.0, height: 90.0)
@@ -248,6 +250,7 @@ private final class SheetContent: CombinedComponent {
             contentSize.height += text.size.height
             contentSize.height += spacing + 5.0
             
+            let buttonInsets = ContainerViewLayout.concentricInsets(bottomInset: environment.safeInsets.bottom, innerDiameter: 52.0, sideInset: 30.0)
             let actionButton = actionButton.update(
                 component: SolidRoundedButtonComponent(
                     title: buttonTitle,
@@ -258,9 +261,10 @@ private final class SheetContent: CombinedComponent {
                     ),
                     font: .bold,
                     fontSize: 17.0,
-                    height: 50.0,
-                    cornerRadius: 10.0,
+                    height: 52.0,
+                    cornerRadius: 26.0,
                     gloss: false,
+                    glass: true,
                     iconName: nil,
                     animationName: nil,
                     iconPosition: .left,
@@ -269,7 +273,7 @@ private final class SheetContent: CombinedComponent {
                         component.dismiss()
                     }
                 ),
-                availableSize: CGSize(width: context.availableSize.width - sideInset * 2.0, height: 50.0),
+                availableSize: CGSize(width: context.availableSize.width - buttonInsets.left - buttonInsets.right, height: 52.0),
                 transition: context.transition
             )
             context.add(actionButton
@@ -339,43 +343,46 @@ private final class SheetContent: CombinedComponent {
             contentSize.height += premiumText.size.height
             contentSize.height += spacing + 5.0
             
+            let premiumGradientColors = [
+                UIColor(rgb: 0x0077ff),
+                UIColor(rgb: 0x6b93ff),
+                UIColor(rgb: 0x8878ff),
+                UIColor(rgb: 0xe46ace)
+            ]
             let premiumButton = premiumButton.update(
-                component: SolidRoundedButtonComponent(
-                    title: premiumButtonTitle,
-                    theme: SolidRoundedButtonComponent.Theme(
-                        backgroundColor: .black,
-                        backgroundColors: [
-                            UIColor(rgb: 0x0077ff),
-                            UIColor(rgb: 0x6b93ff),
-                            UIColor(rgb: 0x8878ff),
-                            UIColor(rgb: 0xe46ace)
-                        ],
-                        foregroundColor: .white
+                component: ButtonComponent(
+                    background: ButtonComponent.Background(
+                        style: .glass,
+                        color: premiumGradientColors[0],
+                        foreground: .white,
+                        pressedColor: premiumGradientColors[0],
+                        isShimmering: false,
+                        gradient: ButtonComponent.Background.Gradient(colors: premiumGradientColors)
                     ),
-                    font: .bold,
-                    fontSize: 17.0,
-                    height: 50.0,
-                    cornerRadius: 10.0,
-                    gloss: false,
-                    iconName: nil,
-                    animationName: nil,
-                    iconPosition: .left,
+                    content: AnyComponentWithIdentity(
+                        id: AnyHashable(premiumButtonTitle),
+                        component: AnyComponent(ButtonTextContentComponent(
+                            text: premiumButtonTitle,
+                            badge: 0,
+                            textColor: .white,
+                            badgeBackground: .white,
+                            badgeForeground: premiumGradientColors[0]
+                        ))
+                    ),
                     action: {
                         component.openPremiumIntro()
                         component.dismiss()
                     }
                 ),
-                availableSize: CGSize(width: context.availableSize.width - sideInset * 2.0, height: 50.0),
+                availableSize: CGSize(width: context.availableSize.width - buttonInsets.left - buttonInsets.right, height: 52.0),
                 transition: context.transition
             )
             context.add(premiumButton
                 .position(CGPoint(x: context.availableSize.width / 2.0, y: contentSize.height + premiumButton.size.height / 2.0))
             )
             contentSize.height += premiumButton.size.height
-            contentSize.height += 14.0
+            contentSize.height += buttonInsets.bottom
                 
-            contentSize.height += environment.safeInsets.bottom
-            
             state.playAnimationIfNeeded()
             
             return contentSize
@@ -446,6 +453,7 @@ private final class SheetContainerComponent: CombinedComponent {
                             })
                         }
                     )),
+                    style: .glass,
                     backgroundColor: .color(environment.theme.actionSheet.opaqueItemBackgroundColor),
                     followContentSizeChanges: true,
                     externalState: sheetExternalState,
@@ -454,8 +462,10 @@ private final class SheetContainerComponent: CombinedComponent {
                 environment: {
                     environment
                     SheetComponentEnvironment(
+                        metrics: environment.metrics,
+                        deviceMetrics: environment.deviceMetrics,
                         isDisplaying: environment.value.isVisible,
-                        isCentered: environment.metrics.widthClass == .regular,
+                        isCentered: environment.presentsFloatingPanels,
                         hasInputHeight: !environment.inputHeight.isZero,
                         regularMetricsSize: CGSize(width: 430.0, height: 900.0),
                         dismiss: { animated in
@@ -488,11 +498,14 @@ private final class SheetContainerComponent: CombinedComponent {
                     deviceMetrics: environment.deviceMetrics,
                     intrinsicInsets: UIEdgeInsets(top: 0.0, left: 0.0, bottom: max(environment.safeInsets.bottom, sheetExternalState.contentHeight), right: 0.0),
                     safeInsets: UIEdgeInsets(top: 0.0, left: environment.safeInsets.left, bottom: 0.0, right: environment.safeInsets.right),
+                    reservedCorners: environment.reservedCorners,
+                    division: nil,
                     additionalInsets: .zero,
-                    statusBarHeight: environment.statusBarHeight,
+                    statusBarHeight: environment.fullStatusBarHeight,
                     inputHeight: nil,
                     inputHeightIsInteractivellyChanging: false,
-                    inVoiceOver: false
+                    inVoiceOver: false,
+                    presentedInFormSheet: false
                 )
                 controller.presentationContext.containerLayoutUpdated(layout, transition: context.transition.containedViewLayoutTransition)
             }

@@ -1,5 +1,5 @@
 import Foundation
-import TelegramApi
+internal import TelegramApi
 import Postbox
 import SwiftSignalKit
 import MtProtoKit
@@ -65,8 +65,19 @@ private func withTakenOperation(postbox: Postbox, peerId: PeerId, tagLocalIndex:
     } |> switchToLatest
 }
 
-func managedSynchronizeEmojiKeywordsOperations(postbox: Postbox, network: Network) -> Signal<Void, NoError> {
+/// On the core path (`stateManager` with the Lean sync core on) the entries go to the outbox's machine, a background pull
+/// per language (M6b); otherwise each runs here.
+func managedSynchronizeEmojiKeywordsOperations(postbox: Postbox, network: Network, stateManager: AccountStateManager? = nil) -> Signal<Void, NoError> {
     let tag = OperationLogTags.SynchronizeEmojiKeywords
+    if let stateManager, stateManager.usesLeanSyncCore {
+        return syncCoreOutboxLoop(postbox: postbox, stateManager: stateManager, tag: .emojiKeywords, runner: SyncCoreOutboxRunner(pick: .oldest, run: { transaction, entries, _, attempt in
+            guard let operation = entries.first?.contents as? SynchronizeEmojiKeywordsOperation else {
+                return .complete()
+            }
+            let collectionId = emojiKeywordColletionIdForCode(operation.inputLanguageCode)
+            return synchronizeEmojiKeywords(postbox: postbox, transaction: transaction, network: network, operation: operation, collectionId: collectionId, once: attempt)
+        }))
+    }
     return Signal { _ in
         let helper = Atomic<ManagedSynchronizeEmojiKeywordsOperationHelper>(value: ManagedSynchronizeEmojiKeywordsOperationHelper())
         
@@ -117,24 +128,33 @@ private func keywordCollectionItemId(_ keyword: String, inputLanguageCode: Strin
     return (Int64(namespace) << 32) | Int64(bitPattern: UInt64(UInt32(bitPattern: id)))
 }
 
-private func synchronizeEmojiKeywords(postbox: Postbox, transaction: Transaction, network: Network, operation: SynchronizeEmojiKeywordsOperation, collectionId: ItemCollectionId) -> Signal<Void, NoError> {
+private func synchronizeEmojiKeywords(postbox: Postbox, transaction: Transaction, network: Network, operation: SynchronizeEmojiKeywordsOperation, collectionId: ItemCollectionId, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
     if let languageCode = operation.languageCode, let fromVersion = operation.fromVersion {
-        return network.request(Api.functions.messages.getEmojiKeywordsDifference(langCode: languageCode, fromVersion: fromVersion))
-        |> retryRequest
+        // A transient error is asked again with the backoff; a definite answer (a bad language code) ends the operation,
+        // logged (M6's O-6: `retryRequest` asked it again for ever).
+        return requestRetryingTransientErrorsEndingOnDefiniteAnswer(network.request(Api.functions.messages.getEmojiKeywordsDifference(langCode: languageCode, fromVersion: fromVersion)), once: once, logTag: "SynchronizeEmojiKeywords", describe: {
+            return "messages.getEmojiKeywordsDifference \(languageCode)"
+        })
         |> mapToSignal { result -> Signal<Void, NoError> in
+            guard let result = result else {
+                return .complete()
+            }
             switch result {
-                case let .emojiKeywordsDifference(langCode, _, version, keywords):
+                case let .emojiKeywordsDifference(emojiKeywordsDifferenceData):
+                    let (langCode, version, keywords) = (emojiKeywordsDifferenceData.langCode, emojiKeywordsDifferenceData.version, emojiKeywordsDifferenceData.keywords)
                     if langCode == languageCode {
                         var itemsToAppend: [String: EmojiKeywordItem] = [:]
                         var itemsToSubtract: [String: EmojiKeywordItem] = [:]
                         for apiEmojiKeyword in keywords {
                             switch apiEmojiKeyword {
-                                case let .emojiKeyword(keyword, emoticons):
-                                    let keyword = keyword.replacingOccurrences(of: " ", with: "")
+                                case let .emojiKeyword(emojiKeywordData):
+                                    let (rawKeyword, emoticons) = (emojiKeywordData.keyword, emojiKeywordData.emoticons)
+                                    let keyword = rawKeyword.replacingOccurrences(of: " ", with: "")
                                     let indexKeys = stringIndexTokens(keyword, transliteration: .none).map { $0.toMemoryBuffer() }
                                     let item = EmojiKeywordItem(index: ItemCollectionItemIndex(index: 0, id: 0), collectionId: collectionId.id, keyword: keyword, emoticons: emoticons, indexKeys: indexKeys)
                                     itemsToAppend[keyword] = item
-                                case let .emojiKeywordDeleted(keyword, emoticons):
+                                case let .emojiKeywordDeleted(emojiKeywordDeletedData):
+                                    let (keyword, emoticons) = (emojiKeywordDeletedData.keyword, emojiKeywordDeletedData.emoticons)
                                     let item = EmojiKeywordItem(index: ItemCollectionItemIndex(index: 0, id: 0), collectionId: collectionId.id, keyword: keyword, emoticons: emoticons, indexKeys: [])
                                     itemsToSubtract[keyword] = item
                             }
@@ -191,15 +211,21 @@ private func synchronizeEmojiKeywords(postbox: Postbox, transaction: Transaction
             }
         }
     } else {
-        return network.request(Api.functions.messages.getEmojiKeywords(langCode: operation.inputLanguageCode))
-        |> retryRequest
+        return requestRetryingTransientErrorsEndingOnDefiniteAnswer(network.request(Api.functions.messages.getEmojiKeywords(langCode: operation.inputLanguageCode)), once: once, logTag: "SynchronizeEmojiKeywords", describe: {
+            return "messages.getEmojiKeywords \(operation.inputLanguageCode)"
+        })
         |> mapToSignal { result -> Signal<Void, NoError> in
+            guard let result = result else {
+                return .complete()
+            }
             switch result {
-                case let .emojiKeywordsDifference(langCode, _, version, keywords):
+                case let .emojiKeywordsDifference(emojiKeywordsDifferenceData):
+                    let (langCode, version, keywords) = (emojiKeywordsDifferenceData.langCode, emojiKeywordsDifferenceData.version, emojiKeywordsDifferenceData.keywords)
                     var items: [EmojiKeywordItem] = []
                     var index: Int32 = 0
                     for apiEmojiKeyword in keywords {
-                        if case let .emojiKeyword(fullKeyword, emoticons) = apiEmojiKeyword, !emoticons.isEmpty {
+                        if case let .emojiKeyword(emojiKeywordData) = apiEmojiKeyword, !emojiKeywordData.emoticons.isEmpty {
+                            let (fullKeyword, emoticons) = (emojiKeywordData.keyword, emojiKeywordData.emoticons)
                             let keyword = fullKeyword
                             let indexKeys = stringIndexTokens(keyword, transliteration: .none).map { $0.toMemoryBuffer() }
                             let item = EmojiKeywordItem(index: ItemCollectionItemIndex(index: index, id: keywordCollectionItemId(keyword, inputLanguageCode: operation.inputLanguageCode)), collectionId: collectionId.id, keyword: keyword, emoticons: emoticons, indexKeys: indexKeys)

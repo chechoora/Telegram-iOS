@@ -13,7 +13,6 @@ swift_library(
         "//submodules/SSignalKit/SwiftSignalKit",
         "//submodules/AsyncDisplayKit",
         "//submodules/TelegramCore",
-        "//submodules/Postbox",
         "//submodules/TelegramPresentationData",
         "//submodules/AccountContext",
         "//submodules/TelegramStringFormatting",
@@ -21,6 +20,7 @@ swift_library(
         "//submodules/AppBundle",
         "//submodules/TelegramUI/Components/PeerInfo/PeerInfoPaneNode",
         "//submodules/ContextUI",
+        "//submodules/TelegramUI/Components/CoreList:CoreList",
     ],
     visibility = [
         "//visibility:public",

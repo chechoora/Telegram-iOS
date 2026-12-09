@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 
 func addMessageMediaResourceIdsToRemove(media: Media, resourceIds: inout [MediaResourceId]) {
     if let image = media as? TelegramMediaImage {
@@ -17,8 +17,25 @@ func addMessageMediaResourceIdsToRemove(media: Media, resourceIds: inout [MediaR
 }
 
 func addMessageMediaResourceIdsToRemove(message: Message, resourceIds: inout [MediaResourceId]) {
-    for media in message.media {
+    for media in message.effectiveMedia {
         addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
+    }
+}
+
+func _internal_ephemeralReplacementMessageIds(transaction: Transaction, anchorIds: [MessageId]) -> [MessageId] {
+    var result = Set<MessageId>()
+    for anchorId in anchorIds {
+        if let message = transaction.getMessage(anchorId), let attribute = message.attributes.first(where: { $0 is EphemeralReplacementMessageAttribute }) as? EphemeralReplacementMessageAttribute {
+            result.insert(attribute.replacementMessageId)
+        }
+    }
+    return Array(result)
+}
+
+func _internal_deleteEphemeralReplacements(transaction: Transaction, anchorIds: [MessageId]) {
+    let replacementMessageIds = _internal_ephemeralReplacementMessageIds(transaction: transaction, anchorIds: anchorIds)
+    if !replacementMessageIds.isEmpty {
+        transaction.deleteMessages(replacementMessageIds, forEachMedia: nil)
     }
 }
 
@@ -52,7 +69,8 @@ public func _internal_deleteMessages(transaction: Transaction, mediaBox: MediaBo
             }
         }
     }
-    transaction.deleteMessages(ids, forEachMedia: { _ in
+    let replacementMessageIds = _internal_ephemeralReplacementMessageIds(transaction: transaction, anchorIds: ids)
+    transaction.deleteMessages(ids + replacementMessageIds, forEachMedia: { _ in
     })
 }
 
@@ -73,6 +91,193 @@ func _internal_deleteAllMessagesWithForwardAuthor(transaction: Transaction, medi
     })
     if !resourceIds.isEmpty {
         let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
+    }
+}
+
+func _internal_deleteAllReactionsWithAuthor(account: Account, peerId: PeerId, authorId: PeerId, aroundMessageId: MessageId?) -> Signal<Never, NoError> {
+    return account.postbox.transaction { transaction -> (Peer?, Peer?) in
+        let peer = transaction.getPeer(peerId)
+        let author = transaction.getPeer(authorId)
+
+        if peer.flatMap(apiInputPeer) != nil && author.flatMap(apiInputPeer) != nil {
+            let anchor: HistoryViewInputAnchor
+            if let aroundMessageId, aroundMessageId.peerId == peerId {
+                anchor = .message(aroundMessageId)
+            } else {
+                anchor = .upperBound
+            }
+            let historyView = transaction.getMessagesHistoryViewState(input: .single(peerId: peerId, threadId: nil), ignoreMessagesInTimestampRange: nil, ignoreMessageIds: Set(), count: 50, clipHoles: true, anchor: anchor, namespaces: .just(Set([Namespaces.Message.Cloud])))
+            for entry in historyView.entries {
+                transaction.updateMessage(entry.message.id, update: { currentMessage in
+                    var attributes = currentMessage.attributes
+                    var updated = false
+
+                    for i in 0 ..< attributes.count {
+                        guard let attribute = attributes[i] as? ReactionsMessageAttribute else {
+                            continue
+                        }
+
+                        let removedRecentPeers = attribute.recentPeers.filter { $0.peerId == authorId }
+                        var updatedTopPeers = attribute.topPeers
+                        var removedStarsTopPeerCount: Int32 = 0
+                        for j in (0 ..< updatedTopPeers.count).reversed() {
+                            if updatedTopPeers[j].peerId == authorId {
+                                removedStarsTopPeerCount += updatedTopPeers[j].count
+                                updatedTopPeers.remove(at: j)
+                            }
+                        }
+
+                        if removedRecentPeers.isEmpty && removedStarsTopPeerCount == 0 {
+                            continue
+                        }
+
+                        var updatedReactions = attribute.reactions
+                        for removedRecentPeer in removedRecentPeers {
+                            if let index = updatedReactions.firstIndex(where: { $0.value == removedRecentPeer.value }) {
+                                if removedRecentPeer.value != .stars || removedStarsTopPeerCount == 0 {
+                                    updatedReactions[index].count -= 1
+                                }
+                                if removedRecentPeer.isMy {
+                                    updatedReactions[index].chosenOrder = nil
+                                }
+                            }
+                        }
+                        if removedStarsTopPeerCount != 0, let index = updatedReactions.firstIndex(where: { $0.value == .stars }) {
+                            updatedReactions[index].count -= removedStarsTopPeerCount
+                        }
+                        for j in (0 ..< updatedReactions.count).reversed() {
+                            if updatedReactions[j].count <= 0 {
+                                updatedReactions.remove(at: j)
+                            }
+                        }
+
+                        let updatedRecentPeers = attribute.recentPeers.filter { $0.peerId != authorId }
+                        let updatedAttribute = ReactionsMessageAttribute(canViewList: attribute.canViewList, isTags: attribute.isTags, reactions: updatedReactions, recentPeers: updatedRecentPeers, topPeers: updatedTopPeers)
+                        if updatedAttribute != attribute {
+                            attributes[i] = updatedAttribute
+                            updated = true
+                        }
+                    }
+
+                    if !updated {
+                        return .skip
+                    }
+
+                    var storeForwardInfo: StoreMessageForwardInfo?
+                    if let forwardInfo = currentMessage.forwardInfo {
+                        storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
+                    }
+
+                    let tags = currentMessage.tags
+
+                    return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+                })
+            }
+        }
+
+        return (peer, author)
+    }
+    |> mapToSignal { peer, author in
+        guard let inputPeer = peer.flatMap(apiInputPeer), let inputAuthor = author.flatMap(apiInputPeer) else {
+            return .complete()
+        }
+        return account.network.request(Api.functions.messages.deleteParticipantReactions(peer: inputPeer, participant: inputAuthor))
+        |> ignoreValues
+        |> `catch` { _ -> Signal<Never, NoError> in
+            return .complete()
+        }
+    }
+}
+
+func _internal_deleteReaction(account: Account, messageId: MessageId, authorId: PeerId) -> Signal<Never, NoError> {
+    return account.postbox.transaction { transaction -> (Peer?, Peer?) in
+        let peer = transaction.getPeer(messageId.peerId)
+        let author = transaction.getPeer(authorId)
+
+        if peer.flatMap(apiInputPeer) != nil && author.flatMap(apiInputPeer) != nil {
+            transaction.updateMessage(messageId, update: { currentMessage in
+                var attributes = currentMessage.attributes
+                var updated = false
+
+                for i in 0 ..< attributes.count {
+                    guard let attribute = attributes[i] as? ReactionsMessageAttribute else {
+                        continue
+                    }
+
+                    let removedRecentPeers = attribute.recentPeers.filter { $0.peerId == authorId }
+                    var updatedTopPeers = attribute.topPeers
+                    var removedStarsTopPeerCount: Int32 = 0
+                    for j in (0 ..< updatedTopPeers.count).reversed() {
+                        if updatedTopPeers[j].peerId == authorId {
+                            removedStarsTopPeerCount += updatedTopPeers[j].count
+                            updatedTopPeers.remove(at: j)
+                        }
+                    }
+
+                    if removedRecentPeers.isEmpty && removedStarsTopPeerCount == 0 {
+                        continue
+                    }
+
+                    var updatedReactions = attribute.reactions
+                    for removedRecentPeer in removedRecentPeers {
+                        if let index = updatedReactions.firstIndex(where: { $0.value == removedRecentPeer.value }) {
+                            if removedRecentPeer.value != .stars || removedStarsTopPeerCount == 0 {
+                                updatedReactions[index].count -= 1
+                            }
+                            if removedRecentPeer.isMy {
+                                updatedReactions[index].chosenOrder = nil
+                            }
+                        }
+                    }
+                    if removedStarsTopPeerCount != 0, let index = updatedReactions.firstIndex(where: { $0.value == .stars }) {
+                        updatedReactions[index].count -= removedStarsTopPeerCount
+                    }
+                    for j in (0 ..< updatedReactions.count).reversed() {
+                        if updatedReactions[j].count <= 0 {
+                            updatedReactions.remove(at: j)
+                        }
+                    }
+
+                    let updatedRecentPeers = attribute.recentPeers.filter { $0.peerId != authorId }
+                    let updatedAttribute = ReactionsMessageAttribute(canViewList: attribute.canViewList, isTags: attribute.isTags, reactions: updatedReactions, recentPeers: updatedRecentPeers, topPeers: updatedTopPeers)
+                    if updatedAttribute != attribute {
+                        attributes[i] = updatedAttribute
+                        updated = true
+                    }
+                }
+
+                if !updated {
+                    return .skip
+                }
+
+                var storeForwardInfo: StoreMessageForwardInfo?
+                if let forwardInfo = currentMessage.forwardInfo {
+                    storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
+                }
+
+                let tags = currentMessage.tags
+
+                return .update(StoreMessage(id: currentMessage.id, customStableId: nil, globallyUniqueId: currentMessage.globallyUniqueId, groupingKey: currentMessage.groupingKey, threadId: currentMessage.threadId, timestamp: currentMessage.timestamp, flags: StoreMessageFlags(currentMessage.flags), tags: tags, globalTags: currentMessage.globalTags, localTags: currentMessage.localTags, forwardInfo: storeForwardInfo, authorId: currentMessage.author?.id, text: currentMessage.text, attributes: attributes, media: currentMessage.media))
+            })
+        }
+
+        return (peer, author)
+    }
+    |> mapToSignal { peer, author in
+        guard let inputPeer = peer.flatMap(apiInputPeer), let inputAuthor = author.flatMap(apiInputPeer) else {
+            return .complete()
+        }
+        return account.network.request(Api.functions.messages.deleteParticipantReaction(peer: inputPeer, msgId: messageId.id, participant: inputAuthor))
+        |> map(Optional.init)
+        |> `catch` { _ -> Signal<Api.Updates?, NoError> in
+            return .single(nil)
+        }
+        |> mapToSignal { updates -> Signal<Never, NoError> in
+            if let updates {
+                account.stateManager.addUpdates(updates)
+            }
+            return .complete()
+        }
     }
 }
 
@@ -129,7 +334,8 @@ func _internal_clearCallHistory(account: Account, forEveryone: Bool) -> Signal<N
         |> mapToSignal { result -> Signal<Void, Bool> in
             if let result = result {
                 switch result {
-                case let .affectedFoundMessages(pts, ptsCount, offset, _):
+                case let .affectedFoundMessages(affectedFoundMessagesData):
+                    let (pts, ptsCount, offset) = (affectedFoundMessagesData.pts, affectedFoundMessagesData.ptsCount, affectedFoundMessagesData.offset)
                     account.stateManager.addUpdateGroups([.updatePts(pts: pts, ptsCount: ptsCount)])
                     if offset == 0 {
                         return .fail(true)

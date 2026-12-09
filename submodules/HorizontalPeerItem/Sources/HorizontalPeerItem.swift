@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AsyncDisplayKit
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramPresentationData
 import TelegramStringFormatting
@@ -23,12 +22,15 @@ public enum HorizontalPeerItemMode {
 private let badgeFont = Font.regular(14.0)
 
 public final class HorizontalPeerItem: ListViewItem {
+    public var neighborDescriptor: AnyEquatable {
+        return AnyEquatable.noNeighborInfluence
+    }
+
     let theme: PresentationTheme
     let strings: PresentationStrings
     let mode: HorizontalPeerItemMode
     let accountPeerId: EnginePeer.Id
-    let postbox: Postbox
-    let network: Network
+    let stateManager: AccountStateManager
     let energyUsageSettings: EnergyUsageSettings
     let contentSettings: ContentSettings
     let animationCache: AnimationCache
@@ -48,8 +50,7 @@ public final class HorizontalPeerItem: ListViewItem {
         strings: PresentationStrings,
         mode: HorizontalPeerItemMode,
         accountPeerId: EnginePeer.Id,
-        postbox: Postbox,
-        network: Network,
+        stateManager: AccountStateManager,
         energyUsageSettings: EnergyUsageSettings,
         contentSettings: ContentSettings,
         animationCache: AnimationCache,
@@ -67,8 +68,7 @@ public final class HorizontalPeerItem: ListViewItem {
         self.strings = strings
         self.mode = mode
         self.accountPeerId = accountPeerId
-        self.postbox = postbox
-        self.network = network
+        self.stateManager = stateManager
         self.energyUsageSettings = energyUsageSettings
         self.contentSettings = contentSettings
         self.animationCache = animationCache
@@ -83,7 +83,7 @@ public final class HorizontalPeerItem: ListViewItem {
         self.unreadBadge = unreadBadge
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = HorizontalPeerItemNode()
             let (nodeLayout, apply) = node.asyncLayout()(self, params)
@@ -100,7 +100,7 @@ public final class HorizontalPeerItem: ListViewItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             assert(node() is HorizontalPeerItemNode)
             if let nodeValue = node() as? HorizontalPeerItemNode {
@@ -119,6 +119,8 @@ public final class HorizontalPeerItem: ListViewItem {
 }
 
 public final class HorizontalPeerItemNode: ListViewItemNode {
+    /// The "More" custom action (the long-press menu), kept across layouts.
+    private var moreAccessibilityAction: UIAccessibilityCustomAction?
     private(set) var peerNode: SelectablePeerNode
     let badgeBackgroundNode: ASImageNode
     let badgeTextNode: TextNode
@@ -138,7 +140,7 @@ public final class HorizontalPeerItemNode: ListViewItemNode {
         
         self.onlineNode = PeerOnlineMarkerNode()
         
-        super.init(layerBacked: false, dynamicBounce: false)
+        super.init(layerBacked: false)
         
         self.addSubnode(self.peerNode)
         self.addSubnode(self.badgeBackgroundNode)
@@ -219,7 +221,7 @@ public final class HorizontalPeerItemNode: ListViewItemNode {
                 animateContent = true
             }
             
-            return (itemLayout, { animated, synchronousLoads in
+            return (itemLayout, { [item] animated, synchronousLoads in
                 if let strongSelf = self {
                     strongSelf.item = item
                     strongSelf.peerNode.theme = itemTheme
@@ -228,7 +230,7 @@ public final class HorizontalPeerItemNode: ListViewItemNode {
                     } else {
                         strongSelf.peerNode.compact = false
                     }
-                    strongSelf.peerNode.setup(accountPeerId: item.accountPeerId, postbox: item.postbox, network: item.network, energyUsageSettings: item.energyUsageSettings, contentSettings: item.contentSettings, animationCache: item.animationCache, animationRenderer: item.animationRenderer, resolveInlineStickers: item.resolveInlineStickers, theme: item.theme, strings: item.strings, peer: EngineRenderedPeer(peer: item.peer), requiresPremiumForMessaging: false, numberOfLines: 1, synchronousLoad: synchronousLoads)
+                    strongSelf.peerNode.setup(accountPeerId: item.accountPeerId, stateManager: item.stateManager, energyUsageSettings: item.energyUsageSettings, contentSettings: item.contentSettings, animationCache: item.animationCache, animationRenderer: item.animationRenderer, resolveInlineStickers: item.resolveInlineStickers, theme: item.theme, strings: item.strings, peer: EngineRenderedPeer(peer: item.peer), requiresPremiumForMessaging: false, numberOfLines: 1, synchronousLoad: synchronousLoads)
                     strongSelf.peerNode.frame = CGRect(origin: CGPoint(), size: itemLayout.size)
                     strongSelf.peerNode.updateSelection(selected: item.isPeerSelected(item.peer.id), animated: false)
                     
@@ -271,6 +273,29 @@ public final class HorizontalPeerItemNode: ListViewItemNode {
                     
                     let _ = badgeApply()
                     let _ = onlineApply(animateContent)
+                    
+                    // One element per peer: the title it shows, its unread count, selected when picked.
+                    strongSelf.isAccessibilityElement = true
+                    strongSelf.accessibilityLabel = strongSelf.peerNode.displayedTitle
+                    if let (unreadCount, _) = item.unreadBadge, unreadCount > 0 {
+                        strongSelf.accessibilityValue = item.strings.VoiceOver_Chat_UnreadMessages(unreadCount)
+                    } else {
+                        strongSelf.accessibilityValue = nil
+                    }
+                    strongSelf.accessibilityTraits = item.isPeerSelected(item.peer.id) ? [.button, .selected] : [.button]
+                    if item.contextAction != nil {
+                        // The long-press menu, as a custom action, made once per title.
+                        if strongSelf.moreAccessibilityAction?.name != item.strings.Common_More {
+                            strongSelf.moreAccessibilityAction = UIAccessibilityCustomAction(name: item.strings.Common_More, actionHandler: { [weak strongSelf] _ in
+                                return strongSelf?.peerNode.openContextMenu() ?? false
+                            })
+                        }
+                        if let moreAccessibilityAction = strongSelf.moreAccessibilityAction, strongSelf.view.accessibilityCustomActions?.first !== moreAccessibilityAction {
+                            strongSelf.view.accessibilityCustomActions = [moreAccessibilityAction]
+                        }
+                    } else if strongSelf.view.accessibilityCustomActions != nil {
+                        strongSelf.view.accessibilityCustomActions = nil
+                    }
                 }
             })
         }
@@ -278,7 +303,9 @@ public final class HorizontalPeerItemNode: ListViewItemNode {
     
     public func updateSelection(animated: Bool) {
         if let item = self.item {
-            self.peerNode.updateSelection(selected: item.isPeerSelected(item.peer.id), animated: animated)
+            let isSelected = item.isPeerSelected(item.peer.id)
+            self.peerNode.updateSelection(selected: isSelected, animated: animated)
+            self.accessibilityTraits = isSelected ? [.button, .selected] : [.button]
         }
     }
     

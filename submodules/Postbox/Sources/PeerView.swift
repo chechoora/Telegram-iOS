@@ -66,6 +66,9 @@ final class MutablePeerView: MutablePostboxView {
             if let additionalAssociatedPeerId = peer.additionalAssociatedPeerId {
                 peerIds.insert(additionalAssociatedPeerId)
             }
+            if let containerPeerId = peer.containerPeerId {
+                peerIds.insert(containerPeerId)
+            }
         } else {
             self.contactPeerId = peerId
         }
@@ -114,6 +117,11 @@ final class MutablePeerView: MutablePostboxView {
                 self.peers[additionalAssociatedPeerId] = peer
             }
         }
+        if let peer = self.peers[peerId], let containerPeerId = peer.containerPeerId {
+            if let peer = getPeer(containerPeerId) {
+                self.peers[containerPeerId] = peer
+            }
+        }
         for id in messageIds {
             if let message = postbox.getMessage(id) {
                 self.messages[id] = message
@@ -149,7 +157,7 @@ final class MutablePeerView: MutablePostboxView {
         var peersUpdated = false
         var updateMessages = false
         
-        if let cachedData = updatedCachedPeerData[self.contactPeerId], self.cachedData == nil || !self.cachedData!.isEqual(to: cachedData) {
+        if let cachedData = updatedCachedPeerData[self.contactPeerId]?.updated, self.cachedData == nil || !self.cachedData!.isEqual(to: cachedData) {
             if self.cachedData?.messageIds != cachedData.messageIds {
                 updateMessages = true
             }
@@ -165,6 +173,9 @@ final class MutablePeerView: MutablePostboxView {
                 }
                 if let additionalAssociatedPeerId = peer.additionalAssociatedPeerId {
                     peerIds.insert(additionalAssociatedPeerId)
+                }
+                if let containerPeerId = peer.containerPeerId {
+                    peerIds.insert(containerPeerId)
                 }
             }
             peerIds.formUnion(cachedData.peerIds)
@@ -216,6 +227,9 @@ final class MutablePeerView: MutablePostboxView {
                 if let additionalAssociatedPeerId = peer.additionalAssociatedPeerId {
                     peerIds.insert(additionalAssociatedPeerId)
                 }
+                if let containerPeerId = peer.containerPeerId {
+                    peerIds.insert(containerPeerId)
+                }
             }
             if let cachedData = self.cachedData {
                 peerIds.formUnion(cachedData.peerIds)
@@ -247,7 +261,7 @@ final class MutablePeerView: MutablePostboxView {
                             break outer
                         }
                     case let .Remove(indicesWithTags):
-                        for (index, _) in indicesWithTags {
+                        for (index, _, _) in indicesWithTags {
                             if cachedData.messageIds.contains(index.id) {
                                 updateMessages = true
                                 break outer
@@ -286,7 +300,7 @@ final class MutablePeerView: MutablePostboxView {
             }
             
             if let associatedPeerId = peer.associatedPeerId {
-                if let value = updatedCachedPeerData[associatedPeerId] {
+                if let value = updatedCachedPeerData[associatedPeerId]?.updated {
                     if let current = self.associatedCachedData[associatedPeerId] {
                         if !current.isEqual(to: value) {
                             self.associatedCachedData[associatedPeerId] = value

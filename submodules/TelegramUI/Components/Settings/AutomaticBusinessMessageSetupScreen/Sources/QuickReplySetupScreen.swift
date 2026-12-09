@@ -4,12 +4,12 @@ import Photos
 import Display
 import AsyncDisplayKit
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
 import PresentationDataUtils
 import AccountContext
+import AlertComponent
 import ComponentFlow
 import ViewControllerComponent
 import MergeLists
@@ -19,11 +19,13 @@ import ItemListUI
 import ChatListUI
 import QuickReplyNameAlertController
 import ChatListHeaderComponent
+import NavigationBarComponent
 import PlainButtonComponent
 import MultilineTextComponent
 import AttachmentUI
 import SearchBarNode
 import BalancedTextComponent
+import SideColumnLayout
 
 final class QuickReplySetupScreenComponent: Component {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
@@ -95,6 +97,7 @@ final class QuickReplySetupScreenComponent: Component {
             case .add:
                 return ItemListPeerActionItem(
                     presentationData: ItemListPresentationData(listNode.presentationData),
+                    systemStyle: .glass,
                     icon: PresentationResourcesItemList.plusIconImage(listNode.presentationData.theme),
                     iconSignal: nil,
                     title: listNode.presentationData.strings.QuickReply_InlineCreateAction,
@@ -211,6 +214,8 @@ final class QuickReplySetupScreenComponent: Component {
                     },
                     performActiveSessionAction: { _, _ in
                     },
+                    performBotConnectionReviewAction: { _, _ in
+                    },
                     openChatFolderUpdates: {
                     },
                     hideChatFolderUpdates: {
@@ -218,8 +223,6 @@ final class QuickReplySetupScreenComponent: Component {
                     openStories: { _, _ in
                     },
                     openStarsTopup: { _ in
-                    },
-                    dismissNotice: { _ in
                     },
                     editPeer: { [weak listNode] _ in
                         guard let listNode, let parentView = listNode.parentView else {
@@ -257,7 +260,7 @@ final class QuickReplySetupScreenComponent: Component {
                     context: listNode.context,
                     chatListLocation: .chatList(groupId: .root),
                     filterData: nil,
-                    index: EngineChatList.Item.Index.chatList(ChatListIndex(pinningIndex: nil, messageIndex: MessageIndex(id: MessageId(peerId: listNode.context.account.peerId, namespace: 0, id: 0), timestamp: 0))),
+                    index: EngineChatList.Item.Index.chatList(EngineChatListIndex(pinningIndex: nil, messageIndex: EngineMessage.Index(id: EngineMessage.Id(peerId: listNode.context.account.peerId, namespace: 0, id: 0), timestamp: 0))),
                     content: .peer(ChatListItemContent.PeerData(
                         messages: [item.topMessage],
                         peer: EngineRenderedPeer(peer: accountPeer),
@@ -267,6 +270,7 @@ final class QuickReplySetupScreenComponent: Component {
                         presence: nil,
                         hasUnseenMentions: false,
                         hasUnseenReactions: false,
+                        hasUnseenPollVotes: false,
                         draftState: nil,
                         mediaDraftContentType: nil,
                         inputActivities: nil,
@@ -302,7 +306,7 @@ final class QuickReplySetupScreenComponent: Component {
         }
     }
     
-    private final class ContentListNode: ListView {
+    private final class ContentListNode: ListViewImpl {
         weak var parentView: View?
         let context: AccountContext
         var presentationData: PresentationData
@@ -511,6 +515,11 @@ final class QuickReplySetupScreenComponent: Component {
         private var emptySearchState: ComponentView<Empty>?
         
         private let navigationBarView = ComponentView<Empty>()
+
+        /// The chat-list-style header, for navigation transitions.
+        var navigationTransitionHeader: ChatListNavigationBar.View? {
+            return self.navigationBarView.view as? ChatListNavigationBar.View
+        }
         private var navigationHeight: CGFloat?
         
         private var searchBarNode: SearchBarNode?
@@ -602,7 +611,7 @@ final class QuickReplySetupScreenComponent: Component {
                 }
             } else {
                 var completion: ((String?) -> Void)?
-                let alertController = quickReplyNameAlertController(
+                let (alertController, displayError) = quickReplyNameAlertController(
                     context: component.context,
                     text: environment.strings.QuickReply_CreateShortcutTitle,
                     subtext: environment.strings.QuickReply_CreateShortcutText,
@@ -614,24 +623,21 @@ final class QuickReplySetupScreenComponent: Component {
                 )
                 completion = { [weak self, weak alertController] value in
                     guard let self, let environment = self.environment else {
-                        alertController?.dismissAnimated()
+                        alertController?.dismiss(animated: true, completion: nil)
                         return
                     }
                     if let value, !value.isEmpty {
                         guard let shortcutMessageList = self.shortcutMessageList else {
-                            alertController?.dismissAnimated()
+                            alertController?.dismiss(animated: true, completion: nil)
                             return
                         }
                         
                         if shortcutMessageList.items.contains(where: { $0.shortcut.lowercased() == value.lowercased() }) {
-                            if let contentNode = alertController?.contentNode as? QuickReplyNameAlertContentNode {
-                                contentNode.setErrorText(errorText: environment.strings.QuickReply_ShortcutExistsInlineError)
-                            }
+                            displayError(environment.strings.QuickReply_ShortcutExistsInlineError)
                             return
                         }
                         
-                        alertController?.view.endEditing(true)
-                        alertController?.dismissAnimated()
+                        alertController?.dismiss(animated: true, completion: nil)
                         self.openQuickReplyChat(shortcut: value, shortcutId: nil)
                     }
                 }
@@ -645,7 +651,7 @@ final class QuickReplySetupScreenComponent: Component {
             }
             
             var completion: ((String?) -> Void)?
-            let alertController = quickReplyNameAlertController(
+            let (alertController, displayError) = quickReplyNameAlertController(
                 context: component.context,
                 text: environment.strings.QuickReply_EditShortcutTitle,
                 subtext: environment.strings.QuickReply_EditShortcutText,
@@ -657,28 +663,25 @@ final class QuickReplySetupScreenComponent: Component {
             )
             completion = { [weak self, weak alertController] value in
                 guard let self, let component = self.component, let environment = self.environment else {
-                    alertController?.dismissAnimated()
+                    alertController?.dismiss(animated: true, completion: nil)
                     return
                 }
                 if let value, !value.isEmpty {
                     if value == currentValue {
-                        alertController?.dismissAnimated()
+                        alertController?.dismiss(animated: true, completion: nil)
                         return
                     }
                     guard let shortcutMessageList = self.shortcutMessageList else {
-                        alertController?.dismissAnimated()
+                        alertController?.dismiss(animated: true, completion: nil)
                         return
                     }
                     
                     if shortcutMessageList.items.contains(where: { $0.shortcut.lowercased() == value.lowercased() }) {
-                        if let contentNode = alertController?.contentNode as? QuickReplyNameAlertContentNode {
-                            contentNode.setErrorText(errorText: environment.strings.QuickReply_ShortcutExistsInlineError)
-                        }
+                        displayError(environment.strings.QuickReply_ShortcutExistsInlineError)
                     } else {
                         component.context.engine.accountData.editMessageShortcut(id: id, shortcut: value)
                         
-                        alertController?.view.endEditing(true)
-                        alertController?.dismissAnimated()
+                        alertController?.dismiss(animated: true, completion: nil)
                     }
                 }
             }
@@ -700,32 +703,27 @@ final class QuickReplySetupScreenComponent: Component {
             }
             
             let presentationData = component.context.sharedContext.currentPresentationData.with { $0 }
-            let actionSheet = ActionSheetController(presentationData: presentationData)
-            var items: [ActionSheetItem] = []
-            
-            items.append(ActionSheetButtonItem(title: ids.count == 1 ? presentationData.strings.QuickReply_DeleteConfirmationSingle : presentationData.strings.QuickReply_DeleteConfirmationMultiple, color: .destructive, action: { [weak self, weak actionSheet] in
-                actionSheet?.dismissAnimated()
-                guard let self, let component = self.component else {
-                    return
-                }
-                
-                for id in ids {
-                    self.selectedIds.remove(id)
-                }
-                self.contentListNode?.setPendingRemoveItems(itemIds: ids)
-                component.context.engine.accountData.deleteMessageShortcuts(ids: ids)
-                self.state?.updated(transition: .spring(duration: 0.4))
-            }))
-                
-            actionSheet.setItemGroups([
-                ActionSheetItemGroup(items: items),
-                ActionSheetItemGroup(items: [
-                    ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                        actionSheet?.dismissAnimated()
+            let alertScreen = AlertScreen(
+                context: component.context,
+                title: ids.count == 1 ? presentationData.strings.QuickReply_DeleteAlert_TitleSingle : presentationData.strings.QuickReply_DeleteAlert_TitleMultiple,
+                text: ids.count == 1 ? presentationData.strings.QuickReply_DeleteAlert_TextSingle : presentationData.strings.QuickReply_DeleteAlert_TextMultiple,
+                actions: [
+                    AlertScreen.Action(title: presentationData.strings.Common_Cancel),
+                    AlertScreen.Action(title: presentationData.strings.Common_Delete, type: .defaultDestructive, action: { [weak self] in
+                        guard let self, let component = self.component else {
+                            return
+                        }
+                        
+                        for id in ids {
+                            self.selectedIds.remove(id)
+                        }
+                        self.contentListNode?.setPendingRemoveItems(itemIds: ids)
+                        component.context.engine.accountData.deleteMessageShortcuts(ids: ids)
+                        self.state?.updated(transition: .spring(duration: 0.4))
                     })
-                ])
-            ])
-            self.environment?.controller()?.present(actionSheet, in: .window(.root))
+                ]
+            )
+            self.environment?.controller()?.present(alertScreen, in: .window(.root))
         }
         
         private func updateNavigationBar(
@@ -735,16 +733,17 @@ final class QuickReplySetupScreenComponent: Component {
             size: CGSize,
             insets: UIEdgeInsets,
             statusBarHeight: CGFloat,
+            trailingButtonsInset: CGFloat,
             isModal: Bool,
             transition: ComponentTransition,
             deferScrollApplication: Bool
         ) -> CGFloat {
-            var rightButtons: [AnyComponentWithIdentity<NavigationButtonComponentEnvironment>] = []
+            var rightButtons: [NavigationBarComponent.Button] = []
             if let shortcutMessageList = self.shortcutMessageList, !shortcutMessageList.items.isEmpty {
                 if self.isEditing {
-                    rightButtons.append(AnyComponentWithIdentity(id: "done", component: AnyComponent(NavigationButtonComponent(
+                    rightButtons.append(NavigationBarComponent.Button(id: "done",
                         content: .text(title: strings.Common_Done, isBold: true),
-                        pressed: { [weak self] _ in
+                        action: { [weak self] _ in
                             guard let self else {
                                 return
                             }
@@ -752,18 +751,18 @@ final class QuickReplySetupScreenComponent: Component {
                             self.selectedIds.removeAll()
                             self.state?.updated(transition: .spring(duration: 0.4))
                         }
-                    ))))
+                    ))
                 } else {
-                    rightButtons.append(AnyComponentWithIdentity(id: "edit", component: AnyComponent(NavigationButtonComponent(
+                    rightButtons.append(NavigationBarComponent.Button(id: "edit",
                         content: .text(title: strings.Common_Edit, isBold: false),
-                        pressed: { [weak self] _ in
+                        action: { [weak self] _ in
                             guard let self else {
                                 return
                             }
                             self.isEditing = true
                             self.state?.updated(transition: .spring(duration: 0.4))
                         }
-                    ))))
+                    ))
                 }
             }
             
@@ -774,21 +773,13 @@ final class QuickReplySetupScreenComponent: Component {
                 titleText = strings.QuickReply_Title
             }
             
-            let closeTitle: String
-            switch component.mode {
-            case .manage:
-                closeTitle = strings.Common_Close
-            case .select:
-                closeTitle = strings.Common_Cancel
-            }
             let headerContent: ChatListHeaderComponent.Content? = ChatListHeaderComponent.Content(
                 title: titleText,
-                navigationBackTitle: nil,
                 titleComponent: nil,
                 chatListTitle: nil,
-                leftButton: isModal ? AnyComponentWithIdentity(id: "close", component: AnyComponent(NavigationButtonComponent(
-                    content: .text(title: closeTitle, isBold: false),
-                    pressed: { [weak self] _ in
+                leftButton: isModal ? NavigationBarComponent.Button(id: "close",
+                    content: .icon(imageName: "Navigation/Close"),
+                    action: { [weak self] _ in
                         guard let self else {
                             return
                         }
@@ -796,10 +787,9 @@ final class QuickReplySetupScreenComponent: Component {
                             self.environment?.controller()?.dismiss()
                         }
                     }
-                ))) : nil,
+                ) : nil,
                 rightButtons: rightButtons,
-                backTitle: isModal ? nil : strings.Common_Back,
-                backPressed: { [weak self] in
+                backPressed: isModal ? nil :{ [weak self] in
                     guard let self else {
                         return
                     }
@@ -817,15 +807,18 @@ final class QuickReplySetupScreenComponent: Component {
                     theme: theme,
                     strings: strings,
                     statusBarHeight: statusBarHeight,
-                    sideInset: insets.left,
-                    isSearchActive: self.isSearchDisplayControllerActive,
-                    isSearchEnabled: !self.isEditing,
+                    leftInset: insets.left,
+                    rightInset: insets.right,
+                    trailingButtonsInset: trailingButtonsInset,
+                    search: ChatListNavigationBar.Search(isEnabled: !self.isEditing),
+                    activeSearch: self.isSearchDisplayControllerActive ? ChatListNavigationBar.ActiveSearch(isExternal: false) : nil,
                     primaryContent: headerContent,
                     secondaryContent: nil,
                     secondaryTransition: 0.0,
                     storySubscriptions: nil,
                     storiesIncludeHidden: false,
                     uploadProgress: [:],
+                    headerPanels: nil,
                     tabsNode: nil,
                     tabsNodeIsSearch: false,
                     accessoryPanelContainer: nil,
@@ -841,7 +834,9 @@ final class QuickReplySetupScreenComponent: Component {
                     openStatusSetup: { _ in
                     },
                     allowAutomaticOrder: {
-                    }
+                    },
+                    // iPhone Duo: the back and icon buttons go into the side strip, as the chat list's do.
+                    sideColumn: pushedScreenSideColumnRegion(layout: self.environment?.controller()?.currentlyAppliedLayout)
                 )),
                 environment: {},
                 containerSize: size
@@ -959,6 +954,7 @@ final class QuickReplySetupScreenComponent: Component {
                 let _ = emptyState.update(
                     transition: emptyStateTransition,
                     component: AnyComponent(QuickReplyEmptyStateComponent(
+                        context: component.context,
                         theme: environment.theme,
                         strings: environment.strings,
                         insets: UIEdgeInsets(top: environment.navigationHeight, left: environment.safeInsets.left, bottom: environment.safeInsets.bottom + environment.additionalInsets.bottom, right: environment.safeInsets.right),
@@ -1005,6 +1001,7 @@ final class QuickReplySetupScreenComponent: Component {
                 size: availableSize,
                 insets: environment.safeInsets,
                 statusBarHeight: statusBarHeight,
+                trailingButtonsInset: environment.navigationBarTrailingButtonsInset,
                 isModal: isModal,
                 transition: transition,
                 deferScrollApplication: true
@@ -1022,8 +1019,9 @@ final class QuickReplySetupScreenComponent: Component {
                     let searchBarTheme = SearchBarNodeTheme(theme: environment.theme, hasSeparator: false)
                     searchBarNode = SearchBarNode(
                         theme: searchBarTheme,
+                        presentationTheme: environment.theme,
                         strings: environment.strings,
-                        fieldStyle: .modern,
+                        fieldStyle: .glass,
                         displayBackground: false
                     )
                     searchBarNode.placeholderString = NSAttributedString(string: environment.strings.Common_Search, font: Font.regular(17.0), textColor: searchBarTheme.placeholder)
@@ -1069,12 +1067,16 @@ final class QuickReplySetupScreenComponent: Component {
                         let timingFunction: String
                         switch curve {
                         case .easeInOut:
-                            timingFunction = CAMediaTimingFunctionName.easeOut.rawValue
+                            timingFunction = CAMediaTimingFunctionName.easeInEaseOut.rawValue
+                        case .easeIn:
+                            timingFunction = CAMediaTimingFunctionName.easeIn.rawValue
                         case .linear:
                             timingFunction = CAMediaTimingFunctionName.linear.rawValue
                         case .spring:
                             timingFunction = kCAMediaTimingFunctionSpring
                         case .custom:
+                            timingFunction = kCAMediaTimingFunctionSpring
+                        case .bounce:
                             timingFunction = kCAMediaTimingFunctionSpring
                         }
                         
@@ -1127,7 +1129,9 @@ final class QuickReplySetupScreenComponent: Component {
                             animateScale: false,
                             animateContents: false
                         ))),
-                        insets: UIEdgeInsets(top: 4.0, left: environment.safeInsets.left, bottom: environment.safeInsets.bottom + environment.additionalInsets.bottom, right: environment.safeInsets.right)
+                        // The panel at the bottom spans iPhone Duo's side strip; it keeps clear only of a corner block at
+                        // the bottom.
+                        insets: UIEdgeInsets(top: 4.0, left: environment.bottomEdgeSideInsets().left, bottom: environment.safeInsets.bottom + environment.additionalInsets.bottom, right: environment.bottomEdgeSideInsets().right)
                     )),
                     environment: {},
                     containerSize: availableSize
@@ -1163,7 +1167,7 @@ final class QuickReplySetupScreenComponent: Component {
                 contentListNode = ContentListNode(parentView: self, context: component.context)
                 self.contentListNode = contentListNode
                 
-                contentListNode.visibleContentOffsetChanged = { [weak self] offset in
+                contentListNode.visibleContentOffsetChanged = { [weak self] offset, _ in
                     guard let self else {
                         return
                     }
@@ -1290,6 +1294,14 @@ final class QuickReplySetupScreenComponent: Component {
 }
 
 public final class QuickReplySetupScreen: ViewControllerComponentContainer, AttachmentContainable {
+
+    /// Draws its own header (no Display bar); it takes part in navigation transitions itself.
+    override public var navigationBarTransitionSource: NavigationBarTransitionSource? {
+        guard self.isNodeLoaded else {
+            return nil
+        }
+        return (self.node.hostView.componentView as? QuickReplySetupScreenComponent.View)?.navigationTransitionHeader
+    }
     public final class InitialData: QuickReplySetupScreenInitialData {
         let accountPeer: EnginePeer?
         let shortcutMessageList: ShortcutMessageList
@@ -1368,6 +1380,16 @@ public final class QuickReplySetupScreen: ViewControllerComponentContainer, Atta
         self.dismiss()
     }
     
+    override public func preferredContentSizeForLayout(_ layout: ContainerViewLayout) -> CGSize? {
+        guard layout.metrics.widthClass == .regular else {
+            return nil
+        }
+        return CGSize(
+            width: min(480.0, layout.size.width - 20.0),
+            height: min(layout.size.width, layout.size.height) - 88.0
+        )
+    }
+
     override public func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         super.containerLayoutUpdated(layout, transition: transition)
     }

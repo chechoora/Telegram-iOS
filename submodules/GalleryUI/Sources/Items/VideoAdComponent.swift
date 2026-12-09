@@ -5,7 +5,6 @@ import SwiftSignalKit
 import ComponentFlow
 import MultilineTextComponent
 import MultilineTextWithEntitiesComponent
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import ContextUI
@@ -111,7 +110,7 @@ final class VideoAdComponent: Component {
 
             let titleString = component.message.author?.compactDisplayTitle ?? ""
                
-            var media: Media?
+            var media: EngineRawMedia?
             if let photo = component.message.media.first as? TelegramMediaImage {
                 media = photo
             } else if let file = component.message.media.first as? TelegramMediaFile {
@@ -129,8 +128,17 @@ final class VideoAdComponent: Component {
                 self.imageNode.setSignal(signal)
             }
             
+            let color = UIColor(rgb: 0x64d2ff)
+            if self.adIcon == nil {
+                self.adIcon = generateAdIcon(color: color, strings: component.strings)
+            }
+            
             let leftInset: CGFloat = media != nil ? 51.0 : 16.0
             let rightInset: CGFloat = 60.0
+            var titleRightInset: CGFloat = 0.0
+            if let adIcon = self.adIcon {
+                titleRightInset += adIcon.size.width + 16.0
+            }
             
             let titleSize = self.title.update(
                 transition: .immediate,
@@ -138,7 +146,7 @@ final class VideoAdComponent: Component {
                     MultilineTextComponent(text: .plain(NSAttributedString(string: titleString, font: Font.semibold(14.0), textColor: .white)))
                 ),
                 environment: {},
-                containerSize: CGSize(width: availableSize.width - leftInset - rightInset, height: availableSize.height)
+                containerSize: CGSize(width: availableSize.width - leftInset - rightInset - titleRightInset, height: availableSize.height)
             )
             
             let textColor = UIColor.white
@@ -156,7 +164,8 @@ final class VideoAdComponent: Component {
                         animationCache: component.context.animationCache,
                         animationRenderer: component.context.animationRenderer,
                         placeholderColor: UIColor.white.withAlphaComponent(0.2),
-                        text: .plain(attributedText)
+                        text: .plain(attributedText),
+                        maximumNumberOfLines: 0
                     )
                 ),
                 environment: {},
@@ -192,12 +201,7 @@ final class VideoAdComponent: Component {
                 }
                 textView.frame = textFrame
             }
-            
-            let color = UIColor(rgb: 0x64d2ff)
-            if self.adIcon == nil {
-                self.adIcon = generateAdIcon(color: color, strings: component.strings)
-            }
-            
+                        
             let buttonSize = self.button.update(
                 transition: .immediate,
                 component: AnyComponent(

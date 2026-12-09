@@ -4,7 +4,7 @@ import SwiftSignalKit
 import TelegramCore
 import Display
 import CoreSpotlight
-import MobileCoreServices
+import UniformTypeIdentifiers
 
 private let roundCorners = { () -> UIImage in
     let diameter: CGFloat = 60.0
@@ -149,7 +149,7 @@ private final class SpotlightIndexStorage {
                 
                 let itemDataPath = path + "/data.json"
                 
-                let attributeSet = CSSearchableItemAttributeSet(itemContentType: kUTTypeText as String)
+                let attributeSet = CSSearchableItemAttributeSet(itemContentType: UTType.text.identifier)
                 attributeSet.version = "\(UInt64.random(in: 0 ..< UInt64.max))"
                 if !item.firstName.isEmpty && !item.lastName.isEmpty {
                     attributeSet.title = "\(item.firstName) \(item.lastName)"
@@ -220,7 +220,7 @@ private func manageableSpotlightContacts(appBasePath: String, accounts: Signal<[
                 for peer in peers {
                     if case let .user(user) = peer {
                         let avatarSourcePath = smallestImageRepresentation(user.photo).flatMap { representation -> String? in
-                            let resourcePath = account.postbox.mediaBox.resourcePath(representation.resource)
+                            let resourcePath = TelegramEngine(account: account).resources.resourcePath(resource: EngineMediaResource(representation.resource))
                             if resourcePath.hasPrefix(appBasePath + "/") {
                                 return String(resourcePath[resourcePath.index(resourcePath.startIndex, offsetBy: appBasePath.count + 1)...])
                             } else {
@@ -252,15 +252,29 @@ private final class SpotlightDataContextImpl {
     private let queue: Queue
     private let appBasePath: String
     private let accountManager: AccountManager<TelegramAccountManagerTypes>
-    private let indexStorage: SpotlightIndexStorage
+    private var indexStorage: SpotlightIndexStorage?
     
     private var listDisposable: Disposable?
+    
+    /// How long after the context is made (at app launch) the Spotlight index is read and kept up to date.
+    /// Reading it back (`SpotlightIndexStorage.reload`, every item file from disk) took 130-170 ms of CPU in the
+    /// background of every cold launch (release build, iPhone 17 Pro Max), while the primary account and its chat list
+    /// were loading; the contacts in Spotlight are not needed that early.
+    private static let startDelay: Double = 5.0
     
     init(queue: Queue, appBasePath: String, accountManager: AccountManager<TelegramAccountManagerTypes>, accounts: Signal<[Account], NoError>) {
         self.queue = queue
         self.appBasePath = appBasePath
         self.accountManager = accountManager
-        self.indexStorage = SpotlightIndexStorage(appBasePath: appBasePath, basePath: accountManager.basePath + "/spotlight")
+        
+        queue.after(SpotlightDataContextImpl.startDelay, { [weak self] in
+            self?.start(accounts: accounts)
+        })
+    }
+    
+    private func start(accounts: Signal<[Account], NoError>) {
+        let appBasePath = self.appBasePath
+        self.indexStorage = SpotlightIndexStorage(appBasePath: appBasePath, basePath: self.accountManager.basePath + "/spotlight")
         
         self.listDisposable = (manageableSpotlightContacts(appBasePath: appBasePath, accounts: accounts
         |> map { accounts in
@@ -290,7 +304,7 @@ private final class SpotlightDataContextImpl {
     }
     
     private func updateContacts(items: [EnginePeer.Id: SpotlightIndexStorageItem]) {
-        self.indexStorage.update(items: items)
+        self.indexStorage?.update(items: items)
     }
 }
 

@@ -13,7 +13,7 @@ func _internal_enqueueOutgoingMessageWithChatContextResult(account: Account, to 
 func _internal_outgoingMessageWithChatContextResult(to peerId: PeerId, threadId: Int64?, botId: PeerId, result: ChatContextResult, replyToMessageId: EngineMessageReplySubject?, replyToStoryId: StoryId?, hideVia: Bool, silentPosting: Bool, scheduleTime: Int32?, sendPaidMessageStars: StarsAmount?, postpone: Bool, correlationId: Int64?) -> EnqueueMessage? {
     var replyToMessageId = replyToMessageId
     if replyToMessageId == nil, let threadId = threadId {
-        replyToMessageId = EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: MessageId.Id(clamping: threadId)), quote: nil, todoItemId: nil)
+        replyToMessageId = EngineMessageReplySubject(messageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: MessageId.Id(clamping: threadId)), quote: nil, innerSubject: nil)
     }
     
     var webpageUrl: String?
@@ -27,7 +27,7 @@ func _internal_outgoingMessageWithChatContextResult(to peerId: PeerId, threadId:
         attributes.append(InlineBotMessageAttribute(peerId: botId, title: nil))
     }
     if let scheduleTime = scheduleTime {
-        attributes.append(OutgoingScheduleInfoMessageAttribute(scheduleTime: scheduleTime))
+        attributes.append(OutgoingScheduleInfoMessageAttribute(scheduleTime: scheduleTime, repeatPeriod: nil))
     }
     if silentPosting {
         attributes.append(NotificationInfoMessageAttribute(flags: .muted))
@@ -145,9 +145,13 @@ func _internal_outgoingMessageWithChatContextResult(to peerId: PeerId, threadId:
                 return .message(text: caption, attributes: attributes, inlineStickers: [:], mediaReference: nil, threadId: threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: nil, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
             }
         }
-    case let .text(text, entities, disableUrlPreview, previewParameters, replyMarkup):
-        if let entities = entities {
-            attributes.append(entities)
+    case let .text(text, entities, richText, disableUrlPreview, previewParameters, replyMarkup):
+        if let richText {
+            attributes.append(richText)
+        } else {
+            if let entities = entities {
+                attributes.append(entities)
+            }
         }
         if let replyMarkup = replyMarkup {
             attributes.append(replyMarkup)
@@ -185,5 +189,25 @@ func _internal_outgoingMessageWithChatContextResult(to peerId: PeerId, threadId:
             attributes.append(previewParameters)
         }
         return .message(text: text, attributes: attributes, inlineStickers: [:], mediaReference: nil, threadId: threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: nil, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
+    case let .widget(media, caption, entities, replyMarkup):
+        if media.invertMedia {
+            attributes.append(InvertMediaMessageAttribute())
+        }
+        if let entities = entities {
+            attributes.append(entities)
+        }
+        if peerId.namespace == Namespaces.Peer.SecretChat {
+            // A secret chat cannot carry a widget: the result's text alone, without its buttons (as a game's), or nothing.
+            if caption.isEmpty {
+                return nil
+            }
+            return .message(text: caption, attributes: attributes, inlineStickers: [:], mediaReference: nil, threadId: threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: nil, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
+        }
+        if let replyMarkup = replyMarkup {
+            attributes.append(replyMarkup)
+        }
+        // widget-sandbox v0.2 (design §4 call 10): the echo is the result's widget, its state and no queries; the
+        // server's message replaces it with its own flags.
+        return .message(text: caption, attributes: attributes, inlineStickers: [:], mediaReference: .standalone(media: media), threadId: threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: nil, correlationId: correlationId, bubbleUpEmojiOrStickersets: [])
     }
 }

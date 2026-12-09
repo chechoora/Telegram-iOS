@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 public struct PreparedInlineMessage: Equatable {
@@ -30,7 +30,8 @@ func _internal_getPreparedInlineMessage(account: Account, botId: EnginePeer.Id, 
             }
             return account.postbox.transaction { transaction -> PreparedInlineMessage? in
                 switch result {
-                case let .preparedInlineMessage(queryId, result, apiPeerTypes, cacheTime, users):
+                case let .preparedInlineMessage(preparedInlineMessageData):
+                    let (queryId, result, apiPeerTypes, cacheTime, users) = (preparedInlineMessageData.queryId, preparedInlineMessageData.result, preparedInlineMessageData.peerTypes, preparedInlineMessageData.cacheTime, preparedInlineMessageData.users)
                     updatePeers(transaction: transaction, accountPeerId: account.peerId, peers: AccumulatedPeers(users: users))
                     let _ = cacheTime
                     return PreparedInlineMessage(
@@ -46,6 +47,9 @@ func _internal_getPreparedInlineMessage(account: Account, botId: EnginePeer.Id, 
 }
 
 func _internal_checkBotDownload(account: Account, botId: EnginePeer.Id, fileName: String, url: String) -> Signal<Bool, NoError> {
+    guard !fileName.contains("/"), fileName.lengthOfBytes(using: .utf8) <= 255, url.lengthOfBytes(using: .utf8) <= 32768 else {
+        return .single(false)
+    }
     return account.postbox.transaction { transaction -> Api.InputUser? in
         return transaction.getPeer(botId).flatMap(apiInputUser)
     }
@@ -67,4 +71,3 @@ func _internal_checkBotDownload(account: Account, botId: EnginePeer.Id, fileName
         }
     }
 }
-

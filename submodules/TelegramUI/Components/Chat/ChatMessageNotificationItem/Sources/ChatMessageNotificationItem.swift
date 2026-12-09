@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import AsyncDisplayKit
 import Display
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import TelegramPresentationData
@@ -13,6 +12,7 @@ import LocalizedPeerData
 import StickerResources
 import PhotoResources
 import TelegramStringFormatting
+import PlatformRestrictionMatching
 import TextFormat
 import InvisibleInkDustNode
 import TextNodeWithEntities
@@ -24,8 +24,8 @@ public final class ChatMessageNotificationItem: NotificationItem {
     public let strings: PresentationStrings
     public let dateTimeFormat: PresentationDateTimeFormat
     public let nameDisplayOrder: PresentationPersonNameOrder
-    public let messages: [Message]
-    public let threadData: MessageHistoryThreadData?
+    public let messages: [EngineRawMessage]
+    public let threadData: EngineMessageHistoryThreadData?
     public let tapAction: () -> Bool
     public let expandAction: (@escaping () -> (ASDisplayNode?, () -> Void)) -> Void
     
@@ -33,7 +33,7 @@ public final class ChatMessageNotificationItem: NotificationItem {
         return messages.first?.id.peerId
     }
     
-    public init(context: AccountContext, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, messages: [Message], threadData: MessageHistoryThreadData?, tapAction: @escaping () -> Bool, expandAction: @escaping (() -> (ASDisplayNode?, () -> Void)) -> Void) {
+    public init(context: AccountContext, strings: PresentationStrings, dateTimeFormat: PresentationDateTimeFormat, nameDisplayOrder: PresentationPersonNameOrder, messages: [EngineRawMessage], threadData: EngineMessageHistoryThreadData?, tapAction: @escaping () -> Bool, expandAction: @escaping (() -> (ASDisplayNode?, () -> Void)) -> Void) {
         self.context = context
         self.strings = strings
         self.dateTimeFormat = dateTimeFormat
@@ -114,6 +114,8 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
     
     func setupItem(_ item: ChatMessageNotificationItem, compact: Bool) {
         self.item = item
+        self.titleIconNode.image = nil
+        self.titleIconNode.isHidden = true
         
         self.compact = compact
         if compact {
@@ -187,11 +189,12 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
             self.avatarNode.setPeer(context: item.context, theme: presentationData.theme, peer: avatarPeer, overrideImage: peer.id == item.context.account.peerId ? .savedMessagesIcon : nil, emptyColor: presentationData.theme.list.mediaPlaceholderColor)
         }
         
-        var updatedMedia: Media?
+        var updatedMedia: EngineRawMedia?
         var imageDimensions: CGSize?
         var isRound = false
         var messageText: String
         var messageEntities: [MessageTextEntity]?
+        var gramTransferAmountRanges: [NSRange]?
         if item.messages.first?.id.peerId.namespace == Namespaces.Peer.SecretChat {
             messageText = item.strings.PUSH_ENCRYPTED_MESSAGE("").string
         } else if item.messages.count == 1 {
@@ -212,7 +215,7 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
                     break
                 }
             }
-            if message.containsSecretMedia {
+            if message.hidesMediaInNotifications {
                 imageDimensions = nil
             }
             let (textString, _, isText) = descriptionStringForMessage(contentSettings: item.context.currentContentSettings.with { $0 }, message: EngineMessage(message), strings: item.strings, nameDisplayOrder: item.nameDisplayOrder, dateTimeFormat: item.dateTimeFormat, accountPeerId: item.context.account.peerId)
@@ -233,6 +236,16 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
                 }
             } else {
                 messageText = textString.string
+            }
+            if message.restrictionReason(platform: "ios", contentSettings: item.context.currentContentSettings.with { $0 }) == nil, let preview = incomingGramTransferPreview(message: EngineMessage(message), accountPeerId: item.context.account.peerId, strings: item.strings, dateTimeFormat: item.dateTimeFormat, includeDiamond: true) {
+                messageText = preview.text
+                messageEntities = nil
+                gramTransferAmountRanges = preview.amountRanges
+                if message.id.peerId.isTelegramNotifications {
+                    let iconSize: CGFloat = compact ? 14.0 : 16.0
+                    self.titleIconNode.image = generateScaledImage(image: PresentationResourcesChatList.verifiedIcon(presentationData.theme), size: CGSize(width: iconSize, height: iconSize), opaque: false)
+                    self.titleIconNode.isHidden = self.titleIconNode.image == nil
+                }
             }
         } else if item.messages.count > 1, let peer = item.messages[0].peers[item.messages[0].id.peerId] {
             var displayAuthor = true
@@ -346,7 +359,7 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
         var attributedMessageText: NSAttributedString
         
         var customEntities: [MessageTextEntity] = []
-        if item.messages[0].id.peerId.isTelegramNotifications || item.messages[0].id.peerId.isVerificationCodes {
+        if gramTransferAmountRanges == nil && (item.messages[0].id.peerId.isTelegramNotifications || item.messages[0].id.peerId.isVerificationCodes) {
             let regex: NSRegularExpression?
             if item.messages[0].id.peerId.isTelegramNotifications {
                 regex = telegramCodeRegex
@@ -369,7 +382,22 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
             }
         }
         
-        if let messageEntities = messageEntities {
+        if let amountRanges = gramTransferAmountRanges {
+            let text = NSMutableAttributedString(string: messageText, font: textFont, textColor: textColor)
+            let amountFont = Font.medium(textFont.pointSize)
+            let amountColor = UIColor(rgb: presentationData.theme.overallDarkAppearance ? 0x00b9ff : 0x007aff)
+            let diamondLength = ("💎" as NSString).length
+            let diamond = ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: .animation(name: "GramDiamond"))
+            for range in amountRanges {
+                // includeDiamond places the icon immediately before the localized amount.
+                let diamondRange = NSRange(location: range.location - diamondLength, length: diamondLength)
+                text.addAttribute(ChatTextInputAttributes.customEmoji, value: diamond, range: diamondRange)
+                text.addAttribute(.baselineOffset, value: 1.5, range: diamondRange)
+                text.addAttribute(.font, value: amountFont, range: range)
+                text.addAttribute(.foregroundColor, value: amountColor, range: range)
+            }
+            attributedMessageText = text
+        } else if let messageEntities = messageEntities {
             attributedMessageText = stringWithAppliedEntities(messageText, entities: messageEntities, baseColor: textColor, linkColor: textColor, baseFont: textFont, linkFont: textFont, boldFont: textFont, italicFont: textFont, boldItalicFont: textFont, fixedFont: textFont, blockQuoteFont: textFont, underlineLinks: false, message: item.messages.first)
         } else {
             attributedMessageText = NSAttributedString(string: messageText.replacingOccurrences(of: "\n\n", with: " "), font: textFont, textColor: textColor)
@@ -381,11 +409,11 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
         var applyImage: (() -> Void)?
         if let imageDimensions = imageDimensions {
             let boundingSize = CGSize(width: 55.0, height: 55.0)
-            var radius: CGFloat = 6.0
+            var radius: CGFloat = 20.0
             if isRound {
                 radius = floor(boundingSize.width / 2.0)
             }
-            applyImage = imageNodeLayout(TransformImageArguments(corners: ImageCorners(radius: radius), imageSize: imageDimensions.aspectFilled(boundingSize), boundingSize: boundingSize, intrinsicInsets: UIEdgeInsets()))
+            applyImage = imageNodeLayout(TransformImageArguments(corners: ImageCorners(radius: radius, curve: isRound ? .circular : .continuous), imageSize: imageDimensions.aspectFilled(boundingSize), boundingSize: boundingSize, intrinsicInsets: UIEdgeInsets()))
         }
         
         var updateImageSignal: Signal<(TransformImageArguments) -> DrawingContext?, NoError>?
@@ -424,24 +452,24 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
         let compact = self.compact ?? false
         
         let panelHeight: CGFloat = compact ? 64.0 : 74.0
-        let imageSize: CGSize = compact ? CGSize(width: 44.0, height: 44.0) : CGSize(width: 54.0, height: 54.0)
-        let imageSpacing: CGFloat = compact ? 19.0 : 23.0
+        let imageSize: CGSize = compact ? CGSize(width: 40.0, height: 40.0) : CGSize(width: 54.0, height: 54.0)
+        let imageSpacing: CGFloat = compact ? 22.0 : 23.0
         let leftInset: CGFloat = imageSize.width + imageSpacing
-        var rightInset: CGFloat = 8.0
+        var rightInset: CGFloat = 10.0
         
         if !self.imageNode.isHidden {
-            rightInset += imageSize.width + 8.0
+            rightInset += imageSize.width + 10.0
         }
         
-        transition.updateFrame(node: self.avatarNode, frame: CGRect(origin: CGPoint(x: 10.0, y: (panelHeight - imageSize.height) / 2.0), size: imageSize))
+        transition.updateFrame(node: self.avatarNode, frame: CGRect(origin: CGPoint(x: 12.0, y: (panelHeight - imageSize.height) / 2.0), size: imageSize))
         
-        var titleInset: CGFloat = 0.0
+        var titleIconWidth: CGFloat = 0.0
         if let image = self.titleIconNode.image {
-            titleInset += image.size.width + 4.0
+            titleIconWidth = image.size.width + 4.0
         }
         
         let makeTitleLayout = TextNode.asyncLayout(self.titleNode)
-        let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: self.titleAttributedText, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: width - leftInset - rightInset - titleInset, height: CGFloat.greatestFiniteMagnitude), alignment: .left, lineSpacing: 0.0, cutout: nil, insets: UIEdgeInsets()))
+        let (titleLayout, titleApply) = makeTitleLayout(TextNodeLayoutArguments(attributedString: self.titleAttributedText, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: max(0.0, width - leftInset - rightInset - titleIconWidth), height: CGFloat.greatestFiniteMagnitude), alignment: .left, lineSpacing: 0.0, cutout: nil, insets: UIEdgeInsets()))
         let _ = titleApply()
         
         let makeTextLayout = TextNodeWithEntities.asyncLayout(self.textNode)
@@ -465,17 +493,17 @@ final class ChatMessageNotificationItemNode: NotificationItemNode {
                 
         let textSpacing: CGFloat = 1.0
         
-        let titleFrame = CGRect(origin: CGPoint(x: leftInset + titleInset, y: 1.0 + floor((panelHeight - textLayout.size.height - titleLayout.size.height - textSpacing) / 2.0)), size: titleLayout.size)
+        let titleFrame = CGRect(origin: CGPoint(x: leftInset, y: floor((panelHeight - textLayout.size.height - titleLayout.size.height - textSpacing) / 2.0)), size: titleLayout.size)
         transition.updateFrame(node: self.titleNode, frame: titleFrame)
         
         if let image = self.titleIconNode.image {
-            transition.updateFrame(node: self.titleIconNode, frame: CGRect(origin: CGPoint(x: leftInset + 1.0, y: titleFrame.minY + 3.0), size: image.size))
+            transition.updateFrame(node: self.titleIconNode, frame: CGRect(origin: CGPoint(x: titleFrame.maxX + 4.0, y: floorToScreenPixels(titleFrame.midY - image.size.height / 2.0)), size: image.size))
         }
         
         let textFrame = CGRect(origin: CGPoint(x: leftInset, y: titleFrame.maxY + textSpacing), size: textLayout.size)
         transition.updateFrame(node: self.textNode.textNode, frame: textFrame)
         
-        transition.updateFrame(node: self.imageNode, frame: CGRect(origin: CGPoint(x: width - 10.0 - imageSize.width, y: (panelHeight - imageSize.height) / 2.0), size: imageSize))
+        transition.updateFrame(node: self.imageNode, frame: CGRect(origin: CGPoint(x: width - 12.0 - imageSize.width, y: (panelHeight - imageSize.height) / 2.0), size: imageSize))
         
         if !textLayout.spoilers.isEmpty, let item = self.item {
             let presentationData = item.context.sharedContext.currentPresentationData.with({ $0 })

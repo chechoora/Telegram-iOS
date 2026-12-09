@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import AsyncDisplayKit
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import AccountContext
@@ -13,10 +12,12 @@ import ViewControllerComponent
 import SheetComponent
 import MultilineTextComponent
 import BundleIconComponent
-import SolidRoundedButtonComponent
+import ButtonComponent
 import BlurredBackgroundComponent
 import Markdown
 import TelegramUIPreferences
+import GlassBarButtonComponent
+import LottieComponent
 
 public final class PremiumGradientBackgroundComponent: Component {
     public let colors: [UIColor]
@@ -132,14 +133,6 @@ public final class PremiumGradientBackgroundComponent: Component {
                 
                 self.gradientLayer.add(animation, forKey: "movement")
                 
-//                let secondPreviousValue = self.gradientLayer.startPoint
-//                let secondAnimation = CABasicAnimation(keyPath: "startPoint")
-//                secondAnimation.duration = 4.5
-//                secondAnimation.fromValue = secondPreviousValue
-//                secondAnimation.toValue = secondNewValue
-//
-//                self.gradientLayer.add(secondAnimation, forKey: "movement2")
-                
                 CATransaction.commit()
             }
         }
@@ -154,7 +147,7 @@ public final class PremiumGradientBackgroundComponent: Component {
     }
 }
 
-final class DemoPageEnvironment: Equatable {
+public final class DemoPageEnvironment: Equatable {
     public let isDisplaying: Bool
     public let isCentral: Bool
     public let position: CGFloat
@@ -186,17 +179,20 @@ final class PageComponent<ChildEnvironment: Equatable>: CombinedComponent {
     private let title: String
     private let text: String
     private let textColor: UIColor
+    private let mediaSize: CGSize?
     
     init(
         content: AnyComponent<ChildEnvironment>,
         title: String,
         text: String,
-        textColor: UIColor
+        textColor: UIColor,
+        mediaSize: CGSize? = nil
     ) {
         self.content = content
         self.title = title
         self.text = text
         self.textColor = textColor
+        self.mediaSize = mediaSize
     }
     
     static func ==(lhs: PageComponent<ChildEnvironment>, rhs: PageComponent<ChildEnvironment>) -> Bool {
@@ -210,6 +206,9 @@ final class PageComponent<ChildEnvironment: Equatable>: CombinedComponent {
             return false
         }
         if lhs.textColor != rhs.textColor {
+            return false
+        }
+        if lhs.mediaSize != rhs.mediaSize {
             return false
         }
         return true
@@ -236,7 +235,7 @@ final class PageComponent<ChildEnvironment: Equatable>: CombinedComponent {
                 environment: {
                     context.environment[ChildEnvironment.self]
                 },
-                availableSize: CGSize(width: availableSize.width, height: availableSize.width),
+                availableSize: component.mediaSize ?? CGSize(width: availableSize.width, height: availableSize.width),
                 transition: context.transition
             )
                         
@@ -276,12 +275,13 @@ final class PageComponent<ChildEnvironment: Equatable>: CombinedComponent {
             
             context.add(title
                 .position(CGPoint(x: context.availableSize.width / 2.0, y: content.size.height + 40.0))
+                .accessibilityTraits(.header)
             )
             context.add(text
                 .position(CGPoint(x: context.availableSize.width / 2.0, y: content.size.height + 60.0 + text.size.height / 2.0))
             )
             context.add(content
-                .position(CGPoint(x: content.size.width / 2.0, y: content.size.height / 2.0))
+                .position(CGPoint(x: (component.mediaSize != nil ? availableSize.width : content.size.width) / 2.0, y: content.size.height / 2.0))
             )
         
             return availableSize
@@ -309,22 +309,35 @@ final class DemoPagerComponent: Component {
     let items: [Item]
     let index: Int
     let nextAction: ActionSlot<Void>?
+    /// Shows the page at the given index (VoiceOver's page indicator).
+    let pageAction: ActionSlot<Int>?
+    let cornerRadius: CGFloat
     let updated: (CGFloat, Int) -> Void
+    let interactionUpdated: ((Bool) -> Void)?
     
     public init(
         items: [Item],
         index: Int = 0,
         nextAction: ActionSlot<Void>? = nil,
+        pageAction: ActionSlot<Int>? = nil,
+        cornerRadius: CGFloat = 10.0,
+        interactionUpdated: ((Bool) -> Void)? = nil,
         updated: @escaping (CGFloat, Int) -> Void
     ) {
         self.items = items
         self.index = index
         self.nextAction = nextAction
+        self.pageAction = pageAction
+        self.cornerRadius = cornerRadius
         self.updated = updated
+        self.interactionUpdated = interactionUpdated
     }
     
     public static func ==(lhs: DemoPagerComponent, rhs: DemoPagerComponent) -> Bool {
         if lhs.items != rhs.items {
+            return false
+        }
+        if lhs.cornerRadius != rhs.cornerRadius {
             return false
         }
         return true
@@ -343,7 +356,6 @@ final class DemoPagerComponent: Component {
             self.scrollView.showsVerticalScrollIndicator = false
             self.scrollView.alwaysBounceHorizontal = false
             self.scrollView.bounces = false
-            self.scrollView.layer.cornerRadius = 10.0
             if #available(iOSApplicationExtension 11.0, iOS 11.0, *) {
                 self.scrollView.contentInsetAdjustmentBehavior = .never
             }
@@ -360,6 +372,26 @@ final class DemoPagerComponent: Component {
         }
         
         private var ignoreContentOffsetChange = false
+
+        func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+            self.component?.interactionUpdated?(true)
+        }
+
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate {
+                self.component?.interactionUpdated?(false)
+            }
+        }
+
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            self.component?.interactionUpdated?(false)
+        }
+
+        private var position: CGFloat {
+            let distance = self.scrollView.contentSize.width - self.scrollView.bounds.width
+            return distance > 0.0 ? max(0.0, min(1.0, self.scrollView.contentOffset.x / distance)) : 0.0
+        }
+
         public func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard let component = self.component, !self.ignoreContentOffsetChange else {
                 return
@@ -367,26 +399,44 @@ final class DemoPagerComponent: Component {
 
             self.ignoreContentOffsetChange = true
             let _ = self.update(component: component, availableSize: self.bounds.size, transition: .immediate)
-            component.updated(self.scrollView.contentOffset.x / (self.scrollView.contentSize.width - self.scrollView.frame.width), component.items.count)
+            component.updated(self.position, component.items.count)
             self.ignoreContentOffsetChange = false
         }
         
         func update(component: DemoPagerComponent, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
+            let previousIgnoreContentOffsetChange = self.ignoreContentOffsetChange
+            self.ignoreContentOffsetChange = true
+            defer {
+                self.ignoreContentOffsetChange = previousIgnoreContentOffsetChange
+            }
+            let firstTime = self.component == nil
+            self.component = component
+            self.scrollView.layer.cornerRadius = component.cornerRadius
             var validIds: [AnyHashable] = []
             
             component.nextAction?.connect { [weak self] in
-                if let self {
+                if let self, let component = self.component, component.items.count > 1 {
+                    component.interactionUpdated?(true)
                     var nextContentOffset = self.scrollView.contentOffset
                     nextContentOffset.x += self.scrollView.frame.width
                     if nextContentOffset.x >= self.scrollView.contentSize.width {
                         nextContentOffset.x = 0.0
                     }
                     self.scrollView.contentOffset = nextContentOffset
+                    component.interactionUpdated?(false)
                 }
             }
             
-            let firstTime = self.itemViews.isEmpty
+            component.pageAction?.connect { [weak self] index in
+                if let self, let component = self.component, index >= 0, index < component.items.count, self.scrollView.bounds.width > 0.0 {
+                    component.interactionUpdated?(true)
+                    self.scrollView.contentOffset = CGPoint(x: CGFloat(index) * self.scrollView.bounds.width, y: 0.0)
+                    component.interactionUpdated?(false)
+                }
+            }
             
+            let previousWidth = self.scrollView.bounds.width
+            let previousIndex = previousWidth > 0.0 ? self.scrollView.contentOffset.x / previousWidth : CGFloat(component.index)
             let contentSize = CGSize(width: availableSize.width * CGFloat(component.items.count), height: availableSize.height)
             if self.scrollView.contentSize != contentSize {
                 self.scrollView.contentSize = contentSize
@@ -396,15 +446,10 @@ final class DemoPagerComponent: Component {
                 self.scrollView.frame = scrollFrame
             }
             
-            if firstTime {
-                self.scrollView.contentOffset = CGPoint(x: CGFloat(component.index) * availableSize.width, y: 0.0)
-                var position: CGFloat
-                if self.scrollView.contentSize.width > self.scrollView.frame.width {
-                    position = self.scrollView.contentOffset.x / (self.scrollView.contentSize.width - self.scrollView.frame.width)
-                } else {
-                    position = 0.0
-                }
-                component.updated(position, component.items.count)
+            if firstTime || previousWidth != availableSize.width {
+                let index = max(0.0, min(CGFloat(max(0, component.items.count - 1)), firstTime ? CGFloat(component.index) : previousIndex))
+                self.scrollView.contentOffset = CGPoint(x: index * availableSize.width, y: 0.0)
+                component.updated(self.position, component.items.count)
             }
             let viewportCenter = self.scrollView.contentOffset.x + availableSize.width * 0.5
             
@@ -414,7 +459,7 @@ final class DemoPagerComponent: Component {
                 let isDisplaying = itemFrame.intersects(self.scrollView.bounds)
                                 
                 let centerDelta = itemFrame.midX - viewportCenter
-                let position = centerDelta / (availableSize.width * 0.75)
+                let position = availableSize.width > 0.0 ? centerDelta / (availableSize.width * 0.75) : 0.0
                 
                 i += 1
                 
@@ -450,6 +495,11 @@ final class DemoPagerComponent: Component {
                 )
                 
                 itemView.frame = itemFrame
+                // VoiceOver reads only the page in view; the neighbours kept loaded for swiping are hidden.
+                let isAccessibilityHidden = abs(centerDelta) >= availableSize.width * 0.5
+                if itemView.accessibilityElementsHidden != isAccessibilityHidden {
+                    itemView.accessibilityElementsHidden = isAccessibilityHidden
+                }
             }
             
             var removeIds: [AnyHashable] = []
@@ -519,7 +569,6 @@ private final class DemoSheetContent: CombinedComponent {
     
     final class State: ComponentState {
         private let context: AccountContext
-        var cachedCloseImage: UIImage?
         
         var isPremium: Bool?
         var reactions: [AvailableReactions.Reaction]?
@@ -556,21 +605,10 @@ private final class DemoSheetContent: CombinedComponent {
                 EngineDataMap(accountSpecificStickerOverrides.map(\.messageId).map(TelegramEngine.EngineData.Item.Messages.Message.init))
             )
             
-            let stickersKey: PostboxViewKey = .orderedItemList(id: Namespaces.OrderedItemList.CloudPremiumStickers)
             self.disposable = (combineLatest(
                 queue: Queue.mainQueue(),
                 self.context.engine.stickers.availableReactions(),
-                self.context.account.postbox.combinedView(keys: [stickersKey])
-                |> map { views -> [OrderedItemListEntry]? in
-                    if let view = views.views[stickersKey] as? OrderedItemListView {
-                        return view.items
-                    } else {
-                        return nil
-                    }
-                }
-                |> filter { items in
-                    return items != nil
-                }
+                self.context.engine.data.subscribe(TelegramEngine.EngineData.Item.OrderedLists.ListItems(collectionId: Namespaces.OrderedItemList.CloudPremiumStickers))
                 |> take(1),
                 self.context.engine.data.get(
                     TelegramEngine.EngineData.Item.Peer.Peer(id: self.context.account.peerId),
@@ -604,11 +642,9 @@ private final class DemoSheetContent: CombinedComponent {
                 
                 if let reactions = reactions {
                     var result: [TelegramMediaFile] = []
-                    if let items = items {
-                        for item in items {
-                            if let mediaItem = item.contents.get(RecentMediaItem.self) {
-                                result.append(mediaItem.media._parse())
-                            }
+                    for item in items {
+                        if let mediaItem = item.contents.get(RecentMediaItem.self) {
+                            result.append(mediaItem.media._parse())
                         }
                     }
                     return (reactions.reactions.filter({ $0.isPremium }).map { reaction -> AvailableReactions.Reaction in
@@ -682,10 +718,10 @@ private final class DemoSheetContent: CombinedComponent {
     }
     
     static var body: Body {
-        let closeButton = Child(Button.self)
+        let closeButton = Child(GlassBarButtonComponent.self)
         let background = Child(PremiumGradientBackgroundComponent.self)
         let pager = Child(DemoPagerComponent.self)
-        let button = Child(SolidRoundedButtonComponent.self)
+        let button = Child(ButtonComponent.self)
         let measureText = Child(MultilineTextComponent.self)
         
         return { context in
@@ -695,9 +731,7 @@ private final class DemoSheetContent: CombinedComponent {
             let strings = environment.strings
             
             let state = context.state
-            
-            let sideInset: CGFloat = 16.0 + environment.safeInsets.left
-                    
+                                
             let background = background.update(
                 component: PremiumGradientBackgroundComponent(colors: [
                     UIColor(rgb: 0x0077ff),
@@ -711,15 +745,7 @@ private final class DemoSheetContent: CombinedComponent {
             context.add(background
                 .position(CGPoint(x: context.availableSize.width / 2.0, y: background.size.height / 2.0))
             )
-            
-            let closeImage: UIImage
-            if let image = state.cachedCloseImage {
-                closeImage = image
-            } else {
-                closeImage = generateCloseButtonImage(backgroundColor: .clear, foregroundColor: UIColor(rgb: 0xffffff))!
-                state.cachedCloseImage = closeImage
-            }
-            
+                        
             var isStandalone = false
             if case .other = component.source {
                 isStandalone = true
@@ -1119,6 +1145,66 @@ private final class DemoSheetContent: CombinedComponent {
                     )
                 )
                 
+                availableItems[.copyProtection] = DemoPagerComponent.Item(
+                    AnyComponentWithIdentity(
+                        id: PremiumDemoScreen.Subject.copyProtection,
+                        component: AnyComponent(
+                            PageComponent(
+                                content: AnyComponent(PhoneDemoComponent(
+                                    context: component.context,
+                                    position: .top,
+                                    model: .island,
+                                    videoFile: configuration.videos["pm_noforwards"],
+                                    decoration: .badgeStars
+                                )),
+                                title: strings.Premium_CopyProtection,
+                                text: strings.Premium_CopyProtectionInfo,
+                                textColor: textColor
+                            )
+                        )
+                    )
+                )
+                
+                availableItems[.aiTools] = DemoPagerComponent.Item(
+                    AnyComponentWithIdentity(
+                        id: PremiumDemoScreen.Subject.aiTools,
+                        component: AnyComponent(
+                            PageComponent(
+                                content: AnyComponent(PhoneDemoComponent(
+                                    context: component.context,
+                                    position: .top,
+                                    model: .island,
+                                    videoFile: configuration.videos["ai_compose"],
+                                    decoration: .badgeStars
+                                )),
+                                title: strings.Premium_AiTools,
+                                text: strings.Premium_AiToolsInfo,
+                                textColor: textColor
+                            )
+                        )
+                    )
+                )
+                
+                availableItems[.richText] = DemoPagerComponent.Item(
+                    AnyComponentWithIdentity(
+                        id: PremiumDemoScreen.Subject.richText,
+                        component: AnyComponent(
+                            PageComponent(
+                                content: AnyComponent(PhoneDemoComponent(
+                                    context: component.context,
+                                    position: .top,
+                                    model: .island,
+                                    videoFile: configuration.videos["rich_formatting"],
+                                    decoration: .badgeStars
+                                )),
+                                title: strings.Premium_RichText,
+                                text: strings.Premium_RichTextInfo,
+                                textColor: textColor
+                            )
+                        )
+                    )
+                )
+                
                 let index: Int = 0
                 var items: [DemoPagerComponent.Item] = []
                 if let item = availableItems.first(where: { $0.value.content.id == component.subject as AnyHashable }) {
@@ -1140,38 +1226,30 @@ private final class DemoSheetContent: CombinedComponent {
                     .position(CGPoint(x: context.availableSize.width / 2.0, y: pager.size.height / 2.0))
                 )
             }
-                        
+            
             let closeButton = closeButton.update(
-                component: Button(
-                    content: AnyComponent(ZStack([
-                        AnyComponentWithIdentity(
-                            id: "background",
-                            component: AnyComponent(
-                                BlurredBackgroundComponent(
-                                    color: UIColor(rgb: 0x888888, alpha: 0.1)
-                                )
-                            )
-                        ),
-                        AnyComponentWithIdentity(
-                            id: "icon",
-                            component: AnyComponent(
-                                Image(image: closeImage)
-                            )
-                        ),
-                    ])),
-                    action: { [weak component] in
-                        component?.dismiss()
+                component: GlassBarButtonComponent(
+                    size: CGSize(width: 44.0, height: 44.0),
+                    backgroundColor: UIColor(rgb: 0x7f76f4),
+                    isDark: false,
+                    state: .tintedGlass,
+                    component: AnyComponentWithIdentity(id: "close", component: AnyComponent(
+                        BundleIconComponent(
+                            name: "Navigation/Close",
+                            tintColor: .white
+                        )
+                    )),
+                    action: { _ in
+                        component.dismiss()
                     }
                 ),
-                availableSize: CGSize(width: 30.0, height: 30.0),
+                availableSize: CGSize(width: 44.0, height: 44.0),
                 transition: .immediate
             )
             context.add(closeButton
-                .position(CGPoint(x: context.availableSize.width - environment.safeInsets.left - closeButton.size.width, y: 28.0))
-                .clipsToBounds(true)
-                .cornerRadius(15.0)
+                .position(CGPoint(x: 16.0 + closeButton.size.width / 2.0, y: 16.0 + closeButton.size.height / 2.0))
             )
-                         
+                                                 
             var measuredTextHeight: CGFloat?
             var text: String
             switch component.subject {
@@ -1217,6 +1295,12 @@ private final class DemoSheetContent: CombinedComponent {
                 text = strings.Premium_MessageEffectsInfo
             case .todo:
                 text = strings.Premium_TodoInfo
+            case .copyProtection:
+                text = strings.Premium_CopyProtectionInfo
+            case .aiTools:
+                text = strings.Premium_AiToolsInfo
+            case .richText:
+                text = strings.Premium_RichTextInfo
             default:
                 text = ""
             }
@@ -1303,33 +1387,59 @@ private final class DemoSheetContent: CombinedComponent {
                             buttonAnimationName = "premium_unlock"
                         case .todo:
                             buttonText = strings.Premium_PaidMessages_Proceed
+                        case .copyProtection:
+                            buttonText = strings.Premium_PaidMessages_Proceed
+                        case .aiTools:
+                            buttonText = strings.Premium_PaidMessages_Proceed
+                        case .richText:
+                            buttonText = strings.Premium_PaidMessages_Proceed
                         default:
                             buttonText = strings.Common_OK
                     }
                 }
             }
             
+            let bottomInsets = ContainerViewLayout.concentricInsets(bottomInset: environment.safeInsets.bottom, innerDiameter: 52.0, sideInset: 30.0)
+            let premiumGradientColors = [
+                UIColor(rgb: 0x0077ff),
+                UIColor(rgb: 0x6b93ff),
+                UIColor(rgb: 0x8878ff),
+                UIColor(rgb: 0xe46ace)
+            ]
+            var buttonTitle: [AnyComponentWithIdentity<Empty>] = []
+            buttonTitle.append(AnyComponentWithIdentity(id: 0, component: AnyComponent(ButtonTextContentComponent(
+                text: buttonText,
+                badge: 0,
+                textColor: .white,
+                badgeBackground: .white,
+                badgeForeground: premiumGradientColors[0]
+            ))))
+            if isStandalone, let buttonAnimationName {
+                buttonTitle.append(AnyComponentWithIdentity(id: 1, component: AnyComponent(LottieComponent(
+                    content: LottieComponent.AppBundleContent(name: buttonAnimationName),
+                    color: .white,
+                    startingPosition: .begin,
+                    size: CGSize(width: 30.0, height: 30.0),
+                    loop: true
+                ))))
+            }
             let button = button.update(
-                component: SolidRoundedButtonComponent(
-                    title: buttonText,
-                    theme: SolidRoundedButtonComponent.Theme(
-                        backgroundColor: .black,
-                        backgroundColors: [
-                            UIColor(rgb: 0x0077ff),
-                            UIColor(rgb: 0x6b93ff),
-                            UIColor(rgb: 0x8878ff),
-                            UIColor(rgb: 0xe46ace)
-                        ],
-                        foregroundColor: .white
+                component: ButtonComponent(
+                    background: ButtonComponent.Background(
+                        style: .glass,
+                        color: premiumGradientColors[0],
+                        foreground: .white,
+                        pressedColor: premiumGradientColors[0],
+                        isShimmering: state.isPremium != true,
+                        gradient: ButtonComponent.Background.Gradient(
+                            colors: premiumGradientColors,
+                            animation: .horizontalShift(duration: 4.5)
+                        )
                     ),
-                    font: .bold,
-                    fontSize: 17.0,
-                    height: 50.0,
-                    cornerRadius: 11.0,
-                    gloss: state.isPremium != true,
-                    animationName: isStandalone ? buttonAnimationName : nil,
-                    iconPosition: .right,
-                    iconSpacing: 4.0,
+                    content: AnyComponentWithIdentity(
+                        id: AnyHashable("\(buttonText)-\(isStandalone ? buttonAnimationName ?? "" : "")"),
+                        component: AnyComponent(HStack(buttonTitle, spacing: 4.0))
+                    ),
                     action: { [weak component, weak state] in
                         guard let component = component else {
                             return
@@ -1340,7 +1450,7 @@ private final class DemoSheetContent: CombinedComponent {
                         }
                     }
                 ),
-                availableSize: CGSize(width: context.availableSize.width - sideInset * 2.0, height: 50.0),
+                availableSize: CGSize(width: context.availableSize.width - bottomInsets.left - bottomInsets.right, height: 52.0),
                 transition: context.transition
             )
         
@@ -1358,19 +1468,12 @@ private final class DemoSheetContent: CombinedComponent {
                 }
             }
               
-            let buttonFrame = CGRect(origin: CGPoint(x: sideInset, y: contentHeight + 20.0), size: button.size)
+            let buttonFrame = CGRect(origin: CGPoint(x: bottomInsets.left, y: contentHeight + 20.0), size: button.size)
             context.add(button
                 .position(CGPoint(x: buttonFrame.midX, y: buttonFrame.midY))
             )
-        
-            let bottomPanelPadding: CGFloat = 12.0
-            let bottomInset: CGFloat
-            if case .regular = environment.metrics.widthClass {
-                bottomInset = bottomPanelPadding
-            } else {
-                bottomInset = environment.safeInsets.bottom > 0.0 ? environment.safeInsets.bottom + 5.0 : bottomPanelPadding
-            }
-            return CGSize(width: context.availableSize.width, height: buttonFrame.maxY + bottomInset)
+            
+            return CGSize(width: context.availableSize.width, height: buttonFrame.maxY + bottomInsets.bottom)
         }
     }
 }
@@ -1428,6 +1531,7 @@ private final class DemoSheetComponent: CombinedComponent {
                             })
                         }
                     )),
+                    style: .glass,
                     backgroundColor: .color(environment.theme.actionSheet.opaqueItemBackgroundColor),
                     followContentSizeChanges: context.component.source == .other,
                     animateOut: animateOut
@@ -1435,8 +1539,10 @@ private final class DemoSheetComponent: CombinedComponent {
                 environment: {
                     environment
                     SheetComponentEnvironment(
+                        metrics: environment.metrics,
+                        deviceMetrics: environment.deviceMetrics,
                         isDisplaying: environment.value.isVisible,
-                        isCentered: environment.metrics.widthClass == .regular,
+                        isCentered: environment.presentsFloatingPanels,
                         hasInputHeight: !environment.inputHeight.isZero,
                         regularMetricsSize: nil,
                         dismiss: { animated in
@@ -1493,6 +1599,9 @@ public class PremiumDemoScreen: ViewControllerComponentContainer {
         case folderTags
         case messageEffects
         case todo
+        case copyProtection
+        case aiTools
+        case richText
         
         case businessLocation
         case businessHours
@@ -1553,6 +1662,12 @@ public class PremiumDemoScreen: ViewControllerComponentContainer {
                 return .messageEffects
             case .todo:
                 return .todo
+            case .copyProtection:
+                return .copyProtection
+            case .aiTools:
+                return .aiTools
+            case .richText:
+                return .richText
             case .businessLocation:
                 return .businessLocation
             case .businessHours:
@@ -1593,6 +1708,8 @@ public class PremiumDemoScreen: ViewControllerComponentContainer {
         self.supportedOrientations = ViewControllerSupportedOrientations(regularSize: .all, compactSize: .portrait)
         
         self.navigationPresentation = .flatModal
+        // VoiceOver reads only the sheet while it shows (it is presented over the screen that opened it).
+        self.blocksBackgroundWhenInOverlay = true
     }
     
     required public init(coder aDecoder: NSCoder) {

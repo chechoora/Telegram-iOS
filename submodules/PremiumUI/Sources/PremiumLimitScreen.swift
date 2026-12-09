@@ -13,6 +13,8 @@ import SheetComponent
 import MultilineTextComponent
 import BundleIconComponent
 import SolidRoundedButtonComponent
+import ButtonComponent
+import LottieComponent
 import Markdown
 import BalancedTextComponent
 import ConfettiEffect
@@ -20,6 +22,7 @@ import AvatarNode
 import TextFormat
 import RoundedRectWithTailPath
 import PremiumPeerShortcutComponent
+import GlassBarButtonComponent
 
 func generateCloseButtonImage(backgroundColor: UIColor, foregroundColor: UIColor) -> UIImage? {
     return generateImage(CGSize(width: 30.0, height: 30.0), contextGenerator: { size, context in
@@ -177,7 +180,7 @@ public class PremiumLimitDisplayComponent: Component {
         override init(frame: CGRect) {
             self.container = UIView()
             self.container.clipsToBounds = true
-            self.container.layer.cornerRadius = 6.0
+            self.container.layer.cornerRadius = 15.0
             
             self.inactiveBackground = SimpleLayer()
             
@@ -201,6 +204,8 @@ public class PremiumLimitDisplayComponent: Component {
             
             self.badgeIcon = UIImageView()
             self.badgeIcon.contentMode = .center
+            // The badge's icon illustrates the count beside it, which is read.
+            self.badgeIcon.accessibilityElementsHidden = true
                         
             self.badgeLabel = BadgeLabelView()
             let _ = self.badgeLabel.update(value: "0", suffix: nil, transition: .immediate)
@@ -447,6 +452,34 @@ public class PremiumLimitDisplayComponent: Component {
                     }
                     view.frame = CGRect(origin: CGPoint(x: activityPosition - 12.0 - inactiveValueSize.width, y: floorToScreenPixels((lineHeight - inactiveValueSize.height) / 2.0)), size: inactiveValueSize)
                 }
+                                
+                let activeValueSize = self.activeValueLabel.update(
+                    transition: .immediate,
+                    component: AnyComponent(
+                        MultilineTextComponent(
+                            text: .plain(
+                                NSAttributedString(
+                                    string: component.activeValue,
+                                    font: Font.semibold(15.0),
+                                    textColor: rightTextColor
+                                )
+                            )
+                        )
+                    ),
+                    environment: {},
+                    containerSize: availableSize
+                )
+                let activeValueLabelFrame = CGRect(origin: CGPoint(x: containerFrame.width - 12.0 - activeValueSize.width, y: floorToScreenPixels((lineHeight - activeValueSize.height) / 2.0)), size: activeValueSize)
+                if let view = self.activeValueLabel.view {
+                    if view.superview == nil {
+                        self.container.addSubview(view)
+                        
+                        if component.invertProgress {
+                            self.container.bringSubviewToFront(self.activeContainer)
+                        }
+                    }
+                    view.frame = activeValueLabelFrame
+                }
                 
                 let activeTitleSize = self.activeTitleLabel.update(
                     transition: .immediate,
@@ -469,33 +502,12 @@ public class PremiumLimitDisplayComponent: Component {
                         self.container.addSubview(view)
                     }
                     view.frame = CGRect(origin: CGPoint(x: activityPosition + 12.0, y: floorToScreenPixels((lineHeight - activeTitleSize.height) / 2.0)), size: activeTitleSize)
-                }
-                
-                let activeValueSize = self.activeValueLabel.update(
-                    transition: .immediate,
-                    component: AnyComponent(
-                        MultilineTextComponent(
-                            text: .plain(
-                                NSAttributedString(
-                                    string: component.activeValue,
-                                    font: Font.semibold(15.0),
-                                    textColor: rightTextColor
-                                )
-                            )
-                        )
-                    ),
-                    environment: {},
-                    containerSize: availableSize
-                )
-                if let view = self.activeValueLabel.view {
-                    if view.superview == nil {
-                        self.container.addSubview(view)
-                        
-                        if component.invertProgress {
-                            self.container.bringSubviewToFront(self.activeContainer)
-                        }
+                    
+                    if view.frame.maxX > activeValueLabelFrame.minX - 8.0 {
+                        view.alpha = 0.0
+                    } else {
+                        view.alpha = 1.0
                     }
-                    view.frame = CGRect(origin: CGPoint(x: containerFrame.width - 12.0 - activeValueSize.width, y: floorToScreenPixels((lineHeight - activeValueSize.height) / 2.0)), size: activeValueSize)
                 }
             }
                         
@@ -514,7 +526,7 @@ public class PremiumLimitDisplayComponent: Component {
                     progressTransition.setFrame(layer: self.activeBackground, frame: CGRect(origin: CGPoint(x: -activityPosition, y: 0.0), size: CGSize(width: containerFrame.width * 1.35, height: lineHeight)))
                 }
                 if self.activeBackground.animation(forKey: "movement") == nil {
-                    self.activeBackground.position = CGPoint(x: -self.activeContainer.frame.width * 0.35, y: lineHeight / 2.0)
+                    self.activeBackground.position = CGPoint(x: -self.activeContainer.frame.width * 0.35, y: 0.0)
                 }
             }
             
@@ -783,7 +795,6 @@ private final class LimitSheetContent: CombinedComponent {
         
         var myBoostCount: Int32 = 0
         
-        var cachedCloseImage: (UIImage, PresentationTheme)?
         var cachedChevronImage: (UIImage, PresentationTheme)?
         
         init(context: AccountContext, subject: PremiumLimitScreen.Subject) {
@@ -819,15 +830,15 @@ private final class LimitSheetContent: CombinedComponent {
     }
     
     static var body: Body {
-        let closeButton = Child(Button.self)
+        let closeButton = Child(GlassBarButtonComponent.self)
         let title = Child(MultilineTextComponent.self)
         let text = Child(BalancedTextComponent.self)
         let alternateText = Child(List<Empty>.self)
         let limit = Child(PremiumLimitDisplayComponent.self)
         let linkButton = Child(SolidRoundedButtonComponent.self)
-        let button = Child(SolidRoundedButtonComponent.self)
+        let button = Child(ButtonComponent.self)
         let peerShortcut = Child(Button.self)
-        let statsButton = Child(Button.self)
+        let statsButton = Child(GlassBarButtonComponent.self)
         
         let orLeftLine = Child(Rectangle.self)
         let orRightLine = Child(Rectangle.self)
@@ -854,27 +865,29 @@ private final class LimitSheetContent: CombinedComponent {
             let sideInset: CGFloat = 16.0 + environment.safeInsets.left
             let textSideInset: CGFloat = 32.0 + environment.safeInsets.left
             
-            let closeImage: UIImage
-            if let (image, theme) = state.cachedCloseImage, theme === environment.theme {
-                closeImage = image
-            } else {
-                closeImage = generateCloseButtonImage(backgroundColor: UIColor(rgb: 0x808084, alpha: 0.1), foregroundColor: theme.actionSheet.inputClearButtonColor)!
-                state.cachedCloseImage = (closeImage, theme)
-            }
-            
+
             let closeButton = closeButton.update(
-                component: Button(
-                    content: AnyComponent(Image(image: closeImage)),
-                    action: { [weak component] in
-                        component?.dismiss()
-                        component?.cancel()
+                component: GlassBarButtonComponent(
+                    size: CGSize(width: 44.0, height: 44.0),
+                    backgroundColor: nil,
+                    isDark: theme.overallDarkAppearance,
+                    state: .glass,
+                    component: AnyComponentWithIdentity(id: "close", component: AnyComponent(
+                        BundleIconComponent(
+                            name: "Navigation/Close",
+                            tintColor: theme.chat.inputPanel.panelControlColor
+                        )
+                    )),
+                    action: { _ in
+                        component.dismiss()
+                        component.cancel()
                     }
                 ),
-                availableSize: CGSize(width: 30.0, height: 30.0),
+                availableSize: CGSize(width: 44.0, height: 44.0),
                 transition: .immediate
             )
             context.add(closeButton
-                .position(CGPoint(x: context.availableSize.width - environment.safeInsets.left - closeButton.size.width, y: 28.0))
+                .position(CGPoint(x: 16.0 + closeButton.size.width / 2.0, y: 16.0 + closeButton.size.height / 2.0))
             )
             
             var boostUpdated = false
@@ -1190,25 +1203,29 @@ private final class LimitSheetContent: CombinedComponent {
                 if let _ = link, let openStats = component.openStats {
                     let _ = openStats
                     let statsButton = statsButton.update(
-                        component: Button(
-                            content: AnyComponent(
+                        component: GlassBarButtonComponent(
+                            size: CGSize(width: 44.0, height: 44.0),
+                            backgroundColor: nil,
+                            isDark: theme.overallDarkAppearance,
+                            state: .glass,
+                            component: AnyComponentWithIdentity(id: "stats", component: AnyComponent(
                                 BundleIconComponent(
                                     name: "Premium/Stats",
-                                    tintColor: environment.theme.list.itemAccentColor
+                                    tintColor: theme.chat.inputPanel.panelControlColor
                                 )
-                            ),
-                            action: {
+                            )),
+                            action: { _ in
                                 component.dismiss()
                                 Queue.mainQueue().after(0.35) {
                                     openStats()
                                 }
                             }
-                        ).minSize(CGSize(width: 44.0, height: 44.0)),
-                        availableSize: context.availableSize,
+                        ),
+                        availableSize: CGSize(width: 44.0, height: 44.0),
                         transition: .immediate
                     )
                     context.add(statsButton
-                        .position(CGPoint(x: 31.0, y: 28.0))
+                        .position(CGPoint(x: context.availableSize.width - 16.0 - statsButton.size.width / 2.0, y: 16.0 + statsButton.size.height / 2.0))
                     )
                 }
                 
@@ -1394,17 +1411,6 @@ private final class LimitSheetContent: CombinedComponent {
                         availableSize: CGSize(width: context.availableSize.width - textSideInset * 2.0, height: context.availableSize.height),
                         transition: .immediate
                     )
-                    
-//                    alternateTextChild = alternateText.update(
-//                        component: BalancedTextComponent(
-//                            text: .markdown(text: string, attributes: markdownAttributes),
-//                            horizontalAlignment: .center,
-//                            maximumNumberOfLines: 0,
-//                            lineSpacing: 0.1
-//                        ),
-//                        availableSize: CGSize(width: context.availableSize.width - textSideInset * 2.0, height: context.availableSize.height),
-//                        transition: .immediate
-//                    )
                 } else {
                     textChild = text.update(
                         component: BalancedTextComponent(
@@ -1456,22 +1462,46 @@ private final class LimitSheetContent: CombinedComponent {
                 }
                             
                 let isIncreaseButton = !reachedMaximumLimit && !isPremiumDisabled
+                
+                let bottomInsets = ContainerViewLayout.concentricInsets(bottomInset: environment.safeInsets.bottom, innerDiameter: 52.0, sideInset: 30.0)
+                let buttonTitle = actionButtonText ?? (isIncreaseButton ? strings.Premium_IncreaseLimit : strings.Common_OK)
+                var buttonContentItems: [AnyComponentWithIdentity<Empty>] = []
+                if let buttonIconName {
+                    buttonContentItems.append(AnyComponentWithIdentity(id: "icon", component: AnyComponent(BundleIconComponent(
+                        name: buttonIconName,
+                        tintColor: .white
+                    ))))
+                }
+                buttonContentItems.append(AnyComponentWithIdentity(id: "title", component: AnyComponent(ButtonTextContentComponent(
+                    text: buttonTitle,
+                    badge: 0,
+                    textColor: .white,
+                    badgeBackground: .white,
+                    badgeForeground: buttonGradientColors[0]
+                ))))
+                if buttonIconName == nil, isIncreaseButton, let buttonAnimationName {
+                    buttonContentItems.append(AnyComponentWithIdentity(id: "animation", component: AnyComponent(LottieComponent(
+                        content: LottieComponent.AppBundleContent(name: buttonAnimationName),
+                        color: .white,
+                        startingPosition: .begin,
+                        size: CGSize(width: 30.0, height: 30.0),
+                        loop: true
+                    ))))
+                }
                 let button = button.update(
-                    component: SolidRoundedButtonComponent(
-                        title: actionButtonText ?? (isIncreaseButton ? strings.Premium_IncreaseLimit : strings.Common_OK),
-                        theme: SolidRoundedButtonComponent.Theme(
-                            backgroundColor: .black,
-                            backgroundColors: buttonGradientColors,
-                            foregroundColor: .white
+                    component: ButtonComponent(
+                        background: ButtonComponent.Background(
+                            style: .glass,
+                            color: buttonGradientColors[0],
+                            foreground: .white,
+                            pressedColor: buttonGradientColors[0],
+                            isShimmering: isIncreaseButton && actionButtonHasGloss,
+                            gradient: ButtonComponent.Background.Gradient(colors: buttonGradientColors)
                         ),
-                        font: .bold,
-                        fontSize: 17.0,
-                        height: 50.0,
-                        cornerRadius: 10.0,
-                        gloss: isIncreaseButton && actionButtonHasGloss,
-                        iconName: buttonIconName,
-                        animationName: isIncreaseButton ? buttonAnimationName : nil,
-                        iconPosition: buttonIconName != nil ? .left : .right,
+                        content: AnyComponentWithIdentity(
+                            id: AnyHashable("\(buttonTitle)-\(buttonIconName ?? "")-\(isIncreaseButton ? buttonAnimationName ?? "" : "")"),
+                            component: AnyComponent(HStack(buttonContentItems, spacing: 4.0))
+                        ),
                         action: {
                             if isIncreaseButton {
                                 if component.action() {
@@ -1482,7 +1512,7 @@ private final class LimitSheetContent: CombinedComponent {
                             }
                         }
                     ),
-                    availableSize: CGSize(width: context.availableSize.width - sideInset * 2.0, height: 50.0),
+                    availableSize: CGSize(width: context.availableSize.width - bottomInsets.left - bottomInsets.right, height: 52.0),
                     transition: context.transition
                 )
                 
@@ -1501,20 +1531,20 @@ private final class LimitSheetContent: CombinedComponent {
                                 ),
                                 font: .regular,
                                 fontSize: 17.0,
-                                height: 50.0,
-                                cornerRadius: 10.0,
+                                height: 52.0,
+                                cornerRadius: 26.0,
                                 action: {
                                     if component.action() {
                                         component.dismiss()
                                     }
                                 }
                             ),
-                            availableSize: CGSize(width: context.availableSize.width - sideInset * 2.0, height: 50.0),
+                            availableSize: CGSize(width: context.availableSize.width - bottomInsets.left - bottomInsets.right, height: 52.0),
                             transition: context.transition
                         )
                         buttonOffset += 66.0
                         
-                        let linkFrame = CGRect(origin: CGPoint(x: sideInset, y: textOffset + (textChild?.size ?? .zero).height + 24.0), size: linkButton.size)
+                        let linkFrame = CGRect(origin: CGPoint(x: bottomInsets.left, y: textOffset + (textChild?.size ?? .zero).height + 24.0), size: linkButton.size)
                         context.add(linkButton
                             .position(CGPoint(x: linkFrame.midX, y: linkFrame.midY))
                         )
@@ -1525,7 +1555,7 @@ private final class LimitSheetContent: CombinedComponent {
                 }
                 
                 context.add(title
-                    .position(CGPoint(x: context.availableSize.width / 2.0, y: 28.0))
+                    .position(CGPoint(x: context.availableSize.width / 2.0, y: 38.0))
                 )
                 
                 var textSize: CGSize
@@ -1594,7 +1624,7 @@ private final class LimitSheetContent: CombinedComponent {
                     .position(CGPoint(x: context.availableSize.width / 2.0, y: limit.size.height / 2.0 + 44.0 + topOffset))
                 )
                 
-                let buttonFrame = CGRect(origin: CGPoint(x: sideInset, y: textOffset + ceil(textSize.height / 2.0) + buttonOffset + 24.0), size: button.size)
+                let buttonFrame = CGRect(origin: CGPoint(x: bottomInsets.left, y: textOffset + ceil(textSize.height / 2.0) + buttonOffset + 24.0), size: button.size)
                 context.add(button
                     .position(CGPoint(x: buttonFrame.midX, y: buttonFrame.midY))
                 )
@@ -1662,7 +1692,7 @@ private final class LimitSheetContent: CombinedComponent {
                     additionalContentHeight += giftText.size.height + 50.0
                 }
             
-                contentSize = CGSize(width: context.availableSize.width, height: buttonFrame.maxY + additionalContentHeight + 5.0 + environment.safeInsets.bottom)
+                contentSize = CGSize(width: context.availableSize.width, height: buttonFrame.maxY + additionalContentHeight + bottomInsets.bottom)
             } else {
                 var height: CGFloat = 351.0
                 if isPremiumDisabled {
@@ -1760,6 +1790,7 @@ private final class LimitSheetComponent: CombinedComponent {
                         openStats: context.component.openStats,
                         openGift: context.component.openGift
                     )),
+                    style: .glass,
                     backgroundColor: .color(environment.theme.actionSheet.opaqueItemBackgroundColor),
                     followContentSizeChanges: true,
                     externalState: sheetExternalState,
@@ -1768,8 +1799,10 @@ private final class LimitSheetComponent: CombinedComponent {
                 environment: {
                     environment
                     SheetComponentEnvironment(
+                        metrics: environment.metrics,
+                        deviceMetrics: environment.deviceMetrics,
                         isDisplaying: environment.value.isVisible,
-                        isCentered: environment.metrics.widthClass == .regular,
+                        isCentered: environment.presentsFloatingPanels,
                         hasInputHeight: !environment.inputHeight.isZero,
                         regularMetricsSize: CGSize(width: 430.0, height: 900.0),
                         dismiss: { animated in
@@ -1802,11 +1835,14 @@ private final class LimitSheetComponent: CombinedComponent {
                     deviceMetrics: environment.deviceMetrics,
                     intrinsicInsets: UIEdgeInsets(top: 0.0, left: 0.0, bottom: max(environment.safeInsets.bottom, sheetExternalState.contentHeight), right: 0.0),
                     safeInsets: UIEdgeInsets(top: 0.0, left: environment.safeInsets.left, bottom: 0.0, right: environment.safeInsets.right),
+                    reservedCorners: environment.reservedCorners,
+                    division: nil,
                     additionalInsets: .zero,
-                    statusBarHeight: environment.statusBarHeight,
+                    statusBarHeight: environment.fullStatusBarHeight,
                     inputHeight: nil,
                     inputHeightIsInteractivellyChanging: false,
-                    inVoiceOver: false
+                    inVoiceOver: false,
+                    presentedInFormSheet: false
                 )
                 controller.presentationContext.containerLayoutUpdated(layout, transition: context.transition.containedViewLayoutTransition)
             }

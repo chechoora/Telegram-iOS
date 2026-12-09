@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import Display
 import ComponentFlow
+import GlassBackgroundComponent
 import SwiftSignalKit
 import TelegramCore
 import TelegramPresentationData
@@ -11,20 +12,53 @@ import MultilineTextComponent
 import MultilineTextWithEntitiesComponent
 import EmojiTextAttachmentView
 import TextFormat
+import TelegramStringFormatting
 import ItemShimmeringLoadingComponent
 import AvatarNode
 import PeerInfoCoverComponent
 import Markdown
 import CheckNode
 import BundleIconComponent
+import AnimatedTextComponent
+import LottieBinding
+import GZip
+
+private func renderLastAnimationFrame(path: String, size: CGSize) -> UIImage? {
+    guard var data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+        return nil
+    }
+    if let unpackedData = TGGUnzipData(data, 5 * 1024 * 1024) {
+        data = unpackedData
+    }
+    guard let instance = makeLottieInstance(data: data, fitzModifier: .none, colorReplacements: nil), instance.frameCount > 0 else {
+        return nil
+    }
+    guard let context = DrawingContext(size: size, scale: 1.0, opaque: false, clear: true) else {
+        return nil
+    }
+    instance.renderFrame(with: instance.frameCount - 1, into: context.bytes.assumingMemoryBound(to: UInt8.self), width: Int32(context.scaledSize.width), height: Int32(context.scaledSize.height), bytesPerRow: Int32(context.bytesPerRow))
+    return context.generateImage()
+}
 
 public final class GiftItemComponent: Component {
+    public enum Style {
+        case glass
+        case legacy
+    }
+    
     public enum Subject: Equatable {
         case premium(months: Int32, price: String)
         case starGift(gift: StarGift.Gift, price: String)
         case uniqueGift(gift: StarGift.UniqueGift, price: String?)
+        case auction(gift: StarGift.Gift, endTime: Int32)
+        case preview(attributes: [StarGift.UniqueGift.Attribute], rarity: StarGift.UniqueGift.Attribute.Rarity?)
     }
     
+    public enum SelectionStyle: Equatable {
+        case inner
+        case trimmedBackground(color: UIColor)
+    }
+
     public struct Ribbon: Equatable {
         public enum Color: Equatable {
             case red
@@ -134,9 +168,14 @@ public final class GiftItemComponent: Component {
         case preview
         case grid
         case select
+        case buttonIcon
+        case tableIcon
+        case header
+        case upgradePreview
     }
     
     let context: AccountContext
+    let style: Style
     let theme: PresentationTheme
     let strings: PresentationStrings
     let peer: GiftItemComponent.Peer?
@@ -146,19 +185,40 @@ public final class GiftItemComponent: Component {
     let label: String?
     let ribbon: Ribbon?
     let outline: Outline?
+    let badge: String?
     let resellPrice: Int64?
+    let resellPriceCurrency: CurrencyAmount.Currency
     let isLoading: Bool
     let isHidden: Bool
     let isSoldOut: Bool
     let isSelected: Bool
     let isPinned: Bool
     let isEditing: Bool
+    let isDateLocked: Bool
+    let isPlaceholder: Bool
+    let animateChanges: Bool
     let mode: Mode
+    let cornerRadius: CGFloat?
+    let allowAnimations: Bool
+    let showsLastAnimationFrame: Bool
+    let selectionStyle: SelectionStyle
+    /// The colours that follow the theme animate through the update's transition (a theme update that must not
+    /// cross-fade: Profile v2's look switch): the cell's background, the ribbon outline's colour (its image drawn white,
+    /// its layer tinted); the ribbon is drawn again only when its colours change, the avatar draws with `baseTheme`.
+    /// Off: as it always drew.
+    let tintsColors: Bool
+    /// With `tintsColors`: the theme every look derives from, for the sender's avatar (a new theme object reloads it).
+    let baseTheme: PresentationTheme?
+    /// Profile v2's Gifts tab (the user, 2026-11-16: "Сделай эти блоки стеклянными, как кнопки цветные в iOS 27"): the
+    /// cell's background is glass, tinted with a collectible's backdrop (its pattern stays, on the glass) or, for a plain
+    /// gift, lightly with the card colour. Off: the flat background, as it always drew.
+    let glassBackground: Bool
     let action: (() -> Void)?
     let contextAction: ((UIView, ContextGesture) -> Void)?
-    
+
     public init(
         context: AccountContext,
+        style: Style = .legacy,
         theme: PresentationTheme,
         strings: PresentationStrings,
         peer: GiftItemComponent.Peer? = nil,
@@ -168,18 +228,34 @@ public final class GiftItemComponent: Component {
         label: String? = nil,
         ribbon: Ribbon? = nil,
         outline: Outline? = nil,
+        badge: String? = nil,
         resellPrice: Int64? = nil,
+        resellPriceCurrency: CurrencyAmount.Currency = .stars,
         isLoading: Bool = false,
         isHidden: Bool = false,
         isSoldOut: Bool = false,
         isSelected: Bool = false,
         isPinned: Bool = false,
         isEditing: Bool = false,
+        isDateLocked: Bool = false,
+        isPlaceholder: Bool = false,
+        animateChanges: Bool = false,
         mode: Mode = .generic,
+        cornerRadius: CGFloat? = nil,
+        allowAnimations: Bool = true,
+        showsLastAnimationFrame: Bool = false,
+        selectionStyle: SelectionStyle = .inner,
+        tintsColors: Bool = false,
+        baseTheme: PresentationTheme? = nil,
+        glassBackground: Bool = false,
         action: (() -> Void)? = nil,
         contextAction: ((UIView, ContextGesture) -> Void)? = nil
     ) {
+        self.tintsColors = tintsColors
+        self.baseTheme = baseTheme
+        self.glassBackground = glassBackground
         self.context = context
+        self.style = style
         self.theme = theme
         self.strings = strings
         self.peer = peer
@@ -189,20 +265,41 @@ public final class GiftItemComponent: Component {
         self.label = label
         self.ribbon = ribbon
         self.outline = outline
+        self.badge = badge
         self.resellPrice = resellPrice
+        self.resellPriceCurrency = resellPriceCurrency
         self.isLoading = isLoading
         self.isHidden = isHidden
         self.isSoldOut = isSoldOut
         self.isSelected = isSelected
         self.isPinned = isPinned
         self.isEditing = isEditing
+        self.isDateLocked = isDateLocked
+        self.isPlaceholder = isPlaceholder
+        self.animateChanges = animateChanges
         self.mode = mode
+        self.cornerRadius = cornerRadius
+        self.selectionStyle = selectionStyle
+        self.allowAnimations = allowAnimations
+        self.showsLastAnimationFrame = showsLastAnimationFrame
         self.action = action
         self.contextAction = contextAction
     }
 
     public static func ==(lhs: GiftItemComponent, rhs: GiftItemComponent) -> Bool {
         if lhs.context !== rhs.context {
+            return false
+        }
+        if lhs.tintsColors != rhs.tintsColors {
+            return false
+        }
+        if lhs.baseTheme !== rhs.baseTheme {
+            return false
+        }
+        if lhs.glassBackground != rhs.glassBackground {
+            return false
+        }
+        if lhs.style != rhs.style {
             return false
         }
         if lhs.theme !== rhs.theme {
@@ -232,7 +329,13 @@ public final class GiftItemComponent: Component {
         if lhs.outline != rhs.outline {
             return false
         }
+        if lhs.badge != rhs.badge {
+            return false
+        }
         if lhs.resellPrice != rhs.resellPrice {
+            return false
+        }
+        if lhs.resellPriceCurrency != rhs.resellPriceCurrency {
             return false
         }
         if lhs.isLoading != rhs.isLoading {
@@ -253,7 +356,28 @@ public final class GiftItemComponent: Component {
         if lhs.isEditing != rhs.isEditing {
             return false
         }
+        if lhs.isDateLocked != rhs.isDateLocked {
+            return false
+        }
+        if lhs.isPlaceholder != rhs.isPlaceholder {
+            return false
+        }
+        if lhs.animateChanges != rhs.animateChanges {
+            return false
+        }
         if lhs.mode != rhs.mode {
+            return false
+        }
+        if lhs.cornerRadius != rhs.cornerRadius {
+            return false
+        }
+        if lhs.allowAnimations != rhs.allowAnimations {
+            return false
+        }
+        if lhs.showsLastAnimationFrame != rhs.showsLastAnimationFrame {
+            return false
+        }
+        if lhs.selectionStyle != rhs.selectionStyle {
             return false
         }
         if (lhs.contextAction == nil) != (rhs.contextAction == nil) {
@@ -268,7 +392,9 @@ public final class GiftItemComponent: Component {
         
         private let containerButton = HighlightTrackingButton()
         
-        private let backgroundLayer = SimpleLayer()
+        public let backgroundLayer = SimpleLayer()
+        /// `glassBackground`: the glass under everything, the background layer clear above it.
+        private var glassView: GlassBackgroundView?
         private var loadingBackground: ComponentView<Empty>?
         
         private let patternView = ComponentView<Empty>()
@@ -279,17 +405,96 @@ public final class GiftItemComponent: Component {
         private let button = ComponentView<Empty>()
         private let label = ComponentView<Empty>()
         private let ton = ComponentView<Empty>()
+        
+        private let badgeText = ComponentView<Empty>()
+        private let badgeBackground = ComponentView<Empty>()
        
         private let ribbonOutline = UIImageView()
+        /// `tintsColors`: the ribbon outline's layer holds a tint set here (a multiply colour is opaque white until set).
+        private var ribbonOutlineHasTint = false
         private let ribbon = UIImageView()
+        /// `tintsColors`: the colours the ribbon's image was drawn in.
+        private var ribbonImageColors: [UIColor]?
         private let ribbonText = ComponentView<Empty>()
         
         private var animationLayer: InlineStickerItemLayer?
+        private var lastFrameLayer: SimpleLayer?
+        private let lastFrameDisposable = MetaDisposable()
+        private var modelHidden = false
+
+        public func setModelHidden(_ hidden: Bool) {
+            self.modelHidden = hidden
+            self.animationLayer?.isHidden = hidden
+            self.lastFrameLayer?.isHidden = hidden
+        }
+
+        private func updateBackgroundTrim(isTrimmed: Bool, backgroundSize: CGSize, cornerRadius: CGFloat, inset: CGFloat, animated: Bool) {
+            let wasTrimmed = self.isBackgroundTrimmed
+            self.isBackgroundTrimmed = isTrimmed
+            let bounds = CGRect(origin: CGPoint(), size: backgroundSize)
+            let fullPath = CGPath(roundedRect: bounds, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+            let trimmedPath = CGPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), cornerWidth: max(0.0, cornerRadius - inset), cornerHeight: max(0.0, cornerRadius - inset), transform: nil)
+            let path = isTrimmed ? trimmedPath : fullPath
+
+            var targets: [(CALayer, CAShapeLayer)] = []
+            let backgroundMask: CAShapeLayer
+            if let current = self.backgroundTrimMask {
+                backgroundMask = current
+            } else {
+                backgroundMask = CAShapeLayer()
+                self.backgroundTrimMask = backgroundMask
+                self.backgroundLayer.mask = backgroundMask
+            }
+            targets.append((self.backgroundLayer, backgroundMask))
+            if let patternView = self.patternView.view {
+                let patternMask: CAShapeLayer
+                if let current = self.patternTrimMask {
+                    patternMask = current
+                } else {
+                    patternMask = CAShapeLayer()
+                    self.patternTrimMask = patternMask
+                    patternView.layer.mask = patternMask
+                }
+                targets.append((patternView.layer, patternMask))
+            }
+            for (_, mask) in targets {
+                let previousPath = mask.presentation()?.path ?? mask.path
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                mask.frame = bounds
+                mask.path = path
+                CATransaction.commit()
+                if animated, wasTrimmed != isTrimmed, let previousPath {
+                    mask.animate(from: previousPath, to: path, keyPath: "path", timingFunction: CAMediaTimingFunctionName.easeInEaseOut.rawValue, duration: 0.2)
+                }
+            }
+        }
+
+        public func playModelOnce() {
+            self.animationLayer?.playOnce()
+        }
+
+        public func setModelTransform(_ transform: CATransform3D) {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.animationLayer?.transform = transform
+            self.lastFrameLayer?.transform = transform
+            CATransaction.commit()
+        }
+
         private var selectionLayer: SimpleShapeLayer?
+        private var backgroundTrimMask: CAShapeLayer?
+        private var patternTrimMask: CAShapeLayer?
+        private var isBackgroundTrimmed = false
         private var checkLayer: CheckLayer?
         private var outlineLayer: SimpleLayer?
+        private var outlineRenderState: OutlineRenderState?
         
         private var animationFile: TelegramMediaFile?
+        private let premiumGiftStickersDisposable = MetaDisposable()
+        private var premiumGiftStickersContextId: ObjectIdentifier?
+        private let premiumGiftFetchDisposable = MetaDisposable()
+        private var premiumGiftResourceId: String?
         
         private var disposables = DisposableSet()
         private var fetchedFiles = Set<Int64>()
@@ -297,9 +502,30 @@ public final class GiftItemComponent: Component {
         private var iconBackground: UIVisualEffectView?
         private var hiddenIcon: UIImageView?
         private var pinnedIcon: UIImageView?
+        private var dateLockedIcon: UIImageView?
         
         private var resellBackground: BlurredBackgroundView?
-        private let reselLabel = ComponentView<Empty>()
+        private var reselLabel = ComponentView<Empty>()
+        /// The text view keys its inline glyph layers by file id, which is 0 for both the Stars and the TON glyph, so a
+        /// label whose currency changes is made anew rather than keeping the previous currency's icon.
+        private var reselLabelCurrency: CurrencyAmount.Currency?
+        
+        private var giftAuctionTimer: SwiftSignalKit.Timer?
+        
+        private struct OutlineRenderState: Equatable {
+            let size: CGSize
+            let cornerRadius: CGFloat
+            let outline: GiftItemComponent.Outline
+            let hasRibbon: Bool
+            let themeId: ObjectIdentifier
+        }
+        
+        public var pattern: UIView? {
+            if let view = self.patternView.view {
+                return view
+            }
+            return nil
+        }
         
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -328,6 +554,10 @@ public final class GiftItemComponent: Component {
         
         deinit {
             self.disposables.dispose()
+            self.premiumGiftStickersDisposable.dispose()
+            self.premiumGiftFetchDisposable.dispose()
+            self.lastFrameDisposable.dispose()
+            self.giftAuctionTimer?.invalidate()
         }
         
         @objc private func buttonPressed() {
@@ -339,6 +569,29 @@ public final class GiftItemComponent: Component {
             let previousComponent = self.component
             self.component = component
             self.componentState = state
+
+            if case .premium = component.subject {
+                let contextId = ObjectIdentifier(component.context)
+                if self.premiumGiftStickersContextId != contextId {
+                    self.premiumGiftStickersContextId = contextId
+                    self.premiumGiftResourceId = nil
+                    self.premiumGiftFetchDisposable.set(nil)
+                    self.premiumGiftStickersDisposable.set((component.context.premiumGiftStickers
+                    |> deliverOnMainQueue).start(next: { [weak self] _ in
+                        Queue.mainQueue().justDispatch { [weak self] in
+                            guard let self, self.premiumGiftStickersContextId == contextId else {
+                                return
+                            }
+                            self.componentState?.updated(transition: .immediate)
+                        }
+                    }))
+                }
+            } else if self.premiumGiftStickersContextId != nil {
+                self.premiumGiftStickersContextId = nil
+                self.premiumGiftStickersDisposable.set(nil)
+                self.premiumGiftResourceId = nil
+                self.premiumGiftFetchDisposable.set(nil)
+            }
                         
             self.isGestureEnabled = component.contextAction != nil
             
@@ -349,7 +602,7 @@ public final class GiftItemComponent: Component {
             
             var size: CGSize
             let iconSize: CGSize
-            let cornerRadius: CGFloat
+            var cornerRadius: CGFloat
             switch component.mode {
             case .generic:
                 size = CGSize(width: availableSize.width, height: component.title != nil ? 178.0 : 154.0)
@@ -357,12 +610,22 @@ public final class GiftItemComponent: Component {
                     size.height += 23.0
                 }
                 iconSize = CGSize(width: 88.0, height: 88.0)
-                cornerRadius = 10.0
+                switch component.style {
+                case .glass:
+                    cornerRadius = 16.0
+                case .legacy:
+                    cornerRadius = 10.0
+                }
             case .profile, .select:
                 size = availableSize
                 let side = floor(88.0 * availableSize.height / 116.0)
                 iconSize = CGSize(width: side, height: side)
-                cornerRadius = 10.0
+                switch component.style {
+                case .glass:
+                    cornerRadius = 16.0
+                case .legacy:
+                    cornerRadius = 10.0
+                }
             case .thumbnail:
                 size = CGSize(width: availableSize.width, height: availableSize.width)
                 iconSize = CGSize(width: floor(size.width * 0.7), height: floor(size.width * 0.7))
@@ -370,15 +633,44 @@ public final class GiftItemComponent: Component {
             case .grid:
                 size = CGSize(width: availableSize.width, height: availableSize.width)
                 iconSize = CGSize(width: floor(size.width * 0.7), height: floor(size.width * 0.7))
-                cornerRadius = 10.0
+                switch component.style {
+                case .glass:
+                    cornerRadius = 16.0
+                case .legacy:
+                    cornerRadius = 10.0
+                }
             case .preview:
                 size = availableSize
                 iconSize = CGSize(width: floor(size.width * 0.6), height: floor(size.width * 0.6))
                 cornerRadius = 4.0
+            case .buttonIcon:
+                size = CGSize(width: 26.0, height: 26.0)
+                iconSize = size
+                cornerRadius = 0.0
+            case .tableIcon:
+                size = CGSize(width: 18.0, height: 18.0)
+                iconSize = size
+                cornerRadius = 0.0
+            case .header:
+                size = availableSize
+                iconSize = CGSize(width: 106.0, height: 106.0)
+                cornerRadius = 16.0
+            case .upgradePreview:
+                size = availableSize
+                if case let .preview(attributes, _) = component.subject, attributes.count == 2 {
+                    iconSize = CGSize(width: 60.0, height: 60.0)
+                } else {
+                    iconSize = CGSize(width: 72.0, height: 72.0)
+                }
+                cornerRadius = 16.0
             }
             var backgroundSize = size
-            if case .grid = component.mode {
+            if case .grid = component.mode, component.cornerRadius == nil {
                 backgroundSize = CGSize(width: backgroundSize.width - 4.0, height: backgroundSize.height - 4.0)
+            }
+            
+            if let forcedCornerRadius = component.cornerRadius {
+                cornerRadius = forcedCornerRadius
             }
             
             self.backgroundLayer.cornerRadius = cornerRadius
@@ -395,7 +687,7 @@ public final class GiftItemComponent: Component {
                 let _ = loadingBackground.update(
                     transition: transition,
                     component: AnyComponent(
-                        ItemShimmeringLoadingComponent(color: component.theme.list.itemAccentColor, cornerRadius: 10.0)
+                        ItemShimmeringLoadingComponent(color: component.theme.list.itemAccentColor, cornerRadius: cornerRadius)
                     ),
                     environment: {},
                     containerSize: size
@@ -420,18 +712,34 @@ public final class GiftItemComponent: Component {
             var patternFile: TelegramMediaFile?
             var files: [Int64: TelegramMediaFile] = [:]
             
+            var animatedBadgeItems: [AnimatedTextComponent.Item] = []
+            
             var placeholderColor = component.theme.list.mediaPlaceholderColor
             
             let emoji: ChatTextInputTextCustomEmojiAttribute?
             var animationOffset: CGFloat = 0.0
+            var explicitAnimationOffset: CGFloat = 0.0
             switch component.subject {
             case let .premium(months, _):
-                emoji = ChatTextInputTextCustomEmojiAttribute(
-                    interactivelySelectedFromPackId: nil,
-                    fileId: 0,
-                    file: nil,
-                    custom: .animation(name: "Gift\(months)")
-                )
+                animationFile = component.context.premiumGiftStickersValue[months]?.file._parse()
+                if let animationFile {
+                    emoji = ChatTextInputTextCustomEmojiAttribute(
+                        interactivelySelectedFromPackId: nil,
+                        fileId: animationFile.fileId.id,
+                        file: animationFile
+                    )
+                } else {
+                    emoji = nil
+                }
+
+                let resourceId = animationFile?.resource.id.stringRepresentation
+                if self.premiumGiftResourceId != resourceId {
+                    self.premiumGiftResourceId = resourceId
+                    self.premiumGiftFetchDisposable.set(nil)
+                    if let animationFile {
+                        self.premiumGiftFetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: component.context.account.postbox, userLocation: .other, fileReference: .stickerPack(stickerPack: .premiumGifts, media: animationFile), resource: animationFile.resource).start())
+                    }
+                }
             case let .starGift(gift, _):
                 animationFile = gift.file
                 emoji = ChatTextInputTextCustomEmojiAttribute(
@@ -444,7 +752,98 @@ public final class GiftItemComponent: Component {
                 animationOffset = 16.0
                 for attribute in gift.attributes {
                     switch attribute {
-                    case let .model(_, file, _):
+                    case let .model(_, file, _, _):
+                        animationFile = file
+                        if !self.fetchedFiles.contains(file.fileId.id) {
+                            self.disposables.add(freeMediaFileResourceInteractiveFetched(account: component.context.account, userLocation: .other, fileReference: .standalone(media: file), resource: file.resource).start())
+                            self.fetchedFiles.insert(file.fileId.id)
+                        }
+                    case let .pattern(_, file, _):
+                        patternFile = file
+                        files[file.fileId.id] = file
+                    case let .backdrop(_, _, innerColorValue, outerColorValue, patternColorValue, _, _):
+                        backgroundColor = UIColor(rgb: UInt32(bitPattern: outerColorValue))
+                        secondBackgroundColor = UIColor(rgb: UInt32(bitPattern: innerColorValue))
+                        patternColor = UIColor(rgb: UInt32(bitPattern: patternColorValue))
+                        if let backgroundColor {
+                            placeholderColor = backgroundColor
+                        }
+                    default:
+                        break
+                    }
+                }
+                                
+                if let animationFile {
+                    emoji = ChatTextInputTextCustomEmojiAttribute(
+                        interactivelySelectedFromPackId: nil,
+                        fileId: animationFile.fileId.id,
+                        file: animationFile
+                    )
+                } else {
+                    emoji = nil
+                }
+            case let .auction(gift, endTime):
+                animationOffset = 16.0
+                explicitAnimationOffset = -16.0
+                animationFile = gift.file
+                
+                if let background = gift.background {
+                    backgroundColor = UIColor(rgb: UInt32(bitPattern: background.edgeColor))
+                    secondBackgroundColor = UIColor(rgb: UInt32(bitPattern: background.centerColor))
+                } else {
+                    backgroundColor = UIColor.black
+                    secondBackgroundColor = UIColor.black
+                }
+                
+                emoji = ChatTextInputTextCustomEmojiAttribute(
+                    interactivelySelectedFromPackId: nil,
+                    fileId: gift.file.fileId.id,
+                    file: gift.file
+                )
+                
+                let currentTime = Int32(CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970)
+                
+                let endTimeout: Int32
+                if let auctionStartDate = gift.auctionStartDate, currentTime < auctionStartDate {
+                    endTimeout = max(0, auctionStartDate - currentTime)
+                    animatedBadgeItems.append(AnimatedTextComponent.Item(id: "starts", content: .text(component.strings.Chat_Auction_StartsIn)))
+                } else {
+                    endTimeout = max(0, endTime - currentTime)
+                }
+                if endTimeout > 0 {
+                    let hours = Int(endTimeout / 3600)
+                    let minutes = Int((endTimeout % 3600) / 60)
+                    let seconds = Int(endTimeout % 60)
+                    
+                    if hours > 0 {
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "h", content: .number(hours, minDigits: 1)))
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "colon1", content: .text(":")))
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "m", content: .number(minutes, minDigits: 2)))
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "colon2", content: .text(":")))
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "s", content: .number(seconds, minDigits: 2)))
+                    } else {
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "m", content: .number(minutes, minDigits: 2)))
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "colon2", content: .text(":")))
+                        animatedBadgeItems.append(AnimatedTextComponent.Item(id: "s", content: .number(seconds, minDigits: 2)))
+                    }
+                } else {
+                    animatedBadgeItems.append(AnimatedTextComponent.Item(id: "finished", content: .text(component.strings.Chat_Auction_Finished)))
+                }
+                
+                if self.giftAuctionTimer == nil {
+                    self.giftAuctionTimer = SwiftSignalKit.Timer(timeout: 0.5, repeat: true, completion: { [weak self] in
+                        self?.componentState?.updated()
+                    }, queue: Queue.mainQueue())
+                    self.giftAuctionTimer?.start()
+                }
+            case let .preview(attributes, _):
+                animationOffset = 16.0
+                if component.mode != .tableIcon {
+                    explicitAnimationOffset = -4.0
+                }
+                for attribute in attributes {
+                    switch attribute {
+                    case let .model(_, file, _, _):
                         animationFile = file
                         if !self.fetchedFiles.contains(file.fileId.id) {
                             self.disposables.add(freeMediaFileResourceInteractiveFetched(account: component.context.account, userLocation: .other, fileReference: .standalone(media: file), resource: file.resource).start())
@@ -465,6 +864,10 @@ public final class GiftItemComponent: Component {
                     }
                 }
                 
+                if animationFile == nil, let patternFile {
+                    animationFile = patternFile
+                }
+                                
                 if let animationFile {
                     emoji = ChatTextInputTextCustomEmojiAttribute(
                         interactivelySelectedFromPackId: nil,
@@ -476,13 +879,82 @@ public final class GiftItemComponent: Component {
                 }
             }
             
+            if [.buttonIcon, .tableIcon].contains(component.mode) {
+                backgroundColor = nil
+                secondBackgroundColor = nil
+                patternColor = nil
+                placeholderColor = component.theme.list.mediaPlaceholderColor
+            }
+            
             var animationTransition = transition
-            if self.animationLayer == nil || self.animationFile?.fileId != animationFile?.fileId, let emoji {
+            var animateBackgroundChange = false
+            // Premium gift stickers on screens that ask for it show the animation's last frame, never playing it.
+            var showsLastFrame = false
+            if case .premium = component.subject, component.showsLastAnimationFrame, animationFile?.isAnimatedSticker == true {
+                showsLastFrame = true
+            }
+            let animationSourceUpdated = previousComponent?.context !== component.context
+                || self.animationFile?.fileId != animationFile?.fileId
+                || self.animationFile?.resource.id != animationFile?.resource.id
+                || (self.lastFrameLayer != nil) != showsLastFrame
+            if emoji == nil {
+                self.animationFile = nil
+                self.animationLayer?.removeFromSuperlayer()
+                self.animationLayer = nil
+                self.lastFrameLayer?.removeFromSuperlayer()
+                self.lastFrameLayer = nil
+                self.lastFrameDisposable.set(nil)
+            } else if showsLastFrame, let animationFile {
+                if self.lastFrameLayer == nil || animationSourceUpdated {
+                    animationTransition = .immediate
+                    self.animationFile = animationFile
+                    self.animationLayer?.removeFromSuperlayer()
+                    self.animationLayer = nil
+                    self.lastFrameLayer?.removeFromSuperlayer()
+                    
+                    let lastFrameLayer = SimpleLayer()
+                    lastFrameLayer.contentsGravity = .resizeAspect
+                    self.lastFrameLayer = lastFrameLayer
+                    if let patternView = self.patternView.view {
+                        self.layer.insertSublayer(lastFrameLayer, above: patternView.layer)
+                    } else {
+                        self.layer.insertSublayer(lastFrameLayer, above: self.backgroundLayer)
+                    }
+                    
+                    let renderSize = CGSize(width: iconSize.width * UIScreenScale, height: iconSize.height * UIScreenScale)
+                    self.lastFrameDisposable.set((component.context.engine.resources.data(id: EngineMediaResource.Id(animationFile.resource.id))
+                    |> filter { $0.isComplete }
+                    |> take(1)
+                    |> mapToSignal { data -> Signal<UIImage?, NoError> in
+                        return Signal { subscriber in
+                            subscriber.putNext(renderLastAnimationFrame(path: data.path, size: renderSize))
+                            subscriber.putCompletion()
+                            return EmptyDisposable
+                        }
+                        |> runOn(Queue.concurrentDefaultQueue())
+                    }
+                    |> deliverOnMainQueue).start(next: { [weak lastFrameLayer] image in
+                        lastFrameLayer?.contents = image?.cgImage
+                    }))
+                }
+            } else if self.animationLayer == nil || animationSourceUpdated, let emoji {
+                self.lastFrameLayer?.removeFromSuperlayer()
+                self.lastFrameLayer = nil
+                self.lastFrameDisposable.set(nil)
                 animationTransition = .immediate
                 self.animationFile = animationFile
+                var animateAppearance = false
                 if let animationLayer = self.animationLayer {
                     self.animationLayer = nil
-                    animationLayer.removeFromSuperlayer()
+                    if component.animateChanges {
+                        animateAppearance = true
+                        animateBackgroundChange = true
+                        animationLayer.animateAlpha(from: 1.0, to: 0.0, duration: 0.25, removeOnCompletion: false, completion: { _ in
+                            animationLayer.removeFromSuperlayer()
+                        })
+                    } else {
+                        animationLayer.removeFromSuperlayer()
+                    }
                 }
                 let animationLayer = InlineStickerItemLayer(
                     context: .account(component.context),
@@ -497,7 +969,7 @@ public final class GiftItemComponent: Component {
                     pointSize: CGSize(width: iconSize.width * 2.0, height: iconSize.height * 2.0),
                     loopCount: 1
                 )
-                animationLayer.isVisibleForAnimations = true
+                animationLayer.isVisibleForAnimations = component.allowAnimations
                 self.animationLayer = animationLayer
                 
                 if let patternView = self.patternView.view {
@@ -505,19 +977,35 @@ public final class GiftItemComponent: Component {
                 } else {
                     self.layer.insertSublayer(animationLayer, above: self.backgroundLayer)
                 }
+                if animateAppearance {
+                    animationLayer.animateAlpha(from: 0.0, to: 1.0, duration: 0.25)
+                }
             }
             
-            let animationFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - iconSize.width) / 2.0), y: component.mode == .generic ? animationOffset : floorToScreenPixels((size.height - iconSize.height) / 2.0)), size: iconSize)
+            let animationFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - iconSize.width) / 2.0), y: component.mode == .generic ? animationOffset : (floorToScreenPixels((size.height - iconSize.height) / 2.0) + explicitAnimationOffset)), size: iconSize)
             if let animationLayer = self.animationLayer {
-                animationTransition.setFrame(layer: animationLayer, frame: animationFrame)
+                animationLayer.isHidden = self.modelHidden
+                animationTransition.setPosition(layer: animationLayer, position: CGPoint(x: animationFrame.midX, y: animationFrame.midY))
+                animationTransition.setBounds(layer: animationLayer, bounds: CGRect(origin: .zero, size: animationFrame.size))
+            }
+            if let lastFrameLayer = self.lastFrameLayer {
+                lastFrameLayer.isHidden = self.modelHidden
+                animationTransition.setPosition(layer: lastFrameLayer, position: CGPoint(x: animationFrame.midX, y: animationFrame.midY))
+                animationTransition.setBounds(layer: lastFrameLayer, bounds: CGRect(origin: .zero, size: animationFrame.size))
             }
             
             if let backgroundColor {
+                if let backgroundView = self.patternView.view as? PeerInfoCoverComponent.View {
+                    if animateBackgroundChange {
+                        backgroundView.animateTransition(background: true, bounce: false)
+                    }
+                }
                 let _ = self.patternView.update(
                     transition: .immediate,
                     component: AnyComponent(PeerInfoCoverComponent(
                         context: component.context,
-                        subject: .custom(backgroundColor, secondBackgroundColor, patternColor, patternFile?.fileId.id),
+                        // On glass the pattern alone: the glass carries the backdrop's colour.
+                        subject: component.glassBackground ? .custom(nil, nil, patternColor, patternFile?.fileId.id) : .custom(backgroundColor, secondBackgroundColor, patternColor, patternFile?.fileId.id),
                         files: files,
                         isDark: false,
                         avatarCenter: CGPoint(x: backgroundSize.width / 2.0, y: animationFrame.midY),
@@ -529,7 +1017,7 @@ public final class GiftItemComponent: Component {
                     environment: {},
                     containerSize: backgroundSize
                 )
-                if let backgroundView = self.patternView.view {
+                if let backgroundView = self.patternView.view as? PeerInfoCoverComponent.View {
                     if backgroundView.superview == nil {
                         backgroundView.layer.cornerRadius = cornerRadius
                         if #available(iOS 13.0, *) {
@@ -541,8 +1029,172 @@ public final class GiftItemComponent: Component {
                     backgroundView.frame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - backgroundSize.width) / 2.0), y: floorToScreenPixels((size.height - backgroundSize.height) / 2.0)), size: backgroundSize)
                 }
             }
-            
-            if case .generic = component.mode {
+                        
+            if case .upgradePreview = component.mode, case let .preview(attributes, rarity) = component.subject, let rarity {
+                let isColored = attributes.count > 1
+                if let title = component.title {
+                    let titleSize = self.title.update(
+                        transition: transition,
+                        component: AnyComponent(
+                            MultilineTextComponent(
+                                text: .plain(NSAttributedString(string: title, font: Font.medium(13.0), textColor: isColored ? .white : component.theme.list.itemPrimaryTextColor)),
+                                horizontalAlignment: .center
+                            )
+                        ),
+                        environment: {},
+                        containerSize: availableSize
+                    )
+                    let titleFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - titleSize.width) / 2.0), y: size.height - 27.0), size: titleSize)
+                    if let titleView = self.title.view {
+                        if titleView.superview == nil {
+                            self.addSubview(titleView)
+                        }
+                        transition.setFrame(view: titleView, frame: titleFrame)
+                    }
+                }
+                
+                func formatPercentage(_ value: Float) -> String {
+                    return String(format: "%0.1f", value).replacingOccurrences(of: ".0", with: "").replacingOccurrences(of: ",0", with: "") + "%"
+                }
+                               
+                let badgeString: String
+                var badgeColor: UIColor?
+                switch rarity {
+                case let .permille(value):
+                    if value == 0 {
+                        badgeString = "<\(formatPercentage(0.1))"
+                    } else {
+                        badgeString = formatPercentage(Float(value) * 0.1)
+                    }
+                case .epic:
+                    badgeString = component.strings.Gift_Attribute_Epic
+                    badgeColor = UIColor(rgb: 0xaf52de)
+                case .legendary:
+                    badgeString = component.strings.Gift_Attribute_Legendary
+                    badgeColor = UIColor(rgb: 0xd57e32)
+                case .rare:
+                    badgeString = component.strings.Gift_Attribute_Rare
+                    badgeColor = UIColor(rgb: 0x25a3b9)
+                case .uncommon:
+                    badgeString = component.strings.Gift_Attribute_Uncommon
+                    badgeColor = UIColor(rgb: 0x22b447)
+                }
+                
+                var badgeTextColor = isColored ? .white : component.theme.list.itemSecondaryTextColor
+                var badgeBackgroundColor = isColored ? UIColor(white: 0.0, alpha: 0.2) : component.theme.list.itemPrimaryTextColor.withMultipliedAlpha(0.06)
+                if let badgeColor {
+                    badgeTextColor = badgeColor
+                    if let backgroundColor {
+                        badgeBackgroundColor = badgeColor.mixedWith(backgroundColor, alpha: 0.9)
+                    } else {
+                        badgeBackgroundColor =  badgeColor.withMultipliedAlpha(0.1)
+                    }
+                }
+                let badgeTextSize = self.badgeText.update(
+                    transition: .spring(duration: 0.2),
+                    component: AnyComponent(
+                        MultilineTextComponent(text: .plain(NSAttributedString(string: badgeString, font: Font.with(size: 11.0, weight: .medium, traits: .monospacedNumbers), textColor: badgeTextColor)))
+                    ),
+                    environment: {},
+                    containerSize: availableSize
+                )
+                
+                let badgeBackgroundSize = CGSize(width: badgeTextSize.width + 12.0, height: 18.0)
+                let _ = self.badgeBackground.update(
+                    transition: .spring(duration: 0.2),
+                    component: AnyComponent(
+                        RoundedRectangle(color: badgeBackgroundColor, cornerRadius: 9.0)
+                    ),
+                    environment: {},
+                    containerSize: badgeBackgroundSize
+                )
+                
+                if let badgeBackgroundView = self.badgeBackground.view, let badgeTextView = self.badgeText.view {
+                    if badgeBackgroundView.superview == nil {
+                        self.addSubview(badgeBackgroundView)
+                        self.addSubview(badgeTextView)
+                    }
+                    badgeTextView.frame = CGRect(origin: CGPoint(x: size.width - 12.0 - badgeTextSize.width, y: 9.0), size: badgeTextSize)
+                    badgeBackgroundView.frame = CGRect(origin: CGPoint(x: floorToScreenPixels(badgeTextView.frame.center.x - badgeBackgroundSize.width / 2.0), y: floorToScreenPixels(badgeTextView.frame.center.y - badgeBackgroundSize.height / 2.0)), size: badgeBackgroundSize)
+                }
+            } else if case .preview = component.mode {
+                if let title = component.title {
+                    let titleSize = self.title.update(
+                        transition: transition,
+                        component: AnyComponent(
+                            MultilineTextComponent(
+                                text: .plain(NSAttributedString(string: title, font: Font.semibold(14.0), textColor: .white)),
+                                horizontalAlignment: .center
+                            )
+                        ),
+                        environment: {},
+                        containerSize: availableSize
+                    )
+                    let titleFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - titleSize.width) / 2.0), y: size.height - 52.0), size: titleSize)
+                    if let titleView = self.title.view {
+                        if titleView.superview == nil {
+                            self.addSubview(titleView)
+                        }
+                        transition.setFrame(view: titleView, frame: titleFrame)
+                    }
+                }
+                
+                if let subtitle = component.subtitle {
+                    let subtitleSize = self.subtitle.update(
+                        transition: transition,
+                        component: AnyComponent(
+                            MultilineTextComponent(
+                                text: .plain(NSAttributedString(string: subtitle, font: Font.regular(14.0), textColor: .white.withAlphaComponent(0.5))),
+                                horizontalAlignment: .center
+                            )
+                        ),
+                        environment: {},
+                        containerSize: availableSize
+                    )
+                    let subtitleFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - subtitleSize.width) / 2.0), y: size.height - 33.0), size: subtitleSize)
+                    if let subtitleView = self.subtitle.view {
+                        if subtitleView.superview == nil {
+                            self.addSubview(subtitleView)
+                        }
+                        transition.setFrame(view: subtitleView, frame: subtitleFrame)
+                    }
+                }
+                
+                if !animatedBadgeItems.isEmpty {
+                    let badgeTextSize = self.badgeText.update(
+                        transition: .spring(duration: 0.2),
+                        component: AnyComponent(
+                            AnimatedTextComponent(
+                                font: Font.with(size: 11.0, weight: .regular, traits: .monospacedNumbers),
+                                color: .white,
+                                items: animatedBadgeItems,
+                                noDelay: true
+                            )
+                        ),
+                        environment: {},
+                        containerSize: availableSize
+                    )
+                    
+                    let badgeBackgroundSize = CGSize(width: badgeTextSize.width + 12.0, height: 18.0)
+                    let _ = self.badgeBackground.update(
+                        transition: .spring(duration: 0.2),
+                        component: AnyComponent(
+                            RoundedRectangle(color: UIColor(white: 0.0, alpha: 0.2), cornerRadius: 9.0)
+                        ),
+                        environment: {},
+                        containerSize: badgeBackgroundSize
+                    )
+                    
+                    if let badgeBackgroundView = self.badgeBackground.view, let badgeTextView = self.badgeText.view {
+                        if badgeBackgroundView.superview == nil {
+                            self.addSubview(badgeBackgroundView)
+                            self.addSubview(badgeTextView)
+                        }
+                        badgeTextView.frame = CGRect(origin: CGPoint(x: 10.0, y: 10.0), size: badgeTextSize)
+                        badgeBackgroundView.frame = CGRect(origin: CGPoint(x: floorToScreenPixels(badgeTextView.frame.center.x - badgeBackgroundSize.width / 2.0), y: floorToScreenPixels(badgeTextView.frame.center.y - badgeBackgroundSize.height / 2.0)), size: badgeBackgroundSize)
+                    }
+                }
+            } else if case .generic = component.mode {
                 if let title = component.title {
                     let titleSize = self.title.update(
                         transition: transition,
@@ -591,15 +1243,20 @@ public final class GiftItemComponent: Component {
                 let price: String
                 switch component.subject {
                 case let .premium(_, priceValue), let .starGift(_, priceValue):
-                    if priceValue.contains("#") {
+                    if case let .starGift(gift, priceValue) = component.subject, gift.flags.contains(.isAuction) {
                         buttonColor = component.theme.overallDarkAppearance ? UIColor(rgb: 0xffc337) : UIColor(rgb: 0xd3720a)
-                        if !component.isSoldOut {
-                            starsColor = UIColor(rgb: 0xffbe27)
-                        }
+                        price = priceValue
                     } else {
-                        buttonColor = component.theme.list.itemAccentColor
+                        if priceValue.contains("#") {
+                            buttonColor = component.theme.overallDarkAppearance ? UIColor(rgb: 0xffc337) : UIColor(rgb: 0xd3720a)
+                            if !component.isSoldOut {
+                                starsColor = UIColor(rgb: 0xffbe27)
+                            }
+                        } else {
+                            buttonColor = component.theme.list.itemAccentColor
+                        }
+                        price = priceValue
                     }
-                    price = priceValue
                 case let .uniqueGift(_, priceValue):
                     if let ribbon = component.ribbon, case let .custom(bottomValue, topValue) = ribbon.color {
                         let topColor = UIColor(rgb: UInt32(bitPattern: topValue)).withMultiplied(hue: 1.01, saturation: 1.22, brightness: 1.04)
@@ -610,12 +1267,18 @@ public final class GiftItemComponent: Component {
                     }
                     price = priceValue ?? component.strings.Gift_Options_Gift_Transfer
                     tinted = true
+                case .auction:
+                    buttonColor = .clear
+                    price = ""
+                case .preview:
+                    buttonColor = .clear
+                    price = ""
                 }
                 
                 let buttonSize = self.button.update(
                     transition: transition,
                     component: AnyComponent(
-                        ButtonContentComponent(
+                        StarsButtonContentComponent(
                             context: component.context,
                             text: price,
                             color: buttonColor,
@@ -636,29 +1299,6 @@ public final class GiftItemComponent: Component {
                         self.addSubview(buttonView)
                     }
                     transition.setFrame(view: buttonView, frame: buttonFrame)
-                }
-                
-                if case let .uniqueGift(gift, _) = component.subject, gift.resellForTonOnly {
-                    let tonSize = self.ton.update(
-                        transition: .immediate,
-                        component: AnyComponent(
-                            ZStack([
-                                AnyComponentWithIdentity(id: "background", component: AnyComponent(RoundedRectangle(color: buttonColor, cornerRadius: 12.0))),
-                                AnyComponentWithIdentity(id: "icon", component: AnyComponent(BundleIconComponent(name: "Premium/TonGift", tintColor: .white)))
-                            ])
-                        ),
-                        environment: {},
-                        containerSize: CGSize(width: 24.0, height: 24.0)
-                    )
-                    let tonFrame = CGRect(origin: CGPoint(x: 4.0, y: 4.0), size: tonSize)
-                    if let tonView = self.ton.view {
-                        if tonView.superview == nil {
-                            self.addSubview(tonView)
-                        }
-                        transition.setFrame(view: tonView, frame: tonFrame)
-                    }
-                } else if let tonView = self.ton.view, tonView.superview != nil {
-                    tonView.removeFromSuperview()
                 }
                 
                 if let label = component.label {
@@ -699,6 +1339,66 @@ public final class GiftItemComponent: Component {
                         transition.setFrame(view: labelView, frame: labelFrame)
                     }
                 }
+                
+                if case let .uniqueGift(gift, _) = component.subject, gift.resellForTonOnly {
+                    let tonSize = self.ton.update(
+                        transition: .immediate,
+                        component: AnyComponent(
+                            ZStack([
+                                AnyComponentWithIdentity(id: "background", component: AnyComponent(RoundedRectangle(color: buttonColor, cornerRadius: 12.0))),
+                                AnyComponentWithIdentity(id: "icon", component: AnyComponent(BundleIconComponent(name: "Premium/TonGift", tintColor: .white)))
+                            ])
+                        ),
+                        environment: {},
+                        containerSize: CGSize(width: 24.0, height: 24.0)
+                    )
+                    let tonFrame = CGRect(origin: CGPoint(x: 4.0, y: 4.0), size: tonSize)
+                    if let tonView = self.ton.view {
+                        if tonView.superview == nil {
+                            self.addSubview(tonView)
+                        }
+                        transition.setFrame(view: tonView, frame: tonFrame)
+                    }
+                } else if let tonView = self.ton.view, tonView.superview != nil {
+                    tonView.removeFromSuperview()
+                }
+            }
+            
+            if let badgeString = component.badge {
+                var badgeBackgroundColor = UIColor(white: 0.0, alpha: 0.2)
+                if let ribbon = component.ribbon, case let .custom(bottomValue, topValue) = ribbon.color {
+                    let topColor = UIColor(rgb: UInt32(bitPattern: topValue)).withMultiplied(hue: 1.01, saturation: 1.22, brightness: 1.04)
+                    let bottomColor = UIColor(rgb: UInt32(bitPattern: bottomValue)).withMultiplied(hue: 0.97, saturation: 1.45, brightness: 0.89)
+                    badgeBackgroundColor = topColor.mixedWith(bottomColor, alpha: 0.8)
+                }
+                
+                let badgeTextSize = self.badgeText.update(
+                    transition: .spring(duration: 0.2),
+                    component: AnyComponent(
+                        MultilineTextComponent(text: .plain(NSAttributedString(string: badgeString, font: Font.with(size: 11.0, weight: .medium, traits: .monospacedNumbers), textColor: .white)))
+                    ),
+                    environment: {},
+                    containerSize: availableSize
+                )
+                
+                let badgeBackgroundSize = CGSize(width: badgeTextSize.width + 11.0, height: 18.0)
+                let _ = self.badgeBackground.update(
+                    transition: .spring(duration: 0.2),
+                    component: AnyComponent(
+                        RoundedRectangle(color: badgeBackgroundColor, cornerRadius: 9.0)
+                    ),
+                    environment: {},
+                    containerSize: badgeBackgroundSize
+                )
+                
+                if let badgeBackgroundView = self.badgeBackground.view, let badgeTextView = self.badgeText.view {
+                    if badgeBackgroundView.superview == nil {
+                        self.addSubview(badgeBackgroundView)
+                        self.addSubview(badgeTextView)
+                    }
+                    badgeTextView.frame = CGRect(origin: CGPoint(x: 15.0, y: 12.0), size: badgeTextSize)
+                    badgeBackgroundView.frame = CGRect(origin: CGPoint(x: floorToScreenPixels(badgeTextView.frame.center.x - badgeBackgroundSize.width / 2.0), y: floorToScreenPixels(badgeTextView.frame.center.y - badgeBackgroundSize.height / 2.0)), size: badgeBackgroundSize)
+                }
             }
             
             if let ribbon = component.ribbon {
@@ -736,8 +1436,40 @@ public final class GiftItemComponent: Component {
                     }
                     ribbonTextView.bounds = CGRect(origin: .zero, size: ribbonTextSize)
                     
-                    if let _ = component.ribbon?.outline {
-                        if self.ribbonOutline.image == nil || themeUpdated || previousComponent?.ribbon?.outline != component.ribbon?.outline {
+                    if let outline = component.ribbon?.outline, component.tintsColors {
+                        // White, its colour the layer's tint (the first at once). The outline is the page's colour: as the
+                        // page's own surfaces do (`peerInfoApplyPageColor`), a colour growing more opaque holds the previous
+                        // one until the transition ends, one growing clearer switches at once, between two opaque colours it
+                        // animates (a ring fading over a page that fades too draws a band).
+                        if self.ribbonOutline.image == nil {
+                            self.ribbonOutline.image = ribbonOutlineImage
+                        }
+                        self.ribbonOutline.tintColor = .white
+                        let outlineLayer = self.ribbonOutline.layer
+                        if self.ribbonOutlineHasTint, self.ribbonOutline.superview != nil, let previous = outlineLayer.layerTintColor, previous != outline.cgColor, case let .curve(duration, _) = transition.animation {
+                            if outline.alpha > previous.alpha + 0.001 {
+                                outlineLayer.removeAnimation(forKey: "contentsMultiplyColor")
+                                outlineLayer.layerTintColor = outline.cgColor
+                                outlineLayer.animate(from: previous, to: previous, keyPath: "contentsMultiplyColor", timingFunction: CAMediaTimingFunctionName.linear.rawValue, duration: duration)
+                            } else if outline.alpha < previous.alpha - 0.001 {
+                                ComponentTransition.immediate.setTintColor(layer: outlineLayer, color: outline)
+                            } else {
+                                transition.setTintColor(layer: outlineLayer, color: outline)
+                            }
+                        } else {
+                            ComponentTransition.immediate.setTintColor(layer: outlineLayer, color: outline)
+                        }
+                        self.ribbonOutlineHasTint = true
+                        if self.ribbonOutline.superview == nil {
+                            self.insertSubview(self.ribbonOutline, belowSubview: self.ribbon)
+                        }
+                    } else if let _ = component.ribbon?.outline {
+                        if self.ribbonOutlineHasTint {
+                            self.ribbonOutlineHasTint = false
+                            self.ribbonOutline.layer.removeAnimation(forKey: "contentsMultiplyColor")
+                            self.ribbonOutline.layer.layerTintColor = nil
+                        }
+                        if self.ribbonOutline.image == nil || themeUpdated || previousComponent?.ribbon?.outline != component.ribbon?.outline || previousComponent?.tintsColors == true {
                             self.ribbonOutline.image = ribbonOutlineImage
                             self.ribbonOutline.tintColor = component.ribbon?.outline
                             if self.ribbonOutline.superview == nil {
@@ -746,18 +1478,24 @@ public final class GiftItemComponent: Component {
                         }
                     } else if self.ribbonOutline.superview != nil {
                         self.ribbonOutline.removeFromSuperview()
+                        // An outline that comes back takes its first colour at once.
+                        self.ribbonOutlineHasTint = false
                     }
-                    
-                    if self.ribbon.image == nil || themeUpdated || previousComponent?.ribbon?.color != component.ribbon?.color {
+
+                    // `tintsColors`: drawn again only when its colours change (a theme update alone keeps it).
+                    let ribbonColors = ribbon.color.colors(theme: component.theme)
+                    let ribbonNeedsImage = component.tintsColors ? (self.ribbon.image == nil || self.ribbonImageColors != ribbonColors) : (self.ribbon.image == nil || themeUpdated || previousComponent?.ribbon?.color != component.ribbon?.color)
+                    if ribbonNeedsImage {
+                        self.ribbonImageColors = ribbonColors
                         var direction: GradientImageDirection = .mirroredDiagonal
                         if case .custom = ribbon.color {
                             direction = .mirroredDiagonal
                         }
-                        self.ribbon.image = generateGradientTintedImage(image: UIImage(bundleImageName: "Premium/GiftRibbon"), colors: ribbon.color.colors(theme: component.theme), direction: direction)
+                        self.ribbon.image = generateGradientTintedImage(image: UIImage(bundleImageName: "Premium/GiftRibbon"), colors: ribbonColors, direction: direction)
                     }
                     
                     var ribbonOffset: CGPoint = CGPoint(x: 2.0, y: -2.0)
-                    if case .grid = component.mode {
+                    if case .grid = component.mode, component.cornerRadius == nil {
                         ribbonOffset = .zero
                     }
                     
@@ -774,6 +1512,7 @@ public final class GiftItemComponent: Component {
             } else {
                 if self.ribbonText.view?.superview != nil {
                     self.ribbonOutline.removeFromSuperview()
+                    self.ribbonOutlineHasTint = false
                     self.ribbon.removeFromSuperview()
                     self.ribbonText.view?.removeFromSuperview()
                 }
@@ -791,9 +1530,9 @@ public final class GiftItemComponent: Component {
                 
                 switch peer {
                 case let .peer(peer):
-                    avatarNode.setPeer(context: component.context, theme: component.theme, peer: peer, displayDimensions: CGSize(width: 20.0, height: 20.0))
+                    avatarNode.setPeer(context: component.context, theme: component.baseTheme ?? component.theme, peer: peer, displayDimensions: CGSize(width: 20.0, height: 20.0))
                 case .anonymous:
-                    avatarNode.setPeer(context: component.context, theme: component.theme, peer: nil, overrideImage: .anonymousSavedMessagesIcon(isColored: true))
+                    avatarNode.setPeer(context: component.context, theme: component.baseTheme ?? component.theme, peer: nil, overrideImage: .anonymousSavedMessagesIcon(isColored: true))
                 }
                 
                 avatarNode.frame = CGRect(origin: CGPoint(x: 5.0, y: 5.0), size: CGSize(width: 20.0, height: 20.0))
@@ -802,15 +1541,63 @@ public final class GiftItemComponent: Component {
                 avatarNode.view.removeFromSuperview()
             }
             
-            if let backgroundColor, let _ = secondBackgroundColor {
-                self.backgroundLayer.backgroundColor = backgroundColor.cgColor
+            // `tintsColors`: through the transition (a first colour at once: a layer's background colour is nil until set).
+            // Off: assigned, as it always was.
+            let backgroundLayer = self.backgroundLayer
+            let backgroundTransition: ComponentTransition = backgroundLayer.backgroundColor != nil ? transition : .immediate
+            func setBackground(_ color: UIColor) {
+                if component.tintsColors {
+                    backgroundTransition.setBackgroundColor(layer: backgroundLayer, color: color)
+                } else {
+                    backgroundLayer.backgroundColor = color.cgColor
+                }
+            }
+            if component.glassBackground {
+                backgroundLayer.backgroundColor = UIColor.clear.cgColor
+            } else if let backgroundColor, let _ = secondBackgroundColor {
+                setBackground(backgroundColor)
             } else {
-                self.backgroundLayer.backgroundColor = component.theme.list.itemBlocksBackgroundColor.cgColor
+                if [.buttonIcon, .tableIcon].contains(component.mode) {
+
+                } else if case .upgradePreview = component.mode {
+                    setBackground(component.theme.list.itemModalBlocksBackgroundColor)
+                } else {
+                    setBackground(component.theme.list.itemBlocksBackgroundColor)
+                }
             }
             
             let backgroundFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - backgroundSize.width) / 2.0), y: floorToScreenPixels((size.height - backgroundSize.height) / 2.0)), size: backgroundSize)
             transition.setFrame(layer: self.backgroundLayer, frame: backgroundFrame)
             transition.setFrame(view: self.containerButton, frame: CGRect(origin: .zero, size: size))
+
+            if component.glassBackground {
+                let glassView: GlassBackgroundView
+                if let current = self.glassView {
+                    glassView = current
+                } else {
+                    glassView = GlassBackgroundView()
+                    glassView.isUserInteractionEnabled = false
+                    self.glassView = glassView
+                    self.addSubview(glassView)
+                }
+                // Under everything, the background layer (not a view) included.
+                if self.layer.sublayers?.first !== glassView.layer {
+                    self.layer.insertSublayer(glassView.layer, at: 0)
+                }
+                // A collectible: its backdrop, the centre's colour leaning a third to the edge's, nearly opaque, as a
+                // coloured glass button. A plain gift: the card's colour, lightly.
+                let tint: UIColor
+                if let backgroundColor, let secondBackgroundColor {
+                    tint = secondBackgroundColor.mixedWith(backgroundColor, alpha: 0.35).withAlphaComponent(0.85)
+                } else {
+                    tint = component.theme.list.itemBlocksBackgroundColor.withAlphaComponent(0.5)
+                }
+                transition.setFrame(view: glassView, frame: backgroundFrame)
+                glassView.update(size: backgroundFrame.size, cornerRadius: self.backgroundLayer.cornerRadius, isDark: component.theme.overallDarkAppearance, tintColor: GlassBackgroundView.TintColor(kind: .custom(style: .default, color: tint)), isInteractive: false, transition: transition)
+            } else if let glassView = self.glassView {
+                self.glassView = nil
+                glassView.removeFromSuperview()
+            }
             
             var iconBackgroundSize: CGSize?
             if component.isEditing {
@@ -890,6 +1677,22 @@ public final class GiftItemComponent: Component {
                 })
                 pinnedIcon.layer.animateScale(from: 1.0, to: 0.01, duration: 0.2, removeOnCompletion: false)
             }
+            
+            if component.isDateLocked {
+                let dateLockedIcon: UIImageView
+                if let currentIcon = self.dateLockedIcon {
+                    dateLockedIcon = currentIcon
+                } else {
+                    dateLockedIcon = UIImageView(image: UIImage(bundleImageName: "Peer Info/DateLockedIcon")?.withRenderingMode(.alwaysTemplate))
+                    self.dateLockedIcon = dateLockedIcon
+                    self.addSubview(dateLockedIcon)
+                }
+                dateLockedIcon.frame = CGRect(origin: CGPoint(x: 3.0, y: 3.0), size: CGSize(width: 24.0, height: 24.0))
+                dateLockedIcon.tintColor = component.theme.list.itemDestructiveColor
+            } else if let dateLockedIcon = self.dateLockedIcon {
+                self.dateLockedIcon = nil
+                dateLockedIcon.removeFromSuperview()
+            }
                         
             if component.isHidden && !component.isEditing {
                 let hiddenIcon: UIImageView
@@ -927,14 +1730,27 @@ public final class GiftItemComponent: Component {
                     }
                 )
                 let dateTimeFormat = component.context.sharedContext.currentPresentationData.with { $0 }.dateTimeFormat
-                let labelText = NSMutableAttributedString(attributedString: parseMarkdownIntoAttributedString("# \(presentationStringsFormattedNumber(Int32(resellPrice), dateTimeFormat.groupingSeparator))", attributes: attributes))
+                let amountText: String
+                switch component.resellPriceCurrency {
+                case .stars:
+                    amountText = presentationStringsFormattedNumber(Int32(clamping: resellPrice), dateTimeFormat.groupingSeparator)
+                case .ton:
+                    amountText = formatTonAmountText(resellPrice, dateTimeFormat: dateTimeFormat, maxDecimalPositions: 2)
+                }
+                let labelText = NSMutableAttributedString(attributedString: parseMarkdownIntoAttributedString("# \(amountText)", attributes: attributes))
                 let range = (labelText.string as NSString).range(of: "#")
                 if range.location != NSNotFound {
                     labelText.addAttribute(NSAttributedString.Key.font, value: Font.semibold(10.0), range: range)
-                    labelText.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: .stars(tinted: true)), range: range)
+                    let glyph: ChatTextInputTextCustomEmojiAttribute.Custom = component.resellPriceCurrency == .ton ? .ton(tinted: true) : .stars(tinted: true)
+                    labelText.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: glyph), range: range)
                     labelText.addAttribute(.kern, value: -1.5, range: NSRange(location: range.upperBound, length: 1))
                 }
                 
+                if let reselLabelCurrency = self.reselLabelCurrency, reselLabelCurrency != component.resellPriceCurrency {
+                    self.reselLabel.view?.removeFromSuperview()
+                    self.reselLabel = ComponentView<Empty>()
+                }
+                self.reselLabelCurrency = component.resellPriceCurrency
                 let resellSize = self.reselLabel.update(
                     transition: transition,
                     component: AnyComponent(
@@ -960,7 +1776,7 @@ public final class GiftItemComponent: Component {
                 } else {
                     resellBackgroundTransition = .immediate
                     
-                    resellBackground = BlurredBackgroundView(color: UIColor(rgb: 0x000000, alpha: 0.3), enableBlur: true) //UIVisualEffectView(effect: blurEffect)
+                    resellBackground = BlurredBackgroundView(color: UIColor(rgb: 0x000000, alpha: 0.3), enableBlur: true)
                     resellBackground.clipsToBounds = true
                     self.resellBackground = resellBackground
                     
@@ -984,14 +1800,53 @@ public final class GiftItemComponent: Component {
                 }
             }
             
-            if case .grid = component.mode {
+            var drawsSelection = false
+            switch component.mode {
+            case .generic, .grid, .upgradePreview:
+                drawsSelection = true
+            case .profile:
+                if case .trimmedBackground = component.selectionStyle {
+                    drawsSelection = true
+                }
+            default:
+                break
+            }
+            switch component.mode {
+            case _ where drawsSelection:
                 let lineWidth: CGFloat = 2.0
-                let selectionFrame = backgroundFrame.insetBy(dx: 3.0, dy: 3.0)
+                var selectionFrame = backgroundFrame.insetBy(dx: 2.0, dy: 2.0)
+                
+                var cornerRadius: CGFloat
+                switch component.style {
+                case .glass:
+                    cornerRadius = 14.0
+                case .legacy:
+                    cornerRadius = 6.0
+                }
+                if case .upgradePreview = component.mode {
+                    cornerRadius = 13.0
+                }
+                
+                var selectionColor = UIColor.white
+                if case .upgradePreview = component.mode, case let .preview(attributes, _) = component.subject, attributes.count == 1 {
+                    selectionColor = component.theme.list.itemAccentColor
+                }
+                if case let .trimmedBackground(color) = component.selectionStyle {
+                    selectionFrame = backgroundFrame
+                    cornerRadius = self.backgroundLayer.cornerRadius - lineWidth * 0.5
+                    selectionColor = color
+                    self.updateBackgroundTrim(isTrimmed: component.isSelected, backgroundSize: backgroundFrame.size, cornerRadius: self.backgroundLayer.cornerRadius, inset: lineWidth * 2.0, animated: !transition.animation.isImmediate)
+                }
                 
                 if component.isSelected {
                     let selectionLayer: SimpleShapeLayer
                     if let current = self.selectionLayer {
                         selectionLayer = current
+                        // The item can be resized while selected (a rotation, or iPhone Duo folding or unfolding),
+                        // so the outline follows the background rather than keeping the size it was created at.
+                        selectionLayer.strokeColor = selectionColor.cgColor
+                        transition.setFrame(layer: selectionLayer, frame: selectionFrame)
+                        transition.setShapeLayerPath(layer: selectionLayer, path: CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: lineWidth / 2.0, dy: lineWidth / 2.0), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
                     } else {
                         selectionLayer = SimpleShapeLayer()
                         self.selectionLayer = selectionLayer
@@ -1002,13 +1857,13 @@ public final class GiftItemComponent: Component {
                         }
                         
                         selectionLayer.fillColor = UIColor.clear.cgColor
-                        selectionLayer.strokeColor = UIColor.white.cgColor
+                        selectionLayer.strokeColor = selectionColor.cgColor
                         selectionLayer.lineWidth = lineWidth
                         selectionLayer.frame = selectionFrame
-                        selectionLayer.path = CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: lineWidth / 2.0, dy: lineWidth / 2.0), cornerWidth: 6.0, cornerHeight: 6.0, transform: nil)
+                        selectionLayer.path = CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: lineWidth / 2.0, dy: lineWidth / 2.0), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
                         
                         if !transition.animation.isImmediate {
-                            let initialPath = CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: 0.0, dy: 0.0), cornerWidth: 6.0, cornerHeight: 6.0, transform: nil)
+                            let initialPath = CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: 0.0, dy: 0.0), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
                             selectionLayer.animate(from: initialPath, to: selectionLayer.path as AnyObject, keyPath: "path", timingFunction: CAMediaTimingFunctionName.easeInEaseOut.rawValue, duration: 0.2)
                             selectionLayer.animateShapeLineWidth(from: 0.0, to: lineWidth, duration: 0.2)
                         }
@@ -1017,12 +1872,14 @@ public final class GiftItemComponent: Component {
                 } else if let selectionLayer = self.selectionLayer {
                     self.selectionLayer = nil
                     
-                    let targetPath = CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: 0.0, dy: 0.0), cornerWidth: 6.0, cornerHeight: 6.0, transform: nil)
+                    let targetPath = CGPath(roundedRect: CGRect(origin: .zero, size: selectionFrame.size).insetBy(dx: 0.0, dy: 0.0), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
                     selectionLayer.animate(from: selectionLayer.path, to: targetPath, keyPath: "path", timingFunction: CAMediaTimingFunctionName.easeInEaseOut.rawValue, duration: 0.2, removeOnCompletion: false)
                     selectionLayer.animateShapeLineWidth(from: selectionLayer.lineWidth, to: 0.0, duration: 0.2, removeOnCompletion: false, completion: { _ in
                         selectionLayer.removeFromSuperlayer()
                     })
                 }
+            default:
+                break
             }
             
             if case .select = component.mode {
@@ -1054,6 +1911,14 @@ public final class GiftItemComponent: Component {
             if let outline = component.outline {
                 let lineWidth: CGFloat = 2.0
                 let outlineFrame = backgroundFrame
+                let hasRibbon = self.ribbon.layer.superlayer != nil
+                let outlineRenderState = OutlineRenderState(
+                    size: outlineFrame.size,
+                    cornerRadius: cornerRadius,
+                    outline: outline,
+                    hasRibbon: hasRibbon,
+                    themeId: ObjectIdentifier(component.theme)
+                )
                 
                 let outlineLayer: SimpleLayer
                 if let current = self.outlineLayer {
@@ -1061,17 +1926,20 @@ public final class GiftItemComponent: Component {
                 } else {
                     outlineLayer = SimpleLayer()
                     self.outlineLayer = outlineLayer
-                    if self.ribbon.layer.superlayer != nil {
-                        self.layer.insertSublayer(outlineLayer, below: self.ribbon.layer)
-                    } else {
-                        self.layer.addSublayer(outlineLayer)
-                    }
-
+                }
+                
+                if hasRibbon {
+                    self.layer.insertSublayer(outlineLayer, below: self.ribbon.layer)
+                } else if outlineLayer.superlayer == nil {
+                    self.layer.addSublayer(outlineLayer)
+                }
+                
+                if self.outlineRenderState != outlineRenderState {
                     let image = generateImage(outlineFrame.size, rotatedContext: { size, context in
                         context.clear(CGRect(origin: .zero, size: size))
                         
-                        context.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: outlineFrame.size), cornerWidth: 10.0, cornerHeight: 10.0, transform: nil))
-                        context.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: outlineFrame.size).insetBy(dx: lineWidth, dy: lineWidth), cornerWidth: 8.0, cornerHeight: 8.0, transform: nil))
+                        context.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: outlineFrame.size), cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+                        context.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: outlineFrame.size).insetBy(dx: lineWidth, dy: lineWidth), cornerWidth: cornerRadius - 2.0, cornerHeight: cornerRadius - 2.0, transform: nil))
                         
                         context.clip(using: .evenOdd)
                         
@@ -1091,7 +1959,12 @@ public final class GiftItemComponent: Component {
                             context.translateBy(x: 0.0, y: size.height)
                             context.scaleBy(x: 1.0, y: -1.0)
                             
-                            context.clip(to: CGRect(origin: CGPoint(x: size.width - 58.0, y: 91.0 - UIScreenPixel), size: ribbonOutline.size), mask: cgImage)
+                            var maskY = 91.0 - UIScreenPixel
+                            if size.height < 121.0 {
+                                maskY = 57.0 - UIScreenPixel
+                            }
+                            
+                            context.clip(to: CGRect(origin: CGPoint(x: size.width - 58.0 - UIScreenPixel, y: maskY), size: ribbonOutline.size), mask: cgImage)
                             context.setBlendMode(.clear)
                             context.setFillColor(UIColor.clear.cgColor)
                             context.fill(CGRect(origin: .zero, size: size))
@@ -1100,12 +1973,13 @@ public final class GiftItemComponent: Component {
                         }
                     })
                     outlineLayer.contents = image?.cgImage
-
-                    outlineLayer.frame = outlineFrame
+                    self.outlineRenderState = outlineRenderState
                 }
                 
+                transition.setFrame(layer: outlineLayer, frame: outlineFrame)
             } else if let outlineLayer = self.outlineLayer {
                 self.outlineLayer = nil
+                self.outlineRenderState = nil
                 outlineLayer.removeFromSuperlayer()
             }
             
@@ -1115,7 +1989,108 @@ public final class GiftItemComponent: Component {
             } else {
                 self.containerButton.isUserInteractionEnabled = false
             }
-                        
+            
+            // VoiceOver: a tile is one element, selected while it is the chosen one. A collectible reads "Title #number"
+            // (the model picture and the ribbon number on screen); a Premium or Stars gift reads the gift (its emoji when
+            // it has no title) and the texts on the tile, its ribbon ("-35%", "limited") last. A tappable tile is its
+            // button; otherwise the tile itself is the element, which a wrapping button (PlainButtonComponent) reads.
+            var accessibilityLabel: String?
+            if case let .uniqueGift(gift, _) = component.subject {
+                var label = gift.title
+                if let ribbon = component.ribbon, !ribbon.text.isEmpty {
+                    label += " \(ribbon.text)"
+                } else {
+                    label += " #\(gift.number)"
+                }
+                accessibilityLabel = label
+            } else {
+                var giftName: String?
+                if case let .starGift(gift, _) = component.subject {
+                    giftName = gift.title
+                    if giftName == nil {
+                        for case let .Sticker(displayText, _, _) in gift.file.attributes where !displayText.isEmpty {
+                            giftName = displayText
+                            break
+                        }
+                    }
+                    if giftName == nil {
+                        // A gift with neither a title nor an emoji: name what the tile gives.
+                        giftName = component.strings.Gift_View_Title
+                    }
+                }
+                // "#" in a price or label is where the Stars glyph is drawn.
+                func shownText(_ text: String?) -> String? {
+                    guard let text else {
+                        return nil
+                    }
+                    let cleaned = text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "#", with: "").split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                    return cleaned.isEmpty ? nil : cleaned
+                }
+                var price: String?
+                switch component.subject {
+                case let .premium(_, priceValue), let .starGift(_, priceValue):
+                    price = priceValue
+                default:
+                    break
+                }
+                let texts: [String] = [giftName, shownText(component.title), shownText(component.subtitle), shownText(price), shownText(component.label), shownText(component.ribbon?.text)].compactMap { $0 }
+                accessibilityLabel = texts.isEmpty ? nil : texts.joined(separator: ", ")
+            }
+            let accessibilityTraits: UIAccessibilityTraits = component.isSelected ? [.button, .selected] : .button
+            // Tiles of a grid are read on their own; a tile used as an icon beside text that already names the gift
+            // (alerts, table rows, the auction panel) is not. `.thumbnail` and `.preview` are what message bubbles show:
+            // the chat screen keeps its own accessibility (its pass is separate), so those keep their tree as it was.
+            enum TileRole {
+                case grid
+                case icon
+                case untouched
+            }
+            let role: TileRole
+            switch component.mode {
+            case .generic, .profile, .grid, .select, .upgradePreview:
+                role = .grid
+            case .buttonIcon, .tableIcon, .header:
+                role = .icon
+            case .thumbnail, .preview:
+                role = component.action != nil ? .grid : .untouched
+            }
+            if role == .untouched {
+                // As before this pass: nothing set here.
+            } else if component.action != nil {
+                self.containerButton.isAccessibilityElement = true
+                self.containerButton.accessibilityLabel = accessibilityLabel
+                self.containerButton.accessibilityTraits = accessibilityTraits
+                self.isAccessibilityElement = false
+                self.accessibilityElementsHidden = false
+            } else if role == .grid {
+                self.containerButton.isAccessibilityElement = false
+                self.isAccessibilityElement = accessibilityLabel != nil
+                self.accessibilityLabel = accessibilityLabel
+                self.accessibilityTraits = component.isSelected ? [.staticText, .selected] : .staticText
+                self.accessibilityElementsHidden = false
+            } else {
+                self.containerButton.isAccessibilityElement = false
+                self.isAccessibilityElement = false
+                self.accessibilityLabel = nil
+                self.accessibilityElementsHidden = true
+            }
+            if role != .untouched {
+                // The pin glyph on a pinned tile is read as the tile's value.
+                let pinnedValue: String? = component.isPinned ? component.strings.VoiceOver_ChatList_Pinned : nil
+                if component.action != nil {
+                    self.containerButton.accessibilityValue = pinnedValue
+                } else if role == .grid {
+                    self.accessibilityValue = pinnedValue
+                }
+                self.pinnedIcon?.isAccessibilityElement = false
+                self.pinnedIcon?.accessibilityElementsHidden = true
+                // The ribbon's text is part of that label.
+                self.ribbon.accessibilityElementsHidden = true
+                self.ribbonOutline.accessibilityElementsHidden = true
+                self.ribbonText.view?.isAccessibilityElement = false
+                self.ribbonText.view?.accessibilityElementsHidden = true
+            }
+            
             return size
         }
     }
@@ -1129,28 +2104,34 @@ public final class GiftItemComponent: Component {
     }
 }
 
-private final class ButtonContentComponent: Component {
+public final class StarsButtonContentComponent: Component {
     let context: AccountContext
     let text: String
     let color: UIColor
     let tinted: Bool
     let starsColor: UIColor?
+    let font: UIFont
+    let height: CGFloat
     
     public init(
         context: AccountContext,
         text: String,
         color: UIColor,
         tinted: Bool = false,
-        starsColor: UIColor? = nil
+        starsColor: UIColor? = nil,
+        font: UIFont = Font.semibold(11.0),
+        height: CGFloat = 30.0
     ) {
         self.context = context
         self.text = text
         self.color = color
         self.tinted = tinted
         self.starsColor = starsColor
+        self.font = font
+        self.height = height
     }
 
-    public static func ==(lhs: ButtonContentComponent, rhs: ButtonContentComponent) -> Bool {
+    public static func ==(lhs: StarsButtonContentComponent, rhs: StarsButtonContentComponent) -> Bool {
         if lhs.context !== rhs.context {
             return false
         }
@@ -1166,11 +2147,17 @@ private final class ButtonContentComponent: Component {
         if lhs.starsColor != rhs.starsColor {
             return false
         }
+        if lhs.font != rhs.font {
+            return false
+        }
+        if lhs.height != rhs.height {
+            return false
+        }
         return true
     }
 
     public final class View: UIView {
-        private var component: ButtonContentComponent?
+        private var component: StarsButtonContentComponent?
         private weak var componentState: EmptyComponentState?
         
         private let backgroundLayer = SimpleLayer()
@@ -1189,7 +2176,7 @@ private final class ButtonContentComponent: Component {
             fatalError("init(coder:) has not been implemented")
         }
         
-        func update(component: ButtonContentComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
+        func update(component: StarsButtonContentComponent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
             self.component = component
             self.componentState = state
             
@@ -1198,7 +2185,7 @@ private final class ButtonContentComponent: Component {
                 textColor = .white
             }
                         
-            let attributedText = NSMutableAttributedString(string: component.text, font: Font.semibold(11.0), textColor: textColor)
+            let attributedText = NSMutableAttributedString(string: component.text, font: component.font, textColor: textColor)
             let range = (attributedText.string as NSString).range(of: "#")
             if range.location != NSNotFound {
                 attributedText.addAttribute(ChatTextInputAttributes.customEmoji, value: ChatTextInputTextCustomEmojiAttribute(interactivelySelectedFromPackId: nil, fileId: 0, file: nil, custom: .stars(tinted: component.tinted)), range: range)
@@ -1224,7 +2211,7 @@ private final class ButtonContentComponent: Component {
             )
             
             let padding: CGFloat = 9.0
-            let size = CGSize(width: titleSize.width + padding * 2.0, height: 30.0)
+            let size = CGSize(width: titleSize.width + padding * 2.0, height: component.height)
             
             if let starsColor = component.starsColor {
                 let starsLayer: StarsButtonEffectLayer
@@ -1235,8 +2222,10 @@ private final class ButtonContentComponent: Component {
                     self.layer.addSublayer(starsLayer)
                     self.starsLayer = starsLayer
                 }
+                starsLayer.masksToBounds = true
                 starsLayer.frame = CGRect(origin: .zero, size: size)
                 starsLayer.update(color: starsColor, size: size)
+                starsLayer.cornerRadius = size.height * 0.5
             } else {
                 self.starsLayer?.removeFromSuperlayer()
                 self.starsLayer = nil
@@ -1261,7 +2250,7 @@ private final class ButtonContentComponent: Component {
                 }
             }
             
-            self.backgroundLayer.backgroundColor = backgroundColor.cgColor
+            transition.setBackgroundColor(layer: self.backgroundLayer, color: backgroundColor)
             transition.setFrame(layer: self.backgroundLayer, frame: CGRect(origin: .zero, size: size))
             self.backgroundLayer.cornerRadius = size.height / 2.0
                         

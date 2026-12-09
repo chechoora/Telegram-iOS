@@ -1,7 +1,6 @@
 import Foundation
 import UIKit
 import AsyncDisplayKit
-import Postbox
 import Display
 import SwiftSignalKit
 import TelegramCore
@@ -24,6 +23,10 @@ class SettingsSearchRecentItem: ListViewItem {
     let deleted: () -> Void
     
     let header: ListViewItemHeader?
+
+    public var neighborDescriptor: AnyEquatable {
+        return AnyEquatable(HeaderNeighborDescriptor(headerId: self.header?.id, headerFamily: .settingsSearchRecent))
+    }
     
     init(account: Account, theme: PresentationTheme, strings: PresentationStrings, title: String, breadcrumbs: [String], isFaq: Bool, action: @escaping () -> Void, deleted: @escaping () -> Void, header: ListViewItemHeader) {
         self.theme = theme
@@ -37,21 +40,21 @@ class SettingsSearchRecentItem: ListViewItem {
         self.header = header
     }
     
-    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = SettingsSearchRecentItemNode()
             let makeLayout = node.asyncLayout()
             
-            var previousHeader: ListViewItemHeader?
-            if let previousItem = previousItem as? SettingsSearchRecentItem {
-                previousHeader = previousItem.header
+            var previousHeader: ListViewItemNode.HeaderId?
+            if let previousItem = neighbors.previous?.base(HeaderNeighborFacet.self), previousItem.headerFamily == .settingsSearchRecent {
+                previousHeader = previousItem.headerId
             }
-            var nextHeader: ListViewItemHeader?
-            if let nextItem = nextItem as? SettingsSearchRecentItem {
-                nextHeader = nextItem.header
+            var nextHeader: ListViewItemNode.HeaderId?
+            if let nextItem = neighbors.next?.base(HeaderNeighborFacet.self), nextItem.headerFamily == .settingsSearchRecent {
+                nextHeader = nextItem.headerId
             }
             
-            let (nodeLayout, nodeApply) = makeLayout(self, params, nextItem == nil || nextHeader?.id != self.header?.id, !(previousItem is SettingsSearchRecentItem) || previousHeader?.id != self.header?.id)
+            let (nodeLayout, nodeApply) = makeLayout(self, params, neighbors.next == nil || nextHeader != self.header?.id, neighbors.previous?.base(HeaderNeighborFacet.self)?.headerFamily != .settingsSearchRecent || previousHeader != self.header?.id)
             node.contentSize = nodeLayout.contentSize
             node.insets = nodeLayout.insets
             
@@ -59,21 +62,21 @@ class SettingsSearchRecentItem: ListViewItem {
         }
     }
     
-    func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             if let nodeValue = node() as? SettingsSearchRecentItemNode {
                 let layout = nodeValue.asyncLayout()
                 async {
-                    var previousHeader: ListViewItemHeader?
-                    if let previousItem = previousItem as? SettingsSearchRecentItem {
-                        previousHeader = previousItem.header
+                    var previousHeader: ListViewItemNode.HeaderId?
+                    if let previousItem = neighbors.previous?.base(HeaderNeighborFacet.self), previousItem.headerFamily == .settingsSearchRecent {
+                        previousHeader = previousItem.headerId
                     }
-                    var nextHeader: ListViewItemHeader?
-                    if let nextItem = nextItem as? SettingsSearchRecentItem {
-                        nextHeader = nextItem.header
+                    var nextHeader: ListViewItemNode.HeaderId?
+                    if let nextItem = neighbors.next?.base(HeaderNeighborFacet.self), nextItem.headerFamily == .settingsSearchRecent {
+                        nextHeader = nextItem.headerId
                     }
                     
-                    let (nodeLayout, apply) = layout(self, params, nextItem == nil || nextHeader?.id != self.header?.id, !(previousItem is SettingsSearchRecentItem) || previousHeader?.id != self.header?.id)
+                    let (nodeLayout, apply) = layout(self, params, neighbors.next == nil || nextHeader != self.header?.id, neighbors.previous?.base(HeaderNeighborFacet.self)?.headerFamily != .settingsSearchRecent || previousHeader != self.header?.id)
                     Queue.mainQueue().async {
                         completion(nodeLayout, { info in
                             apply().1(info)
@@ -127,7 +130,7 @@ class SettingsSearchRecentItemNode: ItemListRevealOptionsItemNode {
         self.subtitleNode.contentMode = .left
         self.subtitleNode.contentsScale = UIScreenScale
         
-        super.init(layerBacked: false, dynamicBounce: false, rotated: false, seeThrough: false)
+        super.init(layerBacked: false, rotated: false, seeThrough: false)
         
         self.addSubnode(self.backgroundNode)
         self.addSubnode(self.separatorNode)
@@ -135,41 +138,17 @@ class SettingsSearchRecentItemNode: ItemListRevealOptionsItemNode {
         self.addSubnode(self.subtitleNode)
     }
     
-    override func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, previousItem: ListViewItem?, nextItem: ListViewItem?) {
+    override func layoutForParams(_ params: ListViewItemLayoutParams, item: ListViewItem, neighbors: ListViewItemNeighbors) {
         if let item = self.item {
             let makeLayout = self.asyncLayout()
-            let (nodeLayout, nodeApply) = makeLayout(item, params, nextItem == nil, previousItem == nil)
+            let (nodeLayout, nodeApply) = makeLayout(item, params, neighbors.next == nil, neighbors.previous == nil)
             self.contentSize = nodeLayout.contentSize
             self.insets = nodeLayout.insets
             let _ = nodeApply()
         }
     }
     
-    override func setHighlighted(_ highlighted: Bool, at point: CGPoint, animated: Bool) {
-        super.setHighlighted(highlighted, at: point, animated: animated)
-        
-        if highlighted {
-            self.highlightedBackgroundNode.alpha = 1.0
-            if self.highlightedBackgroundNode.supernode == nil {
-                self.insertSubnode(self.highlightedBackgroundNode, aboveSubnode: self.separatorNode)
-            }
-        } else {
-            if self.highlightedBackgroundNode.supernode != nil {
-                if animated {
-                    self.highlightedBackgroundNode.layer.animateAlpha(from: self.highlightedBackgroundNode.alpha, to: 0.0, duration: 0.4, completion: { [weak self] completed in
-                        if let strongSelf = self {
-                            if completed {
-                                strongSelf.highlightedBackgroundNode.removeFromSupernode()
-                            }
-                        }
-                    })
-                    self.highlightedBackgroundNode.alpha = 0.0
-                } else {
-                    self.highlightedBackgroundNode.removeFromSupernode()
-                }
-            }
-        }
-    }
+
     
     func asyncLayout() -> (_ item: SettingsSearchRecentItem, _ params: ListViewItemLayoutParams, _ last: Bool, _ firstWithHeader: Bool) -> (ListViewItemNodeLayout, () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) {
         let makeTitleLayout = TextNode.asyncLayout(self.titleNode)
@@ -187,14 +166,14 @@ class SettingsSearchRecentItemNode: ItemListRevealOptionsItemNode {
             
             let (subtitleLayout, subtitleApply) = makeSubtitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: subtitle, font: subtitleFont, textColor: item.theme.list.itemPrimaryTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: CGSize(width: params.width - leftInset - 16.0 - rightInset, height: CGFloat.greatestFiniteMagnitude), alignment: .natural, cutout: nil, insets: UIEdgeInsets()))
             
-            var height = titleLayout.size.height
-            if subtitle.isEmpty {
-                height += 22.0
-            } else {
-                height += 39.0
+            var height: CGFloat = 30.0 + titleLayout.size.height
+            if !subtitle.isEmpty {
+                height += 9.0
             }
+            
             let contentSize = CGSize(width: params.width, height: height)
             let nodeLayout = ListViewItemNodeLayout(contentSize: contentSize, insets: UIEdgeInsets(top: firstWithHeader ? 29.0 : 0.0, left: 0.0, bottom: 0.0, right: 0.0))
+            
             return (nodeLayout, { [weak self] in
                 var updatedTheme: PresentationTheme?
                 if currentItem?.theme !== item.theme {
@@ -215,7 +194,7 @@ class SettingsSearchRecentItemNode: ItemListRevealOptionsItemNode {
                         let _ = titleApply()
                         let _ = subtitleApply()
                         
-                        let titleY: CGFloat = subtitle.isEmpty ? 11.0 : 11.0
+                        let titleY: CGFloat = subtitle.isEmpty ? 16.0 - UIScreenPixel : 11.0
                         strongSelf.titleNode.frame = CGRect(origin: CGPoint(x: leftInset, y: titleY), size: titleLayout.size)
                         strongSelf.subtitleNode.frame = CGRect(origin: CGPoint(x: leftInset, y: titleY + titleLayout.size.height + 1.0), size: subtitleLayout.size)
                         
@@ -223,16 +202,16 @@ class SettingsSearchRecentItemNode: ItemListRevealOptionsItemNode {
                         let topHighlightInset: CGFloat = (firstWithHeader || !nodeLayout.insets.top.isZero) ? 0.0 : separatorHeight
                         
                         strongSelf.backgroundNode.frame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: nodeLayout.contentSize.width, height: nodeLayout.contentSize.height))
-                        strongSelf.highlightedBackgroundNode.frame = CGRect(origin: CGPoint(x: 0.0, y: -nodeLayout.insets.top - topHighlightInset), size: CGSize(width: nodeLayout.size.width, height: nodeLayout.size.height + topHighlightInset))
+                        strongSelf.updateRevealOptionsHighlightedBackgroundFrame(strongSelf.highlightedBackgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: -topHighlightInset), size: CGSize(width: nodeLayout.size.width, height: nodeLayout.contentSize.height + topHighlightInset)), aboveNodes: [strongSelf.separatorNode, strongSelf.backgroundNode])
+                        strongSelf.updateRevealOptionsSeparatorNodes(top: nil, bottom: strongSelf.separatorNode, topIsHidden: true, bottomIsHidden: last)
                         strongSelf.separatorNode.frame = CGRect(origin: CGPoint(x: leftInset, y: nodeLayout.contentSize.height - separatorHeight), size: CGSize(width: nodeLayout.size.width, height: separatorHeight))
-                        strongSelf.separatorNode.isHidden = last
                         
                         strongSelf.updateLayout(size: nodeLayout.contentSize, leftInset: params.leftInset, rightInset: params.rightInset)
                         
                         var revealOptions: [ItemListRevealOption] = []
                         if item.isFaq {
                         } else {
-                            revealOptions.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.strings.Common_Delete, icon: .none, color: item.theme.list.itemDisclosureActions.destructive.fillColor, textColor: item.theme.list.itemDisclosureActions.destructive.foregroundColor))
+                            revealOptions.append(ItemListRevealOption(key: RevealOptionKey.delete.rawValue, title: item.strings.Common_Delete, icon: .none, color: item.theme.list.itemDisclosureActions.destructive.fillColor, iconColor: item.theme.list.itemDisclosureActions.destructive.foregroundColor, textColor: item.theme.list.itemSecondaryTextColor, isDestructive: true))
                         }
                         strongSelf.setRevealOptions((left: [], right: revealOptions))
                     }
@@ -285,4 +264,8 @@ class SettingsSearchRecentItemNode: ItemListRevealOptionsItemNode {
         self.setRevealOptionsOpened(false, animated: true)
         self.revealOptionsInteractivelyClosed()
     }
+}
+
+public extension ListViewItemHeaderFamily {
+    static let settingsSearchRecent = ListViewItemHeaderFamily("settingsSearchRecent")
 }

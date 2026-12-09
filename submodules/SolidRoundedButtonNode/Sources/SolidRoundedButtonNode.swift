@@ -6,6 +6,7 @@ import SwiftSignalKit
 import HierarchyTrackingLayer
 import ShimmerEffect
 import ManagedAnimationNode
+import GlassBackgroundComponent
 
 private func generateIndefiniteActivityIndicatorImage(color: UIColor, diameter: CGFloat = 22.0, lineWidth: CGFloat = 2.0) -> UIImage? {
     return generateImage(CGSize(width: diameter, height: diameter), rotatedContext: { size, context in
@@ -164,8 +165,10 @@ private final class BadgeNode: ASDisplayNode {
 
 public final class SolidRoundedButtonNode: ASDisplayNode {
     private var theme: SolidRoundedButtonTheme
+    private var glass: Bool
+    private var glassInset: Bool
     private var fontSize: CGFloat
-    private let gloss: Bool
+    private let isShimmering: Bool
     
     public let buttonBackgroundNode: ASImageNode
     private var buttonBackgroundAnimationView: UIImageView?
@@ -174,7 +177,9 @@ public final class SolidRoundedButtonNode: ASDisplayNode {
     private var borderView: UIView?
     private var borderMaskView: UIView?
     private var borderShimmerView: ShimmerEffectForegroundView?
-        
+            
+    private var chromeView: UIImageView?
+    
     private let buttonNode: HighlightTrackingButtonNode
     public let titleNode: ImmediateTextNode
     private let subtitleNode: ImmediateTextNode
@@ -267,10 +272,14 @@ public final class SolidRoundedButtonNode: ASDisplayNode {
                         _ = self.updateLayout(width: width, transition: .immediate)
                     }
                     
-                    if self.gloss {
+                    if self.isShimmering {
                         self.animationTimer?.invalidate()
                         
-                        Queue.mainQueue().after(1.25) {
+                        Queue.mainQueue().after(1.25) { [weak self] in
+                            guard let self else {
+                                return
+                            }
+
                             self.animationNode?.play()
                             
                             let timer = SwiftSignalKit.Timer(timeout: self.animationLoopTime, repeat: true, completion: { [weak self] in
@@ -338,14 +347,16 @@ public final class SolidRoundedButtonNode: ASDisplayNode {
         }
     }
     
-    public init(title: String? = nil, icon: UIImage? = nil, theme: SolidRoundedButtonTheme, font: SolidRoundedButtonFont = .bold, fontSize: CGFloat = 17.0, height: CGFloat = 48.0, cornerRadius: CGFloat = 24.0, gloss: Bool = false) {
+    public init(title: String? = nil, icon: UIImage? = nil, theme: SolidRoundedButtonTheme, glass: Bool = false, glassInset: Bool = false, font: SolidRoundedButtonFont = .bold, fontSize: CGFloat = 17.0, height: CGFloat = 48.0, cornerRadius: CGFloat = 24.0, isShimmering: Bool = false) {
         self.theme = theme
+        self.glass = glass
+        self.glassInset = glassInset
         self.font = font
         self.fontSize = fontSize
         self.buttonHeight = height
         self.buttonCornerRadius = cornerRadius
         self.title = title
-        self.gloss = gloss
+        self.isShimmering = isShimmering
         
         self.buttonBackgroundNode = ASImageNode()
         self.buttonBackgroundNode.displaysAsynchronously = false
@@ -443,7 +454,7 @@ public final class SolidRoundedButtonNode: ASDisplayNode {
     }
         
     private func setupGloss() {
-        if self.gloss {
+        if self.isShimmering {
             if self.shimmerView == nil {
                 let shimmerView = ShimmerEffectForegroundView()
                 self.shimmerView = shimmerView
@@ -792,7 +803,61 @@ public final class SolidRoundedButtonNode: ASDisplayNode {
             self.subtitleNode.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.3)
         }
         
+        if self.glass {
+            let chromeView: UIImageView
+            var chromeTransition = transition
+            if let current = self.chromeView {
+                chromeView = current
+            } else {
+                chromeTransition = .immediate
+                chromeView = UIImageView()
+                self.chromeView = chromeView
+                if let shimmeringView = self.shimmerView {
+                    self.view.insertSubview(chromeView, aboveSubview: shimmeringView)
+                } else {
+                    self.view.insertSubview(chromeView, aboveSubview: self.buttonBackgroundNode.view)
+                }
+                
+                chromeView.layer.compositingFilter = "overlayBlendMode"
+                chromeView.alpha = 0.8
+                chromeView.image = GlassBackgroundView.generateForegroundImage(size: CGSize(width: 26.0 * 2.0, height: 26.0 * 2.0), isDark: self.theme.backgroundColor.lightness < 0.4, fillColor: .clear)
+            }
+            chromeTransition.updateFrame(view: chromeView, frame: CGRect(origin: .zero, size: buttonSize))
+        }
+        
         return buttonSize.height
+    }
+    
+    /// Lays out every layer that draws the button's shape (background, shimmer, border, glass chrome) at `size` with
+    /// `cornerRadius`, all on `transition`, so the button can morph into another capsule without any of them keeping
+    /// its own size or corner. The glass chrome keeps its width and extends past a narrower shape's right end: clip the
+    /// node to the same shape. Calling it with the button's own size and `buttonCornerRadius` on `.immediate`, once its
+    /// animations have finished, restores the button.
+    public func updateShape(size: CGSize, cornerRadius: CGFloat, transition: ContainedViewLayoutTransition) {
+        let frame = CGRect(origin: CGPoint(), size: size)
+        transition.updateFrame(node: self.buttonBackgroundNode, frame: frame)
+        transition.updateCornerRadius(node: self.buttonBackgroundNode, cornerRadius: cornerRadius)
+        
+        if let shimmerView = self.shimmerView, let borderView = self.borderView, let borderMaskView = self.borderMaskView, let borderShimmerView = self.borderShimmerView {
+            transition.updateFrame(view: shimmerView, frame: frame)
+            transition.updateCornerRadius(layer: shimmerView.layer, cornerRadius: cornerRadius)
+            transition.updateFrame(view: borderView, frame: frame)
+            transition.updateFrame(view: borderMaskView, frame: frame)
+            transition.updateCornerRadius(layer: borderMaskView.layer, cornerRadius: cornerRadius)
+            transition.updateFrame(view: borderShimmerView, frame: frame)
+        }
+        
+        if let chromeView = self.chromeView {
+            // The chrome is a stretchable capsule edge drawn for `buttonHeight`: a lower frame would squash only its
+            // vertical caps into elliptical corners. Scale it uniformly about its left edge instead, so its left arcs
+            // shrink exactly with the background's while it stays a capsule. Its width is left alone: animating it
+            // too would make the visible width (width × scale) lag the background's mid-animation.
+            let scale = size.height / self.buttonHeight
+            let chromeWidth = self.validLayout ?? size.width
+            transition.updateBounds(layer: chromeView.layer, bounds: CGRect(origin: CGPoint(), size: CGSize(width: chromeWidth, height: self.buttonHeight)))
+            transition.updatePosition(layer: chromeView.layer, position: CGPoint(x: chromeWidth * scale * 0.5, y: size.height * 0.5))
+            transition.updateTransformScale(layer: chromeView.layer, scale: scale)
+        }
     }
     
     @objc private func buttonPressed() {
@@ -1015,7 +1080,11 @@ public final class SolidRoundedButtonView: UIView {
                     if self.gloss {
                         self.animationTimer?.invalidate()
                         
-                        Queue.mainQueue().after(1.25) {
+                        Queue.mainQueue().after(1.25) { [weak self] in
+                            guard let self else {
+                                return
+                            }
+
                             self.animationNode?.play()
                             
                             let timer = SwiftSignalKit.Timer(timeout: self.animationLoopTime, repeat: true, completion: { [weak self] in

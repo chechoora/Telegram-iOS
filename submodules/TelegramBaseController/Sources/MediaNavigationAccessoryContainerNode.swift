@@ -17,14 +17,14 @@ public final class MediaNavigationAccessoryContainerNode: ASDisplayNode, ASGestu
     
     private var presentationData: PresentationData
     
-    init(context: AccountContext, presentationData: PresentationData, displayBackground: Bool) {
+    init(context: AccountContext, presentationData: PresentationData, displayBackground: Bool, customTintColor: UIColor? = nil) {
         self.displayBackground = displayBackground
 
         self.presentationData = presentationData
         
         self.backgroundNode = ASDisplayNode()
         self.separatorNode = ASDisplayNode()
-        self.headerNode = MediaNavigationAccessoryHeaderNode(context: context, presentationData: presentationData)
+        self.headerNode = MediaNavigationAccessoryHeaderNode(context: context, presentationData: presentationData, customTintColor: customTintColor)
         
         super.init()
 
@@ -38,7 +38,10 @@ public final class MediaNavigationAccessoryContainerNode: ASDisplayNode, ASGestu
         self.addSubnode(self.headerNode)
     }
     
-    func updatePresentationData(_ presentationData: PresentationData) {
+    public func updatePresentationData(_ presentationData: PresentationData) {
+        if self.presentationData.theme === presentationData.theme && self.presentationData.strings === presentationData.strings {
+            return
+        }
         self.presentationData = presentationData
 
         if self.displayBackground {

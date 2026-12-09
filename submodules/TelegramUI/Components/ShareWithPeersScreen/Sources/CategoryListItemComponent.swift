@@ -173,7 +173,7 @@ final class CategoryListItemComponent: Component {
             
             let contextInset: CGFloat = 0.0
             
-            let height: CGFloat = 56.0
+            let height: CGFloat = 64.0
             let verticalInset: CGFloat = 0.0
             var leftInset: CGFloat = 62.0
             let rightInset: CGFloat = contextInset * 2.0 + 8.0
@@ -264,7 +264,7 @@ final class CategoryListItemComponent: Component {
                 containerSize: CGSize(width: availableSize.width - leftInset - rightInset, height: 100.0)
             )
             
-            let titleSpacing: CGFloat = 1.0
+            let titleSpacing: CGFloat = 3.0
             var centralContentHeight: CGFloat = titleSize.height
             if !labelData.0.isEmpty {
                 centralContentHeight += titleSpacing + labelSize.height
@@ -315,6 +315,17 @@ final class CategoryListItemComponent: Component {
             
             let containerFrame = CGRect(origin: CGPoint(x: contextInset, y: verticalInset), size: CGSize(width: availableSize.width - contextInset * 2.0, height: height - verticalInset * 2.0))
             transition.setFrame(view: self.containerButton, frame: containerFrame)
+            
+            // VoiceOver: one button per audience, its name and the line under it ("exclude people", "John Telegram"),
+            // `.selected` for the chosen one. Activation is the tap: choose it, or open its list once chosen.
+            var isSelected = false
+            if case .editing(true, _) = component.selectionState {
+                isSelected = true
+            }
+            self.containerButton.isAccessibilityElement = true
+            self.containerButton.accessibilityLabel = component.title
+            self.containerButton.accessibilityValue = component.subtitle
+            self.containerButton.accessibilityTraits = isSelected ? [.button, .selected] : .button
             
             return CGSize(width: availableSize.width, height: height)
         }

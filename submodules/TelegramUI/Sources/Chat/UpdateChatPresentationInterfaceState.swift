@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
@@ -14,26 +13,96 @@ import PresentationDataUtils
 import TelegramCallsUI
 import AttachmentUI
 import WebUI
+import LegacyChatHeaderPanelComponent
+import ComponentFlow
+import ComponentDisplayAdapters
+import ChatTitleView
+import EmojiStatusComponent
+
+extension ChatControllerImpl {
+    func updateRightNavigationButtons(presentationInterfaceState: ChatPresentationInterfaceState, transition: ContainedViewLayoutTransition) {
+        var buttonsAnimated = transition.isAnimated
+        let sideListKind = self.currentSideListKind(presentationInterfaceState: presentationInterfaceState)
+        self.sideListButtonKind = sideListKind
+        // The buttons' icons are tinted when they are made: a theme change makes them again.
+        let themeUpdated = self.rightNavigationButtonsTheme !== presentationInterfaceState.theme
+        self.rightNavigationButtonsTheme = presentationInterfaceState.theme
+        if let button = rightNavigationButtonForChatInterfaceState(context: self.context, presentationInterfaceState: presentationInterfaceState, strings: presentationInterfaceState.strings, currentButton: themeUpdated ? nil : self.rightNavigationButton, target: self, selector: #selector(self.rightNavigationButtonAction), chatInfoNavigationButton: self.chatInfoNavigationButton, moreInfoNavigationButton: self.moreInfoNavigationButton, sideListKind: sideListKind) {
+            if self.rightNavigationButton != button {
+                if let currentButton = self.rightNavigationButton?.action, currentButton == button.action {
+                    buttonsAnimated = false
+                }
+                self.rightNavigationButton = button
+            }
+        } else if let _ = self.rightNavigationButton {
+            self.rightNavigationButton = nil
+        }
+
+        if let button = secondaryRightNavigationButtonForChatInterfaceState(context: self.context, presentationInterfaceState: presentationInterfaceState, strings: presentationInterfaceState.strings, currentButton: themeUpdated ? nil : self.secondaryRightNavigationButton, target: self, selector: #selector(self.secondaryRightNavigationButtonAction), chatInfoNavigationButton: self.chatInfoNavigationButton, moreInfoNavigationButton: self.moreInfoNavigationButton, sideListKind: sideListKind) {
+            if self.secondaryRightNavigationButton != button {
+                if let currentButton = self.secondaryRightNavigationButton?.action, currentButton == button.action {
+                    buttonsAnimated = false
+                }
+                if case .replyThread = self.chatLocation {
+                    buttonsAnimated = false
+                }
+                self.secondaryRightNavigationButton = button
+            }
+        } else if let _ = self.secondaryRightNavigationButton {
+            self.secondaryRightNavigationButton = nil
+        }
+
+        // The sidebar button stays outermost, with Saved Messages' search before it.
+        let rightBarButtons: [UIBarButtonItem]
+        if self.rightNavigationButton?.action == .toggleSideList {
+            rightBarButtons = [self.secondaryRightNavigationButton, self.rightNavigationButton].compactMap { $0?.buttonItem }
+        } else {
+            rightBarButtons = [self.rightNavigationButton, self.secondaryRightNavigationButton].compactMap { $0?.buttonItem }
+        }
+        var rightBarButtonsUpdated = false
+        let currentRightBarButtons = self.navigationItem.rightBarButtonItems ?? []
+        if rightBarButtons.count != currentRightBarButtons.count {
+            rightBarButtonsUpdated = true
+        } else {
+            for i in 0 ..< rightBarButtons.count {
+                if rightBarButtons[i] !== currentRightBarButtons[i] {
+                    rightBarButtonsUpdated = true
+                    break
+                }
+            }
+        }
+        if rightBarButtonsUpdated {
+            self.navigationItem.setRightBarButtonItems(rightBarButtons, animated: buttonsAnimated)
+        }
+    }
+}
 
 func updateChatPresentationInterfaceStateImpl(
     selfController: ChatControllerImpl,
     transition: ContainedViewLayoutTransition,
     interactive: Bool,
+    force: Bool,
     saveInterfaceState: Bool,
     _ f: (ChatPresentationInterfaceState) -> ChatPresentationInterfaceState,
     completion externalCompletion: @escaping (ContainedViewLayoutTransition) -> Void
 ) {
     var transition = transition
-    if !selfController.didAppear {
+    if !selfController.enableAnimations {
         transition = .immediate
     }
     
     var completion = externalCompletion
     var temporaryChatPresentationInterfaceState = f(selfController.presentationInterfaceState)
+    // The chat's data keeps a finished countdown until it next recomputes slow mode, and re-applies it with any
+    // unrelated update. Drop it here, before anything reads it: once this update is under way, nothing can take it
+    // out of what it hands the panel, which then shows the finished countdown, "0:00".
+    if let slowmodeState = temporaryChatPresentationInterfaceState.slowmodeState, !slowmodeState.isActive(at: Int32(Date().timeIntervalSince1970)) {
+        temporaryChatPresentationInterfaceState = temporaryChatPresentationInterfaceState.updatedSlowmodeState(nil)
+    }
     
     if selfController.presentationInterfaceState.keyboardButtonsMessage?.visibleButtonKeyboardMarkup != temporaryChatPresentationInterfaceState.keyboardButtonsMessage?.visibleButtonKeyboardMarkup || selfController.presentationInterfaceState.keyboardButtonsMessage?.id != temporaryChatPresentationInterfaceState.keyboardButtonsMessage?.id {
         if let keyboardButtonsMessage = temporaryChatPresentationInterfaceState.keyboardButtonsMessage, let keyboardMarkup = keyboardButtonsMessage.visibleButtonKeyboardMarkup {
-            if selfController.presentationInterfaceState.interfaceState.editMessage == nil && selfController.presentationInterfaceState.interfaceState.composeInputState.inputText.length == 0 && keyboardButtonsMessage.id != temporaryChatPresentationInterfaceState.interfaceState.messageActionsState.closedButtonKeyboardMessageId && keyboardButtonsMessage.id != temporaryChatPresentationInterfaceState.interfaceState.messageActionsState.dismissedButtonKeyboardMessageId && temporaryChatPresentationInterfaceState.botStartPayload == nil {
+            if selfController.presentationInterfaceState.interfaceState.editMessage == nil && selfController.presentationInterfaceState.interfaceState.composeInputState.isEmpty && keyboardButtonsMessage.id != temporaryChatPresentationInterfaceState.interfaceState.messageActionsState.closedButtonKeyboardMessageId && keyboardButtonsMessage.id != temporaryChatPresentationInterfaceState.interfaceState.messageActionsState.dismissedButtonKeyboardMessageId && temporaryChatPresentationInterfaceState.botStartPayload == nil {
                 temporaryChatPresentationInterfaceState = temporaryChatPresentationInterfaceState.updatedInputMode({ _ in
                     return .inputButtons(persistent: keyboardMarkup.flags.contains(.persistent))
                 })
@@ -45,7 +114,7 @@ func updateChatPresentationInterfaceStateImpl(
                         $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(
                             messageId: keyboardButtonsMessage.id,
                             quote: nil,
-                            todoItemId: nil
+                            innerSubject: nil
                         )).withUpdatedMessageActionsState({ value in
                         var value = value
                         value.processedSetupReplyMessageId = keyboardButtonsMessage.id
@@ -69,7 +138,7 @@ func updateChatPresentationInterfaceStateImpl(
             temporaryChatPresentationInterfaceState = temporaryChatPresentationInterfaceState.updatedInterfaceState({ $0.withUpdatedReplyMessageSubject(ChatInterfaceState.ReplyMessageSubject(
                 messageId: keyboardButtonsMessage.id,
                 quote: nil,
-                todoItemId: nil
+                innerSubject: nil
             )).withUpdatedMessageActionsState({ value in
                 var value = value
                 value.processedSetupReplyMessageId = keyboardButtonsMessage.id
@@ -78,7 +147,7 @@ func updateChatPresentationInterfaceStateImpl(
         }
     }
     
-    let inputTextPanelState = inputTextPanelStateForChatPresentationInterfaceState(temporaryChatPresentationInterfaceState, context: selfController.context)
+    let inputTextPanelState = inputTextPanelStateForChatPresentationInterfaceState(temporaryChatPresentationInterfaceState, context: selfController.context, controller: selfController)
     var updatedChatPresentationInterfaceState = temporaryChatPresentationInterfaceState.updatedInputTextPanelState({ _ in return inputTextPanelState })
     
     let contextQueryUpdates = contextQueryResultStateForChatInterfacePresentationState(updatedChatPresentationInterfaceState, context: selfController.context, currentQueryStates: &selfController.contextQueryStates, requestBotLocationStatus: { [weak selfController] peerId in
@@ -90,7 +159,7 @@ func updateChatPresentationInterfaceStateImpl(
             guard let selfController, value else {
                 return
             }
-            selfController.present(textAlertController(context: selfController.context, updatedPresentationData: selfController.updatedPresentationData, title: nil, text: selfController.presentationData.strings.Conversation_ShareInlineBotLocationConfirmation, actions: [TextAlertAction(type: .defaultAction, title: selfController.presentationData.strings.Common_Cancel, action: {
+            selfController.present(textAlertController(context: selfController.context, updatedPresentationData: selfController.updatedPresentationData, title: nil, text: selfController.presentationData.strings.Conversation_ShareInlineBotLocationConfirmation, actions: [TextAlertAction(type: .genericAction, title: selfController.presentationData.strings.Common_Cancel, action: {
             }), TextAlertAction(type: .defaultAction, title: selfController.presentationData.strings.Common_OK, action: { [weak selfController] in
                 guard let selfController else {
                     return
@@ -147,7 +216,7 @@ func updateChatPresentationInterfaceStateImpl(
                 case .generic:
                     break
                 case let .inlineBotLocationRequest(peerId):
-                    selfController.present(textAlertController(context: selfController.context, updatedPresentationData: selfController.updatedPresentationData, title: nil, text: selfController.presentationData.strings.Conversation_ShareInlineBotLocationConfirmation, actions: [TextAlertAction(type: .defaultAction, title: selfController.presentationData.strings.Common_Cancel, action: { [weak selfController] in
+                    selfController.present(textAlertController(context: selfController.context, updatedPresentationData: selfController.updatedPresentationData, title: nil, text: selfController.presentationData.strings.Conversation_ShareInlineBotLocationConfirmation, actions: [TextAlertAction(type: .genericAction, title: selfController.presentationData.strings.Common_Cancel, action: { [weak selfController] in
                         guard let selfController else {
                             return
                         }
@@ -234,6 +303,8 @@ func updateChatPresentationInterfaceStateImpl(
         case .hashTagSearch:
             break
         case .quickReplyMessageInput:
+            break
+        case .welcomeMessages:
             break
         case .businessLinkSetup:
             canHaveUrlPreview = false
@@ -452,8 +523,65 @@ func updateChatPresentationInterfaceStateImpl(
     
     selfController.tempHideAccessoryPanels = selfController.presentationInterfaceState.search != nil
     
+    var forceLayout = false
+    
+    if var chatTitleContent = selfController.contentData?.state.chatTitleContent, let chatTitleView = selfController.chatTitleView {
+        // With the side list, the header's right avatar gives way to the list's button, so the title carries the chat's
+        // icon before it: a sub-chat's peer, a topic's icon. Saved Messages shows its title alone (the list replaces "Tap
+        // to view as chats"). A channel's direct messages name the channel below.
+        var leadingIcon: ChatTitleLeadingIcon?
+        if let sideListKind = selfController.currentSideListKind(presentationInterfaceState: updatedChatPresentationInterfaceState), case let .peer(peerView, customTitle, customSubtitle, onlineMemberCount, isScheduledMessages, isMuted, customMessageCount, hidePeerStatus, isEnabled) = chatTitleContent {
+            var subtitle = customSubtitle
+            if updatedChatPresentationInterfaceState.chatLocation.threadId == nil {
+                if case .savedMessages = sideListKind {
+                    subtitle = nil
+                }
+            } else {
+                switch selfController.contentData?.state.infoAvatar {
+                case let .peer(peer, imageOverride, _, _):
+                    leadingIcon = .peer(peer, imageOverride: imageOverride)
+                case let .emojiStatus(content, _):
+                    if updatedChatPresentationInterfaceState.chatLocation.threadId == 1 {
+                        // General's "#" at the side list row's size (the info avatar's is a large one), in the status
+                        // line's colour.
+                        leadingIcon = .emojiStatus(.image(image: PresentationResourcesChatList.generalTopicSmallIcon(selfController.presentationData.theme)?.withRenderingMode(.alwaysTemplate), tintColor: selfController.presentationData.theme.chat.inputPanel.inputControlColor))
+                    } else {
+                        leadingIcon = .emojiStatus(chatTitleLeadingEmojiStatus(content))
+                    }
+                case .none:
+                    break
+                }
+                if case .monoforum = sideListKind, let channel = updatedChatPresentationInterfaceState.renderedPeer?.peer as? TelegramChannel, let linkedMonoforumId = channel.linkedMonoforumId, let mainChannel = updatedChatPresentationInterfaceState.renderedPeer?.peers[linkedMonoforumId] {
+                    subtitle = "\(EnginePeer(mainChannel).compactDisplayTitle) · \(selfController.presentationData.strings.Chat_SideList_DirectMessages)"
+                }
+            }
+            chatTitleContent = .peer(peerView: peerView, customTitle: customTitle, customSubtitle: subtitle, onlineMemberCount: onlineMemberCount, isScheduledMessages: isScheduledMessages, isMuted: isMuted, customMessageCount: customMessageCount, hidePeerStatus: hidePeerStatus, isEnabled: isEnabled)
+        }
+        var titleTransition = ComponentTransition(transition)
+        if case .messageOptions = selfController.subject {
+            titleTransition = titleTransition.withAnimation(.none)
+        }
+        let isChatTitleViewUpdated = chatTitleView.update(
+            context: selfController.context,
+            theme: selfController.presentationData.theme,
+            preferClearGlass: selfController.presentationInterfaceState.preferredGlassType == .clear,
+            wallpaper: selfController.presentationInterfaceState.chatWallpaper,
+            strings: selfController.presentationData.strings,
+            dateTimeFormat: selfController.presentationData.dateTimeFormat,
+            nameDisplayOrder: selfController.presentationData.nameDisplayOrder,
+            content: chatTitleContent,
+            labelsWithoutGlass: !selfController.presentationData.chatBubbleCorners.bubbleMode,
+            leadingIcon: leadingIcon,
+            transition: titleTransition,
+            ignoreParentTransitionRequests: true
+        )
+        if isChatTitleViewUpdated {
+            forceLayout = true
+        }
+    }
+    
     if selfController.isNodeLoaded {
-        selfController.chatDisplayNode.updateChatPresentationInterfaceState(updatedChatPresentationInterfaceState, transition: transition, interactive: interactive, completion: completion)
+        selfController.chatDisplayNode.updateChatPresentationInterfaceState(updatedChatPresentationInterfaceState, transition: transition, interactive: interactive, forceLayout: forceLayout, completion: completion)
     } else {
         completion(.immediate)
     }
@@ -488,62 +616,15 @@ func updateChatPresentationInterfaceStateImpl(
                 animated = false
             }
             animated = false
-            selfController.navigationItem.setLeftBarButton(button.buttonItem, animated: animated && selfController.currentChatSwitchDirection == nil)
             selfController.leftNavigationButton = button
+            selfController.navigationItem.setLeftBarButton(button.buttonItem, animated: animated && selfController.currentChatSwitchDirection == nil)
         }
     } else if let _ = selfController.leftNavigationButton {
         selfController.navigationItem.setLeftBarButton(nil, animated: transition.isAnimated && selfController.currentChatSwitchDirection == nil)
         selfController.leftNavigationButton = nil
     }
     
-    var buttonsAnimated = transition.isAnimated
-    if let button = rightNavigationButtonForChatInterfaceState(context: selfController.context, presentationInterfaceState: updatedChatPresentationInterfaceState, strings: updatedChatPresentationInterfaceState.strings, currentButton: selfController.rightNavigationButton, target: selfController, selector: #selector(selfController.rightNavigationButtonAction), chatInfoNavigationButton: selfController.chatInfoNavigationButton, moreInfoNavigationButton: selfController.moreInfoNavigationButton) {
-        if selfController.rightNavigationButton != button {
-            if let currentButton = selfController.rightNavigationButton?.action, currentButton == button.action {
-                buttonsAnimated = false
-            }
-            selfController.rightNavigationButton = button
-        }
-    } else if let _ = selfController.rightNavigationButton {
-        selfController.rightNavigationButton = nil
-    }
-    
-    if let button = secondaryRightNavigationButtonForChatInterfaceState(context: selfController.context, presentationInterfaceState: updatedChatPresentationInterfaceState, strings: updatedChatPresentationInterfaceState.strings, currentButton: selfController.secondaryRightNavigationButton, target: selfController, selector: #selector(selfController.secondaryRightNavigationButtonAction), chatInfoNavigationButton: selfController.chatInfoNavigationButton, moreInfoNavigationButton: selfController.moreInfoNavigationButton) {
-        if selfController.secondaryRightNavigationButton != button {
-            if let currentButton = selfController.secondaryRightNavigationButton?.action, currentButton == button.action {
-                buttonsAnimated = false
-            }
-            if case .replyThread = selfController.chatLocation {
-                buttonsAnimated = false
-            }
-            selfController.secondaryRightNavigationButton = button
-        }
-    } else if let _ = selfController.secondaryRightNavigationButton {
-        selfController.secondaryRightNavigationButton = nil
-    }
-    
-    var rightBarButtons: [UIBarButtonItem] = []
-    if let rightNavigationButton = selfController.rightNavigationButton {
-        rightBarButtons.append(rightNavigationButton.buttonItem)
-    }
-    if let secondaryRightNavigationButton = selfController.secondaryRightNavigationButton {
-        rightBarButtons.append(secondaryRightNavigationButton.buttonItem)
-    }
-    var rightBarButtonsUpdated = false
-    let currentRightBarButtons = selfController.navigationItem.rightBarButtonItems ?? []
-    if rightBarButtons.count != currentRightBarButtons.count {
-        rightBarButtonsUpdated = true
-    } else {
-        for i in 0 ..< rightBarButtons.count {
-            if rightBarButtons[i] !== currentRightBarButtons[i] {
-                rightBarButtonsUpdated = true
-                break
-            }
-        }
-    }
-    if rightBarButtonsUpdated {
-        selfController.navigationItem.setRightBarButtonItems(rightBarButtons, animated: buttonsAnimated)
-    }
+    selfController.updateRightNavigationButtons(presentationInterfaceState: updatedChatPresentationInterfaceState, transition: transition)
     
     if let controllerInteraction = selfController.controllerInteraction {
         if updatedChatPresentationInterfaceState.interfaceState.selectionState != controllerInteraction.selectionState {
@@ -597,13 +678,27 @@ func updateChatPresentationInterfaceStateImpl(
         selfController.displayBirthdayTooltip()
     }
         
-    if case .standard(.embedded) = selfController.presentationInterfaceState.mode, let controllerInteraction = selfController.controllerInteraction, let interfaceInteraction = selfController.interfaceInteraction {
-        if let titleAccessoryPanelNode = titlePanelForChatPresentationInterfaceState(selfController.presentationInterfaceState, context: selfController.context, currentPanel: selfController.customNavigationPanelNode as? ChatTitleAccessoryPanelNode, controllerInteraction: controllerInteraction, interfaceInteraction: interfaceInteraction, force: true) {
+    if case .standard(.embedded) = selfController.presentationInterfaceState.mode {
+        if selfController.hideTopPanels {
+            selfController.customNavigationPanelNode = nil
+        } else if let controllerInteraction = selfController.controllerInteraction, let interfaceInteraction = selfController.interfaceInteraction, let titleAccessoryPanelNode = titlePanelForChatPresentationInterfaceState(selfController.presentationInterfaceState, context: selfController.context, currentPanel: selfController.customNavigationPanelNode as? ChatTitleAccessoryPanelNode, controllerInteraction: controllerInteraction, interfaceInteraction: interfaceInteraction, force: true) {
             selfController.customNavigationPanelNode = titleAccessoryPanelNode as? ChatControllerCustomNavigationPanelNode
         } else {
             selfController.customNavigationPanelNode = nil
         }
     }
-    
     selfController.stateUpdated?(transition)
+}
+
+/// A topic's icon at the size of the title's leading icon.
+private func chatTitleLeadingEmojiStatus(_ content: EmojiStatusComponent.Content) -> EmojiStatusComponent.Content {
+    let size = CGSize(width: 22.0, height: 22.0)
+    switch content {
+    case let .topic(title, color, _):
+        return .topic(title: title, color: color, size: size)
+    case let .animation(animationContent, _, placeholderColor, themeColor, loopMode):
+        return .animation(content: animationContent, size: size, placeholderColor: placeholderColor, themeColor: themeColor, loopMode: loopMode)
+    default:
+        return content
+    }
 }

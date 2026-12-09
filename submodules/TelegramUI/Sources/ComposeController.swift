@@ -2,18 +2,20 @@ import Foundation
 import UIKit
 import Display
 import AsyncDisplayKit
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
+import ContactListUI
+import ContextUI
+import ShareController
 import AlertUI
+import AlertComponent
 import PresentationDataUtils
 import SearchUI
 import TelegramPermissionsUI
 import AppBundle
 import DeviceAccess
-import ShareController
 
 public class ComposeControllerImpl: ViewController, ComposeController {
     private let context: AccountContext
@@ -21,8 +23,6 @@ public class ComposeControllerImpl: ViewController, ComposeController {
     private var contactsNode: ComposeControllerNode {
         return self.displayNode as! ComposeControllerNode
     }
-    
-    private let index: PeerNameIndex = .lastNameFirst
     
     private var _ready = Promise<Bool>()
     override public var ready: Promise<Bool> {
@@ -35,14 +35,17 @@ public class ComposeControllerImpl: ViewController, ComposeController {
     private var presentationDataDisposable: Disposable?
     
     private var searchContentNode: NavigationBarSearchContentNode?
+    private let sortButton: ContactsSortButton
     
     public init(context: AccountContext) {
         self.context = context
         
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
+        self.sortButton = ContactsSortButton(presentationData: self.presentationData)
         
         super.init(navigationBarPresentationData: NavigationBarPresentationData(presentationData: self.presentationData))
         
+        self._hasGlassStyle = true
         self.navigationPresentation = .modal
         
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
@@ -50,8 +53,15 @@ public class ComposeControllerImpl: ViewController, ComposeController {
         self.title = self.presentationData.strings.Compose_NewMessage
                 
         self.navigationItem.backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Back, style: .plain, target: nil, action: nil)
-        
-        self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Cancel, style: .plain, target: self, action: #selector(cancelPressed))
+        // Sort on the left, the close button on the right.
+        self.navigationItem.leftBarButtonItem = UIBarButtonItem(customDisplayNode: self.sortButton)
+        self.navigationItem.leftBarButtonItem?.accessibilityLabel = self.presentationData.strings.Contacts_Sort
+        self.sortButton.addTarget(self, action: #selector(self.sortPressed), forControlEvents: .touchUpInside)
+        self.sortButton.contextAction = { [weak self] sourceNode, gesture in
+            self?.presentSortMenu(sourceView: sourceNode.view, gesture: gesture)
+        }
+        self.navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(bundleImageName: "Navigation/Close")?.withRenderingMode(.alwaysTemplate), style: .plain, target: self, action: #selector(self.cancelPressed))
+        self.navigationItem.rightBarButtonItem?.accessibilityLabel = self.presentationData.strings.Common_Close
         
         self.scrollToTop = { [weak self] in
             if let strongSelf = self {
@@ -93,10 +103,24 @@ public class ComposeControllerImpl: ViewController, ComposeController {
     
     private func updateThemeAndStrings() {
         self.statusBar.statusBarStyle = self.presentationData.theme.rootController.statusBarStyle.style
-        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData))
+        self.navigationBar?.updatePresentationData(NavigationBarPresentationData(presentationData: self.presentationData), transition: .immediate)
         self.searchContentNode?.updateThemeAndPlaceholder(theme: self.presentationData.theme, placeholder: self.presentationData.strings.Common_Search)
         self.title = self.presentationData.strings.Compose_NewMessage
         self.navigationItem.backBarButtonItem = UIBarButtonItem(title: self.presentationData.strings.Common_Back, style: .plain, target: nil, action: nil)
+        self.sortButton.update(theme: self.presentationData.theme, strings: self.presentationData.strings)
+        self.navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(bundleImageName: "Navigation/Close")?.withRenderingMode(.alwaysTemplate), style: .plain, target: self, action: #selector(self.cancelPressed))
+        self.navigationItem.rightBarButtonItem?.accessibilityLabel = self.presentationData.strings.Common_Close
+    }
+    
+    @objc private func sortPressed() {
+        self.sortButton.contextAction?(self.sortButton.containerNode, nil)
+    }
+    
+    private func presentSortMenu(sourceView: UIView, gesture: ContextGesture?) {
+        // The menu morphs out of the bar's capsule around the button, as the Contacts screen's does.
+        let sourceView = self.navigationBar?.navigationButtonContextContainer(sourceView: sourceView) ?? sourceView
+        let contextController = makeContextController(presentationData: self.presentationData, source: .reference(ComposeSortReferenceContentSource(controller: self, sourceView: sourceView)), items: contactsSortMenuItems(context: self.context, presentationData: self.presentationData) |> map { ContextController.Items(content: .list($0)) }, gesture: gesture)
+        self.presentInGlobalOverlay(contextController)
     }
     
     override public func loadDisplayNode() {
@@ -199,29 +223,40 @@ public class ComposeControllerImpl: ViewController, ComposeController {
                 }
                 
                 switch status {
-                    case .allowed:
-                        let contactData = DeviceContactExtendedData(basicData: DeviceContactBasicData(firstName: "", lastName: "", phoneNumbers: [DeviceContactPhoneNumberData(label: "_$!<Mobile>!$_", value: "+")]), middleName: "", prefix: "", suffix: "", organization: "", jobTitle: "", department: "", emailAddresses: [], urls: [], addresses: [], birthdayDate: nil, socialProfiles: [], instantMessagingProfiles: [], note: "")
-                        (strongSelf.navigationController as? NavigationController)?.pushViewController(strongSelf.context.sharedContext.makeDeviceContactInfoController(context: ShareControllerAppAccountContext(context: strongSelf.context), environment: ShareControllerAppEnvironment(sharedContext: strongSelf.context.sharedContext), subject: .create(peer: nil, contactData: contactData, isSharing: false, shareViaException: false, completion: { peer, stableId, contactData in
+                case .allowed:
+                    let controller = strongSelf.context.sharedContext.makeNewContactScreen(
+                        context: strongSelf.context,
+                        peer: nil,
+                        firstName: nil,
+                        lastName: nil,
+                        phoneNumber: nil,
+                        shareViaException: false,
+                        completion: { [weak self] peer, stableId, contactData in
                             guard let strongSelf = self else {
                                 return
                             }
                             if let peer = peer {
                                 DispatchQueue.main.async {
                                     if let navigationController = strongSelf.navigationController as? NavigationController {
-                                        strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(EnginePeer(peer))))
+                                        strongSelf.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: navigationController, context: strongSelf.context, chatLocation: .peer(peer)))
                                     }
                                 }
-                            } else {
+                            } else if let stableId, let contactData {
                                 (strongSelf.navigationController as? NavigationController)?.replaceAllButRootController(strongSelf.context.sharedContext.makeDeviceContactInfoController(context: ShareControllerAppAccountContext(context: strongSelf.context), environment: ShareControllerAppEnvironment(sharedContext: strongSelf.context.sharedContext), subject: .vcard(nil, stableId, contactData), completed: nil, cancelled: nil), animated: true)
                             }
-                        }), completed: nil, cancelled: nil))
-                    case .notDetermined:
-                        DeviceAccess.authorizeAccess(to: .contacts)
-                    default:
-                        let presentationData = strongSelf.presentationData
-                        strongSelf.present(textAlertController(context: strongSelf.context, title: presentationData.strings.AccessDenied_Title, text: presentationData.strings.Contacts_AccessDeniedError, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_NotNow, action: {}), TextAlertAction(type: .genericAction, title: presentationData.strings.AccessDenied_Settings, action: {
+                        }
+                    )
+                    (strongSelf.navigationController as? NavigationController)?.pushViewController(controller)
+                case .notDetermined:
+                    DeviceAccess.authorizeAccess(to: .contacts)
+                default:
+                    let presentationData = strongSelf.presentationData
+                    strongSelf.present(AlertScreen(context: strongSelf.context, title: presentationData.strings.AccessDenied_Title, text: presentationData.strings.Contacts_AccessDeniedError, actions: [
+                        AlertScreen.Action(title: presentationData.strings.Common_NotNow),
+                        AlertScreen.Action(title: presentationData.strings.AccessDenied_Settings, type: .default, action: {
                             self?.context.sharedContext.applicationBindings.openSettings()
-                        })]), in: .window(.root))
+                        })
+                    ]), in: .window(.root))
                 }
             })
         }
@@ -305,11 +340,25 @@ public class ComposeControllerImpl: ViewController, ComposeController {
         }
     }
     
-    private func openPeer(peerId: PeerId) {
+    private func openPeer(peerId: EnginePeer.Id) {
         (self.navigationController as? NavigationController)?.replaceTopController(ChatControllerImpl(context: self.context, chatLocation: .peer(id: peerId)), animated: true)
     }
     
     @objc private func cancelPressed() {
         (self.navigationController as? NavigationController)?.filterController(self, animated: true)
+    }
+}
+
+private final class ComposeSortReferenceContentSource: ContextReferenceContentSource {
+    private let controller: ViewController
+    private let sourceView: UIView
+
+    init(controller: ViewController, sourceView: UIView) {
+        self.controller = controller
+        self.sourceView = sourceView
+    }
+
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

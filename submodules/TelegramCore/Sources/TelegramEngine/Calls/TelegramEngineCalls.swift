@@ -1,6 +1,6 @@
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 import Foundation
 
@@ -14,12 +14,41 @@ public struct EngineCallStreamState {
     public var channels: [Channel]
 }
 
+/// `messages.getVoipModels`' answer as the engine gives it: records with an empty document are left out.
+func engineVoipModels(_ models: [Api.VoipModel]) -> [TelegramEngine.Calls.VoipModel] {
+    return models.compactMap { model -> TelegramEngine.Calls.VoipModel? in
+        guard case let .voipModel(data) = model, let document = telegramMediaFileFromApiDocument(data.document, altDocuments: nil) else {
+            return nil
+        }
+        return TelegramEngine.Calls.VoipModel(document: document, version: data.version)
+    }
+}
+
 public extension TelegramEngine {
     final class Calls {
         private let account: Account
 
         init(account: Account) {
             self.account = account
+        }
+
+        /// One record of `messages.getVoipModels`: a model file for the call engine (Opus DRED's neural weights) and
+        /// its version.
+        public struct VoipModel: Equatable {
+            public let document: TelegramMediaFile
+            public let version: Int32
+
+            public init(document: TelegramMediaFile, version: Int32) {
+                self.document = document
+                self.version = version
+            }
+        }
+
+        /// The call engine's model files the server lists for `version` (what the client's engine reads). A record
+        /// whose document is empty is left out.
+        public func getVoipModels(version: Int32) -> Signal<[VoipModel], MTRpcError> {
+            return self.account.network.request(Api.functions.messages.getVoipModels(version: version), automaticFloodWait: false)
+            |> map(engineVoipModels)
         }
 
         public func rateCall(callId: CallId, starsCount: Int32, comment: String = "", userInitiated: Bool) -> Signal<Void, NoError> {
@@ -55,11 +84,11 @@ public extension TelegramEngine {
         }
 
         public func getGroupCallParticipants(reference: InternalGroupCallReference, offset: String, ssrcs: [UInt32], limit: Int32, sortAscending: Bool?) -> Signal<GroupCallParticipantsContext.State, GetGroupCallParticipantsError> {
-            return _internal_getGroupCallParticipants(account: self.account, reference: reference, offset: offset, ssrcs: ssrcs, limit: limit, sortAscending: sortAscending)
+            return _internal_getGroupCallParticipants(account: self.account, reference: reference, offset: offset, ssrcs: ssrcs, limit: limit, sortAscending: sortAscending, isStream: false)
         }
 
-        public func joinGroupCall(peerId: PeerId?, joinAs: PeerId?, callId: Int64, reference: InternalGroupCallReference, preferMuted: Bool, joinPayload: String, peerAdminIds: Signal<[PeerId], NoError>, inviteHash: String? = nil, generateE2E: ((Data?) -> JoinGroupCallE2E?)?) -> Signal<JoinGroupCallResult, JoinGroupCallError> {
-            return _internal_joinGroupCall(account: self.account, peerId: peerId, joinAs: joinAs, callId: callId, reference: reference, preferMuted: preferMuted, joinPayload: joinPayload, peerAdminIds: peerAdminIds, inviteHash: inviteHash, generateE2E: generateE2E)
+        public func joinGroupCall(peerId: PeerId?, joinAs: PeerId?, callId: Int64, reference: InternalGroupCallReference, isStream: Bool, streamPeerId: PeerId?, preferMuted: Bool, joinPayload: String, peerAdminIds: Signal<[PeerId], NoError>, inviteHash: String? = nil, generateE2E: ((Data?) -> JoinGroupCallE2E?)?) -> Signal<JoinGroupCallResult, JoinGroupCallError> {
+            return _internal_joinGroupCall(account: self.account, peerId: peerId, joinAs: joinAs, callId: callId, reference: reference, isStream: isStream, streamPeerId: streamPeerId, preferMuted: preferMuted, joinPayload: joinPayload, peerAdminIds: peerAdminIds, inviteHash: inviteHash, generateE2E: generateE2E)
         }
 
         public func joinGroupCallAsScreencast(callId: Int64, accessHash: Int64, joinPayload: String) -> Signal<JoinGroupCallAsScreencastResult, JoinGroupCallError> {
@@ -158,13 +187,15 @@ public extension TelegramEngine {
         }
         
         public func requestStreamState(dataSource: AudioBroadcastDataSource, callId: Int64, accessHash: Int64) -> Signal<EngineCallStreamState?, NoError> {
-            return dataSource.download.request(Api.functions.phone.getGroupCallStreamChannels(call: .inputGroupCall(id: callId, accessHash: accessHash)))
+            return debugShapedBroadcastResponse(dataSource.download.request(Api.functions.phone.getGroupCallStreamChannels(call: .inputGroupCall(.init(id: callId, accessHash: accessHash)))), responseBytes: { _ in 0 })
             |> mapToSignal { result -> Signal<EngineCallStreamState?, MTRpcError> in
                 switch result {
-                case let .groupCallStreamChannels(channels):
+                case let .groupCallStreamChannels(groupCallStreamChannelsData):
+                    let channels = groupCallStreamChannelsData.channels
                     let state = EngineCallStreamState(channels: channels.map { channel -> EngineCallStreamState.Channel in
                         switch channel {
-                        case let .groupCallStreamChannel(channel, scale, lastTimestampMs):
+                        case let .groupCallStreamChannel(groupCallStreamChannelData):
+                            let (channel, scale, lastTimestampMs) = (groupCallStreamChannelData.channel, groupCallStreamChannelData.scale, groupCallStreamChannelData.lastTimestampMs)
                             return EngineCallStreamState.Channel(id: channel, scale: scale, latestTimestamp: lastTimestampMs)
                         }
                     })
@@ -176,8 +207,8 @@ public extension TelegramEngine {
             }
         }
         
-        public func getGroupCallStreamCredentials(peerId: EnginePeer.Id, revokePreviousCredentials: Bool) -> Signal<GroupCallStreamCredentials, GetGroupCallStreamCredentialsError> {
-            return _internal_getGroupCallStreamCredentials(account: self.account, peerId: peerId, revokePreviousCredentials: revokePreviousCredentials)
+        public func getGroupCallStreamCredentials(peerId: EnginePeer.Id, isLiveStream: Bool, revokePreviousCredentials: Bool) -> Signal<GroupCallStreamCredentials, GetGroupCallStreamCredentialsError> {
+            return _internal_getGroupCallStreamCredentials(account: self.account, peerId: peerId, isLiveStream: isLiveStream, revokePreviousCredentials: revokePreviousCredentials)
         }
         
         public func getGroupCallPersistentSettings(callId: Int64) -> Signal<CodableEntry?, NoError> {

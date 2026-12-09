@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import ComponentFlow
 import TelegramPresentationData
@@ -255,6 +254,7 @@ public final class StarsImageComponent: Component {
         case transactionPeer(StarsContext.State.Transaction.Peer)
         case gift(Int32)
         case color(UIColor)
+        case search
         
         public static func == (lhs: StarsImageComponent.Subject, rhs: StarsImageComponent.Subject) -> Bool {
             switch lhs {
@@ -271,7 +271,7 @@ public final class StarsImageComponent: Component {
                     return false
                 }
             case let .media(lhsMedia):
-                if case let .media(rhsMedia) = rhs, areMediaArraysEqual(lhsMedia.map { $0.media }, rhsMedia.map { $0.media }) {
+                if case let .media(rhsMedia) = rhs, engineAreMediaArraysEqual(lhsMedia.map { $0.media }, rhsMedia.map { $0.media }) {
                     return true
                 } else {
                     return false
@@ -300,6 +300,12 @@ public final class StarsImageComponent: Component {
                 } else {
                     return false
                 }
+            case .search:
+                if case .search = rhs {
+                    return true
+                } else {
+                    return false
+                }
             }
         }
     }
@@ -316,7 +322,7 @@ public final class StarsImageComponent: Component {
     public let backgroundColor: UIColor
     public let icon: Icon?
     public let value: Int64?
-    public let action: ((@escaping (Media) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))?, @escaping (UIView) -> Void) -> Void)?
+    public let action: ((@escaping (EngineRawMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))?, @escaping (UIView) -> Void) -> Void)?
     
     public init(
         context: AccountContext,
@@ -326,7 +332,7 @@ public final class StarsImageComponent: Component {
         backgroundColor: UIColor,
         icon: Icon? = nil,
         value: Int64? = nil,
-        action: ((@escaping (Media) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))?, @escaping (UIView) -> Void) -> Void)? = nil
+        action: ((@escaping (EngineRawMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))?, @escaping (UIView) -> Void) -> Void)? = nil
     ) {
         self.context = context
         self.subject = subject
@@ -387,6 +393,10 @@ public final class StarsImageComponent: Component {
         private let amountView = ComponentView<Empty>()
         
         private var animationNode: AnimatedStickerNode?
+        private var currentAnimationSourceId: String?
+        private let animationFetchDisposable = MetaDisposable()
+        private let giftStickersDisposable = MetaDisposable()
+        private var giftStickersContextId: ObjectIdentifier?
         
         private var lockView: UIImageView?
         private let countView = ComponentView<Empty>()
@@ -394,7 +404,7 @@ public final class StarsImageComponent: Component {
         private let fetchDisposable = MetaDisposable()
         private var hiddenMediaDisposable: Disposable?
         
-        private var hiddenMedia: [Media] = []
+        private var hiddenMedia: [EngineRawMedia] = []
         
         public override init(frame: CGRect) {
             super.init(frame: frame)
@@ -405,6 +415,8 @@ public final class StarsImageComponent: Component {
         }
         deinit {
             self.fetchDisposable.dispose()
+            self.animationFetchDisposable.dispose()
+            self.giftStickersDisposable.dispose()
             self.hiddenMediaDisposable?.dispose()
         }
         
@@ -425,7 +437,7 @@ public final class StarsImageComponent: Component {
             })
         }
         
-        public func transitionNode(_ transitionMedia: Media) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
+        public func transitionNode(_ transitionMedia: EngineRawMedia) -> (ASDisplayNode, CGRect, () -> (UIView?, UIView?))? {
             guard let component = self.component, let containerNode = self.containerNode else {
                 return nil
             }
@@ -440,6 +452,29 @@ public final class StarsImageComponent: Component {
         func update(component: StarsImageComponent, state: EmptyComponentState, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
             self.component = component
             self.state = state
+
+            let isGift: Bool
+            if case .gift = component.subject {
+                isGift = true
+            } else {
+                isGift = false
+            }
+            if isGift {
+                let contextId = ObjectIdentifier(component.context)
+                if self.giftStickersContextId != contextId {
+                    self.giftStickersContextId = contextId
+                    self.giftStickersDisposable.set((combineLatest(
+                        component.context.premiumGiftStickers,
+                        component.context.tonGiftStickers
+                    )
+                    |> deliverOnMainQueue).start(next: { [weak self] _ in
+                        self?.state?.updated(transition: .immediate)
+                    }))
+                }
+            } else if self.giftStickersContextId != nil {
+                self.giftStickersContextId = nil
+                self.giftStickersDisposable.set(nil)
+            }
             
             let smallParticlesView: StarsParticlesView
             if let current = self.smallParticlesView {
@@ -637,7 +672,7 @@ public final class StarsImageComponent: Component {
                 let media: TelegramMediaImage
                 switch extendedMedia.first {
                 case let .preview(imageDimensions, immediateThumbnailData, _):
-                    let thumbnailMedia = TelegramMediaImage(imageId: MediaId(namespace: 0, id: 0), representations: [], immediateThumbnailData: immediateThumbnailData, reference: nil, partialReference: nil, flags: [])
+                    let thumbnailMedia = TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: 0), representations: [], immediateThumbnailData: immediateThumbnailData, reference: nil, partialReference: nil, flags: [])
                     media = thumbnailMedia
                     if let imageDimensions {
                         dimensions = imageDimensions.cgSize.aspectFilled(imageSize)
@@ -679,7 +714,7 @@ public final class StarsImageComponent: Component {
                     let media: TelegramMediaImage
                     switch extendedMedia[1] {
                     case let .preview(imageDimensions, immediateThumbnailData, _):
-                        let thumbnailMedia = TelegramMediaImage(imageId: MediaId(namespace: 0, id: 0), representations: [], immediateThumbnailData: immediateThumbnailData, reference: nil, partialReference: nil, flags: [])
+                        let thumbnailMedia = TelegramMediaImage(imageId: EngineMedia.Id(namespace: 0, id: 0), representations: [], immediateThumbnailData: immediateThumbnailData, reference: nil, partialReference: nil, flags: [])
                         media = thumbnailMedia
                         if let imageDimensions {
                             secondDimensions = imageDimensions.cgSize.aspectFilled(imageSize)
@@ -851,35 +886,104 @@ public final class StarsImageComponent: Component {
                 if let current = self.animationNode {
                     animationNode = current
                 } else {
-                    let animationName: String
-                    switch count {
-                    case 1000:
-                        animationName = "GiftDiamond1"
-                    case 2000:
-                        animationName = "GiftDiamond2"
-                    case 3000:
-                        animationName = "GiftDiamond3"
-                    case 12:
-                        animationName = "Gift12"
-                    case 6:
-                        animationName = "Gift6"
-                    case 3:
-                        animationName = "Gift3"
-                    default:
-                        animationName = "Gift3"
-                    }
                     animationNode = DefaultAnimatedStickerNodeImpl()
                     animationNode.autoplay = true
-                    animationNode.setup(source: AnimatedStickerNodeLocalFileSource(name: animationName), width: 384, height: 384, playbackMode: .still(.end), mode: .direct(cachePathPrefix: nil))
                     animationNode.visibility = true
                     containerNode.view.addSubview(animationNode.view)
                     self.animationNode = animationNode
-                    
-                    animationNode.playOnce()
+                }
+
+                let stickerPackAnimation: (reference: StickerPackReference, sourceId: String, file: TelegramMediaFile)?
+                switch count {
+                case 1000:
+                    if let file = component.context.tonGiftStickersValue[0]?.file._parse() {
+                        stickerPackAnimation = (.tonGifts, "ton", file)
+                    } else {
+                        stickerPackAnimation = nil
+                    }
+                case 2000:
+                    if let file = component.context.tonGiftStickersValue[10]?.file._parse() {
+                        stickerPackAnimation = (.tonGifts, "ton", file)
+                    } else {
+                        stickerPackAnimation = nil
+                    }
+                case 3000:
+                    if let file = component.context.tonGiftStickersValue[50]?.file._parse() {
+                        stickerPackAnimation = (.tonGifts, "ton", file)
+                    } else {
+                        stickerPackAnimation = nil
+                    }
+                case 12:
+                    if let file = component.context.premiumGiftStickersValue[12]?.file._parse() {
+                        stickerPackAnimation = (.premiumGifts, "premium", file)
+                    } else {
+                        stickerPackAnimation = nil
+                    }
+                case 6:
+                    if let file = component.context.premiumGiftStickersValue[6]?.file._parse() {
+                        stickerPackAnimation = (.premiumGifts, "premium", file)
+                    } else {
+                        stickerPackAnimation = nil
+                    }
+                default:
+                    if let file = component.context.premiumGiftStickersValue[3]?.file._parse() {
+                        stickerPackAnimation = (.premiumGifts, "premium", file)
+                    } else {
+                        stickerPackAnimation = nil
+                    }
+                }
+
+                let animationSourceId: String?
+                if let stickerPackAnimation {
+                    animationSourceId = "\(stickerPackAnimation.sourceId):\(stickerPackAnimation.file.resource.id.stringRepresentation)"
+                } else {
+                    animationSourceId = nil
+                }
+                animationNode.isHidden = animationSourceId == nil
+
+                if self.currentAnimationSourceId != animationSourceId {
+                    self.currentAnimationSourceId = animationSourceId
+                    self.animationFetchDisposable.set(nil)
+
+                    if let stickerPackAnimation {
+                        animationNode.setup(source: AnimatedStickerResourceSource(account: component.context.account, resource: stickerPackAnimation.file.resource, isVideo: stickerPackAnimation.file.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .still(.end), mode: .direct(cachePathPrefix: nil))
+                        self.animationFetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: component.context.account.postbox, userLocation: .other, fileReference: .stickerPack(stickerPack: stickerPackAnimation.reference, media: stickerPackAnimation.file), resource: stickerPackAnimation.file.resource).start())
+                        animationNode.playOnce()
+                    }
                 }
                 let animationFrame = imageFrame.insetBy(dx: -imageFrame.width * 0.19, dy: -imageFrame.height * 0.19).offsetBy(dx: 0.0, dy: -14.0)
                 animationNode.frame = animationFrame
                 animationNode.updateLayout(size: animationFrame.size)
+            case .search:
+                let iconBackgroundView: UIImageView
+                let iconView: UIImageView
+                if let currentBackground = self.iconBackgroundView, let current = self.iconView {
+                    iconBackgroundView = currentBackground
+                    iconView = current
+                } else {
+                    iconBackgroundView = UIImageView()
+                    iconView = UIImageView()
+                    
+                    containerNode.view.addSubview(iconBackgroundView)
+                    containerNode.view.addSubview(iconView)
+                    
+                    self.iconBackgroundView = iconBackgroundView
+                    self.iconView = iconView
+                }
+                
+                let iconInset: CGFloat = 11.0
+                let iconOffset: CGFloat = 0.0
+                iconBackgroundView.image = generateGradientFilledCircleImage(
+                    diameter: imageSize.width,
+                    colors: [
+                        UIColor(rgb: 0x2a9ef1).cgColor,
+                        UIColor(rgb: 0x72d5fd).cgColor
+                    ],
+                    direction: .vertical
+                )
+                iconView.image = generateTintedImage(image: UIImage(bundleImageName: "Chat List/SearchInlineButtonIcon"), color: .white)
+                iconBackgroundView.frame = imageFrame
+                iconView.frame = imageFrame.insetBy(dx: iconInset, dy: iconInset).offsetBy(dx: 0.0, dy: iconOffset)
             }
             
             if let icon = component.icon {
@@ -916,7 +1020,7 @@ public final class StarsImageComponent: Component {
                     case .star:
                         smallIconView.tintColor = nil
                     case .ton:
-                        smallIconView.tintColor = component.theme.list.itemAccentColor
+                        smallIconView.tintColor = UIColor(rgb: 0x30A1F5)
                     }
                     smallIconOutlineView.frame = smallIconFrame
                 }
@@ -1001,7 +1105,7 @@ public final class StarsImageComponent: Component {
                         guard let self, let component = self.component else {
                             return
                         }
-                        var hiddenMedia: [Media] = []
+                        var hiddenMedia: [EngineRawMedia] = []
                         for id in ids {
                             if case let .chat(accountId, _, media) = id, accountId == component.context.account.id {
                                 hiddenMedia.append(media)

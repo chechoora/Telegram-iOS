@@ -1,14 +1,22 @@
 import SwiftSignalKit
 import Postbox
-import TelegramApi
+internal import TelegramApi
 
 public final class SparseMessageList {
-    private final class Impl {
+    /// One peer's shared media: its newest local messages (the top section) joined with the
+    /// server skeleton. The group a channel was migrated from gets a segment of the same kind:
+    /// `SparseItemGrid` requests holes only once some cell holds a loaded message, so a list of
+    /// placeholders alone (a group's skeleton behind a channel without media of its own) would
+    /// never load.
+    private final class PeerSegment {
+        let peerId: PeerId
         private let queue: Queue
         private let account: Account
-        private let peerId: PeerId
         private let threadId: Int64?
         private let messageTag: MessageTags
+        private let initialMessageIndex: MessageIndex?
+
+        private var stateUpdated: ((SparseMessageList.State) -> Void)?
 
         private struct TopSection: Equatable {
             var messages: [Message]
@@ -29,55 +37,13 @@ public final class SparseMessageList {
             }
         }
 
-        private struct SparseItems: Equatable {
-            enum Item: Equatable {
-                case range(count: Int)
-                case anchor(id: MessageId, timestamp: Int32, message: Message?)
-
-                static func ==(lhs: Item, rhs: Item) -> Bool {
-                    switch lhs {
-                    case let .range(count):
-                        if case .range(count) = rhs {
-                            return true
-                        } else {
-                            return false
-                        }
-                    case let .anchor(lhsId, lhsTimestamp, lhsMessage):
-                        if case let .anchor(rhsId, rhsTimestamp, rhsMessage) = rhs {
-                            if lhsId != rhsId {
-                                return false
-                            }
-                            if lhsTimestamp != rhsTimestamp {
-                                return false
-                            }
-                            if let lhsMessage = lhsMessage, let rhsMessage = rhsMessage {
-                                if lhsMessage.id != rhsMessage.id {
-                                    return false
-                                }
-                                if lhsMessage.stableVersion != rhsMessage.stableVersion {
-                                    return false
-                                }
-                            } else if (lhsMessage != nil) != (rhsMessage != nil) {
-                                return false
-                            }
-                            return true
-                        } else {
-                            return false
-                        }
-                    }
-                }
-            }
-
-            var items: [Item]
-        }
-
         private var topSectionItemRequestCount: Int = 100
         private var topSection: TopSection?
         private var topItemsDisposable = MetaDisposable()
 
         private var deletedMessagesDisposable: Disposable?
 
-        private var sparseItems: SparseItems?
+        private var sparseItems: SparseMessageSkeleton?
         private var sparseItemsDisposable: Disposable?
 
         private struct LoadingHole: Equatable {
@@ -86,83 +52,106 @@ public final class SparseMessageList {
         }
         private let loadHoleDisposable = MetaDisposable()
         private var loadingHole: LoadingHole?
+        private var loadingHoleCompletion: (() -> Void)?
+        private var isLoadingInitial: Bool = false
 
         private var loadingPlaceholders: [MessageId: Disposable] = [:]
         private var loadedPlaceholders: [MessageId: Message] = [:]
 
-        let statePromise = Promise<SparseMessageList.State>()
-
-        init(queue: Queue, account: Account, peerId: PeerId, threadId: Int64?, messageTag: MessageTags) {
+        init(queue: Queue, account: Account, peerId: PeerId, threadId: Int64?, messageTag: MessageTags, initialMessageIndex: MessageIndex?) {
             self.queue = queue
             self.account = account
             self.peerId = peerId
             self.threadId = threadId
             self.messageTag = messageTag
+            self.initialMessageIndex = initialMessageIndex
+        }
+
+        deinit {
+            self.topItemsDisposable.dispose()
+            self.sparseItemsDisposable?.dispose()
+            self.loadHoleDisposable.dispose()
+            self.deletedMessagesDisposable?.dispose()
+        }
+
+        /// Starts loading. Kept out of `init`: `deliverOn` runs inline when already on the queue,
+        /// so a state can be reported before the owner has stored this segment.
+        func start(stateUpdated: @escaping (SparseMessageList.State) -> Void) {
+            self.stateUpdated = stateUpdated
+
+            let account = self.account
+            let peerId = self.peerId
+            let messageTag = self.messageTag
+            let initialMessageIndex = self.initialMessageIndex
 
             self.resetTopSection()
 
             if self.threadId == nil {
-                self.sparseItemsDisposable = (self.account.postbox.transaction { transaction -> Api.InputPeer? in
+                if initialMessageIndex != nil {
+                    self.isLoadingInitial = true
+                    self.updateState()
+                }
+
+                self.sparseItemsDisposable = (account.postbox.transaction { transaction -> Api.InputPeer? in
                     return transaction.getPeer(peerId).flatMap(apiInputPeer)
                 }
-                |> mapToSignal { inputPeer -> Signal<SparseItems, NoError> in
+                |> mapToSignal { inputPeer -> Signal<SparseMessageSkeleton, NoError> in
                     guard let inputPeer = inputPeer else {
-                        return .single(SparseItems(items: []))
+                        return .single(SparseMessageSkeleton(items: []))
                     }
                     guard let messageFilter = messageFilterForTagMask(messageTag) else {
-                        return .single(SparseItems(items: []))
+                        return .single(SparseMessageSkeleton(items: []))
                     }
-                    //TODO:api
+
                     return account.network.request(Api.functions.messages.getSearchResultsPositions(flags: 0, peer: inputPeer, savedPeerId: nil, filter: messageFilter, offsetId: 0, limit: 1000))
-                    |> map { result -> SparseItems in
+                    |> map { result -> SparseMessageSkeleton in
                         switch result {
-                        case let .searchResultsPositions(totalCount, positions):
-                            struct Position: Equatable {
-                                var id: Int32
-                                var date: Int32
-                                var offset: Int
-                            }
-                            var positions: [Position] = positions.map { position -> Position in
+                        case let .searchResultsPositions(searchResultsPositionsData):
+                            let positions = searchResultsPositionsData.positions.map { position -> SparseMessagePosition in
                                 switch position {
-                                case let .searchResultPosition(id, date, offset):
-                                    return Position(id: id, date: date, offset: Int(offset))
+                                case let .searchResultPosition(searchResultPositionData):
+                                    return SparseMessagePosition(id: searchResultPositionData.msgId, date: searchResultPositionData.date, offset: Int(searchResultPositionData.offset))
                                 }
                             }
-                            positions.sort(by: { lhs, rhs in
-                                return lhs.id > rhs.id
-                            })
-                            
-                            var result = SparseItems(items: [])
-                            for i in 0 ..< positions.count {
-                                if i != 0 {
-                                    let deltaCount = positions[i].offset - 1 - positions[i - 1].offset
-                                    if deltaCount > 0 {
-                                        result.items.append(.range(count: deltaCount))
-                                    }
-                                }
-                                result.items.append(.anchor(id: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: positions[i].id), timestamp: positions[i].date, message: nil))
-                                if i == positions.count - 1 {
-                                    let remainingCount = Int(totalCount) - 1 - positions[i].offset
-                                    if remainingCount > 0 {
-                                        result.items.append(.range(count: remainingCount))
-                                    }
-                                }
-                            }
-                            
-                            return result
+                            return sparseMessageSkeleton(peerId: peerId, positions: positions, totalCount: Int(searchResultsPositionsData.count), includeLeadingRange: initialMessageIndex != nil)
                         }
                     }
-                    |> `catch` { _ -> Signal<SparseItems, NoError> in
-                        return .single(SparseItems(items: []))
+                    |> `catch` { _ -> Signal<SparseMessageSkeleton, NoError> in
+                        return .single(SparseMessageSkeleton(items: []))
                     }
                 }
                 |> deliverOn(self.queue)).start(next: { [weak self] sparseItems in
                     guard let strongSelf = self else {
                         return
                     }
+                    strongSelf.isLoadingInitial = false
                     strongSelf.sparseItems = sparseItems
-                    if strongSelf.topSection != nil {
-                        strongSelf.updateState()
+                    if let initialMessageIndex {
+                        var loadHoleAnchor: MessageId?
+                        loop: for item in sparseItems.items {
+                            switch item {
+                            case let .anchor(id, timestamp, _):
+                                let anchorIndex = MessageIndex(id: id, timestamp: timestamp)
+                                if anchorIndex <= initialMessageIndex {
+                                    loadHoleAnchor = id
+                                    break loop
+                                }
+                            case .range:
+                                break
+                            }
+                        }
+                        if let loadHoleAnchor {
+                            strongSelf.loadHole(anchor: loadHoleAnchor, direction: .around, completion: {
+                            })
+                        } else {
+                            if strongSelf.topSection != nil {
+                                strongSelf.updateState()
+                            }
+                        }
+                    } else {
+                        if strongSelf.topSection != nil {
+                            strongSelf.updateState()
+                        }
                     }
                 })
             }
@@ -179,11 +168,29 @@ public final class SparseMessageList {
             })
         }
 
-        deinit {
+        /// The server skeleton, once it has arrived.
+        var skeleton: SparseMessageSkeleton? {
+            return self.sparseItems
+        }
+
+        /// Whether this segment's count is its full length (`sparseMessageListSegmentCountIsFinal`).
+        var countIsFinal: Bool {
+            return sparseMessageListSegmentCountIsFinal(peerId: self.peerId, topMessages: self.topSection?.messages ?? [], skeleton: self.sparseItems)
+        }
+
+        /// Stops the segment for good. A hole load in flight is reported complete, so the grid's
+        /// request for it finishes instead of waiting forever.
+        func cancel() {
+            self.stateUpdated = nil
             self.topItemsDisposable.dispose()
             self.sparseItemsDisposable?.dispose()
-            self.loadHoleDisposable.dispose()
             self.deletedMessagesDisposable?.dispose()
+            self.loadHoleDisposable.dispose()
+            self.loadingHole = nil
+            if let completion = self.loadingHoleCompletion {
+                self.loadingHoleCompletion = nil
+                completion()
+            }
         }
 
         private func resetTopSection() {
@@ -348,30 +355,53 @@ public final class SparseMessageList {
                 return
             }
             self.loadingHole = loadingHole
+            self.loadingHoleCompletion = completion
 
             let mappedDirection: MessageHistoryViewRelativeHoleDirection = .range(start: MessageId(peerId: anchor.peerId, namespace: anchor.namespace, id: range.upperBound), end: MessageId(peerId: anchor.peerId, namespace: anchor.namespace, id: range.lowerBound - 1))
 
             let account = self.account
-            self.loadHoleDisposable.set((fetchMessageHistoryHole(
-                accountPeerId: self.account.peerId,
-                source: .network(self.account.network),
-                postbox: self.account.postbox,
-                peerInput: .direct(peerId: self.peerId, threadId: nil),
-                namespace: Namespaces.Message.Cloud,
-                direction: mappedDirection,
-                space: .tag(self.messageTag),
-                count: 100
-            )
-            |> mapToSignal { result -> Signal<[Message], NoError> in
+            // On the core path (M5b's decision 4) the fill is the history machine's, for the sparse source: getHistory's
+            // bounds, the guarded commit and one fill per key (S-4). A fill that ends for good frees `loadingHole` (S-2),
+            // and one that closed nothing keeps the placeholders, asked again at the next `loadHole` (S-3).
+            let core = account.stateManager.usesLeanSyncCore
+            let fill: Signal<FetchMessageHistoryHoleResult?, NoError>
+            if core {
+                fill = account.stateManager.fillSparseHole(MessageHistoryHolesViewEntry(hole: .peer(MessageHistoryViewPeerHole(peerId: self.peerId, namespace: Namespaces.Message.Cloud, threadId: nil)), direction: mappedDirection, space: .tag(self.messageTag), count: 100, userId: nil))
+            } else {
+                fill = fetchMessageHistoryHole(
+                    accountPeerId: self.account.peerId,
+                    source: .network(self.account.network),
+                    postbox: self.account.postbox,
+                    peerInput: .direct(peerId: self.peerId, threadId: nil),
+                    namespace: Namespaces.Message.Cloud,
+                    direction: mappedDirection,
+                    space: .tag(self.messageTag),
+                    count: 100
+                )
+            }
+            self.loadHoleDisposable.set((fill
+            |> mapToSignal { result -> Signal<[Message]?, NoError> in
                 guard let result = result else {
-                    return .single([])
+                    return .single(core ? nil : [])
                 }
-                return account.postbox.transaction { transaction -> [Message] in
+                if core && result.removedIndices.isEmpty {
+                    return .single(nil)
+                }
+                return account.postbox.transaction { transaction -> [Message]? in
                     return result.ids.sorted(by: { $0 > $1 }).compactMap(transaction.getMessage)
                 }
             }
             |> deliverOn(self.queue)).start(next: { [weak self] messages in
                 guard let strongSelf = self else {
+                    completion()
+                    return
+                }
+                guard let messages else {
+                    Logger.shared.log("SparseMessageList", "the fill closed nothing; keeping the placeholders")
+                    if strongSelf.loadingHole == loadingHole {
+                        strongSelf.loadingHole = nil
+                        strongSelf.loadingHoleCompletion = nil
+                    }
                     completion()
                     return
                 }
@@ -424,6 +454,7 @@ public final class SparseMessageList {
 
                 if strongSelf.loadingHole == loadingHole {
                     strongSelf.loadingHole = nil
+                    strongSelf.loadingHoleCompletion = nil
                 }
 
                 completion()
@@ -591,67 +622,141 @@ public final class SparseMessageList {
             if self.topSection != topSection {
                 self.topSection = topSection
             }
-            self.updateState()
+            if self.loadingHole == nil && !self.isLoadingInitial {
+                self.updateState()
+            }
         }
 
         private func updateState() {
-            var items: [SparseMessageList.State.Item] = []
-            var minMessageId: MessageId?
-            if let topSection = self.topSection {
-                for i in 0 ..< topSection.messages.count {
-                    let message = topSection.messages[i]
-                    items.append(SparseMessageList.State.Item(index: items.count, content: .message(message: message, isLocal: true)))
-                    if let minMessageIdValue = minMessageId {
-                        if message.id < minMessageIdValue {
-                            minMessageId = message.id
-                        }
-                    } else {
-                        minMessageId = message.id
-                    }
-                }
+            guard let stateUpdated = self.stateUpdated else {
+                return
+            }
+            if self.isLoadingInitial {
+                stateUpdated(SparseMessageList.State(
+                    items: [],
+                    totalCount: 0,
+                    isLoading: true
+                ))
+                return
             }
 
-            let topItemCount = items.count
-            var totalCount = items.count
-            if let sparseItems = self.sparseItems {
-                var sparseIndex = 0
-
-                for i in 0 ..< sparseItems.items.count {
-                    switch sparseItems.items[i] {
-                    case let .anchor(id, timestamp, message):
-                        if sparseIndex >= topItemCount {
-                            if let message = message {
-                                items.append(SparseMessageList.State.Item(index: totalCount, content: .message(message: message, isLocal: false)))
-                            } else {
-                                items.append(SparseMessageList.State.Item(index: totalCount, content: .placeholder(id: id, timestamp: timestamp)))
-                            }
-                            totalCount += 1
-                        }
-                        sparseIndex += 1
-                    case let .range(count):
-                        if sparseIndex >= topItemCount {
-                            totalCount += count
-                        } else {
-                            let overflowCount = sparseIndex + count - topItemCount
-                            if overflowCount > 0 {
-                                totalCount += count
-                            }
-                        }
-                        sparseIndex += count
-                    }
-                }
-            }
-
-            self.statePromise.set(.single(SparseMessageList.State(
-                items: items,
-                totalCount: totalCount,
+            let layout = sparseMessageListSegmentItems(peerId: self.peerId, topMessages: self.topSection?.messages ?? [], skeleton: self.sparseItems)
+            stateUpdated(SparseMessageList.State(
+                items: layout.items,
+                totalCount: layout.totalCount,
                 isLoading: self.topSection == nil
-            )))
+            ))
         }
     }
 
     private let queue: Queue
     private let impl: QueueLocalObject<Impl>
+
+    /// The shared media of a peer and, for a channel migrated from a basic group, of that group
+    /// after it: one `PeerSegment` per peer, published as one list (`mergedSparseMessageListState`).
+    private final class Impl {
+        private let queue: Queue
+        private let account: Account
+        private let messageTag: MessageTags
+
+        private let mainSegment: PeerSegment
+        private var mainState: SparseMessageList.State?
+        private var legacySegment: PeerSegment?
+        private var legacyState: SparseMessageList.State?
+        /// The initial focus while it is another peer's message, which only the group's segment
+        /// can hold. Cleared when the cached data names no such group, and once delivered.
+        private var legacyFocus: MessageIndex?
+        private var legacyPeerDisposable: Disposable?
+
+        let statePromise = Promise<SparseMessageList.State>()
+
+        init(queue: Queue, account: Account, peerId: PeerId, threadId: Int64?, messageTag: MessageTags, initialMessageIndex: MessageIndex?) {
+            self.queue = queue
+            self.account = account
+            self.messageTag = messageTag
+
+            let focus = sparseMessageListFocus(initialMessageIndex: initialMessageIndex, peerId: peerId, threadId: threadId)
+            self.legacyFocus = focus.legacy
+
+            self.mainSegment = PeerSegment(queue: queue, account: account, peerId: peerId, threadId: threadId, messageTag: messageTag, initialMessageIndex: focus.main)
+            self.mainSegment.start(stateUpdated: { [weak self] state in
+                guard let strongSelf = self else {
+                    return
+                }
+                strongSelf.mainState = state
+                strongSelf.updateState()
+            })
+
+            if threadId == nil {
+                // The group is read the way Postbox's history views read it.
+                let key: PostboxViewKey = .cachedPeerData(peerId: peerId)
+                self.legacyPeerDisposable = (account.postbox.combinedView(keys: [key])
+                |> map { views -> PeerId? in
+                    return channelMigratedFromGroupId(channelId: peerId, cachedData: (views.views[key] as? CachedPeerDataView)?.cachedPeerData)
+                }
+                |> distinctUntilChanged
+                |> deliverOn(queue)).start(next: { [weak self] legacyPeerId in
+                    self?.updateLegacyPeer(legacyPeerId)
+                })
+            }
+        }
+
+        deinit {
+            self.legacyPeerDisposable?.dispose()
+        }
+
+        private func updateLegacyPeer(_ legacyPeerId: PeerId?) {
+            let change = sparseMessageListLegacyPeerChange(currentPeerId: self.legacySegment?.peerId, updatedPeerId: legacyPeerId, focus: self.legacyFocus)
+            self.legacyFocus = change.focus
+            if change.replacesSegment {
+                self.legacySegment?.cancel()
+                self.legacySegment = nil
+                self.legacyState = nil
+
+                if let legacyPeerId {
+                    let segment = PeerSegment(queue: self.queue, account: self.account, peerId: legacyPeerId, threadId: nil, messageTag: self.messageTag, initialMessageIndex: self.legacyFocus)
+                    self.legacySegment = segment
+                    segment.start(stateUpdated: { [weak self] state in
+                        guard let strongSelf = self else {
+                            return
+                        }
+                        strongSelf.legacyState = state
+                        strongSelf.updateState()
+                    })
+                }
+            }
+            self.updateState()
+        }
+
+        private func updateState() {
+            guard let state = mergedSparseMessageListState(main: self.mainState, mainCountIsFinal: self.mainSegment.countIsFinal, legacy: self.legacyState, holdForLegacyFocus: self.legacyFocus != nil) else {
+                return
+            }
+            self.legacyFocus = sparseMessageListHeldFocus(afterPublishing: state, focus: self.legacyFocus)
+            self.statePromise.set(.single(state))
+        }
+
+        func loadMoreFromTopSection() {
+            self.mainSegment.loadMoreFromTopSection()
+        }
+
+        func loadHole(anchor requestedAnchor: MessageId, direction: LoadHoleDirection, completion: @escaping () -> Void) {
+            guard let target = sparseMessageListHoleTarget(requested: requestedAnchor, mainPeerId: self.mainSegment.peerId, mainSkeleton: self.mainSegment.skeleton, legacyPeerId: self.legacySegment?.peerId, legacySkeleton: self.legacySegment?.skeleton) else {
+                completion()
+                return
+            }
+            switch target.segment {
+            case .main:
+                self.mainSegment.loadHole(anchor: target.anchor, direction: direction, completion: completion)
+            case .legacy:
+                if let legacySegment = self.legacySegment {
+                    legacySegment.loadHole(anchor: target.anchor, direction: direction, completion: completion)
+                } else {
+                    completion()
+                }
+            }
+        }
+    }
 
     public struct State {
         public final class Item {
@@ -692,11 +797,11 @@ public final class SparseMessageList {
         }
     }
 
-    init(account: Account, peerId: PeerId, threadId: Int64?, messageTag: MessageTags) {
+    init(account: Account, peerId: PeerId, threadId: Int64?, messageTag: MessageTags, initialMessageIndex: MessageIndex?) {
         self.queue = Queue()
         let queue = self.queue
         self.impl = QueueLocalObject(queue: queue, generate: {
-            return Impl(queue: queue, account: account, peerId: peerId, threadId: threadId, messageTag: messageTag)
+            return Impl(queue: queue, account: account, peerId: peerId, threadId: threadId, messageTag: messageTag, initialMessageIndex: initialMessageIndex)
         })
     }
 
@@ -713,14 +818,111 @@ public final class SparseMessageList {
     }
 }
 
+/// A calendar page's messages, stored as a history fill stores its answer (M5b's decision 0, S-1): none deleted in the
+/// last few minutes (D2), none older than an edit received since the request went out, and nothing when the answer is
+/// older than the record of recent deletions keeps one (`FetchedAnswerAge`). Whether it stored them.
+@discardableResult
+func storeSparseCalendarMessages(transaction: Transaction, messages: [StoreMessage], sentAt: Double) -> Bool {
+    if FetchedAnswerAge.isTooOldToStore(answeredAt: sentAt) {
+        Logger.shared.log("SparseMessageCalendar", "the answer is \(Int(FetchedAnswerAge.now() - sentAt)) s old; storing none of its \(messages.count) messages")
+        return false
+    }
+    let notDeleted = fetchedMessagesWithoutRecentDeletions(transaction: transaction, messages: messages, logTag: "SparseMessageCalendar", logPrefix: "calendar page")
+    let current = fetchedMessagesWithRecentEdits(transaction: transaction, messages: notDeleted, since: sentAt, logTag: "SparseMessageCalendar", logPrefix: "calendar page")
+    let _ = transaction.addMessages(current, location: .Random)
+    return true
+}
+
+/// One page of `peer`'s `messages.getSearchResultsCalendar`, with its messages stored. A failed
+/// request ends that peer's paging, as it ended the whole calendar before. An answer too old to store is asked
+/// again (the `attempt`-th time, after `FetchedAnswerAge.staleRestartDelay`), as every other fill makes one again:
+/// its days are read from the store, so taken as it is they stayed blank until the next load (M5b's M-6).
+private func loadSparseCalendarPage(account: Account, peer: Peer, messageTag: MessageTags, offset: Int32, attempt: Int = 0) -> Signal<SparseCalendarPagingState.Page, NoError> {
+    let peerId = peer.id
+    let emptyPage = SparseCalendarPagingState.Page(peerId: peerId, messagesByDay: [:], nextOffset: nil, bounds: nil)
+    guard let inputPeer = apiInputPeer(peer), let messageFilter = messageFilterForTagMask(messageTag) else {
+        return .single(emptyPage)
+    }
+
+    let request: Signal<SparseCalendarPagingState.Page, NoError> = deferred {
+        let sentAt = FetchedAnswerAge.now()
+        return account.network.request(Api.functions.messages.getSearchResultsCalendar(flags: 0, peer: inputPeer, savedPeerId: nil, filter: messageFilter, offsetId: offset, offsetDate: 0))
+        |> map(Optional.init)
+        |> `catch` { _ -> Signal<Api.messages.SearchResultsCalendar?, NoError> in
+            return .single(nil)
+        }
+        |> mapToSignal { result -> Signal<SparseCalendarPagingState.Page, NoError> in
+            guard let result = result else {
+                return .single(emptyPage)
+            }
+            return sparseCalendarPage(account: account, peer: peer, result: result, sentAt: sentAt)
+            |> mapToSignal { page -> Signal<SparseCalendarPagingState.Page, NoError> in
+                if let page {
+                    return .single(page)
+                }
+                return loadSparseCalendarPage(account: account, peer: peer, messageTag: messageTag, offset: offset, attempt: attempt + 1)
+            }
+        }
+    }
+    if attempt == 0 {
+        return request
+    }
+    return request |> delay(FetchedAnswerAge.staleRestartDelay(attempt), queue: Queue.concurrentDefaultQueue())
+}
+
+/// A calendar answer's page, its messages stored; nil when the answer was too old to store them.
+private func sparseCalendarPage(account: Account, peer: Peer, result: Api.messages.SearchResultsCalendar, sentAt: Double) -> Signal<SparseCalendarPagingState.Page?, NoError> {
+    let accountPeerId = account.peerId
+    let peerId = peer.id
+    return account.postbox.transaction { transaction -> SparseCalendarPagingState.Page? in
+        switch result {
+        case let .searchResultsCalendar(searchResultsCalendarData):
+            var parsedMessages: [StoreMessage] = []
+
+            let parsedPeers = AccumulatedPeers(transaction: transaction, chats: searchResultsCalendarData.chats, users: searchResultsCalendarData.users)
+
+            for message in searchResultsCalendarData.messages {
+                if let parsedMessage = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum) {
+                    parsedMessages.append(parsedMessage)
+                }
+            }
+
+            updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
+            if !storeSparseCalendarMessages(transaction: transaction, messages: parsedMessages, sentAt: sentAt) {
+                return nil
+            }
+
+            var minMessageId: Int32?
+            var messagesByDay: [Int32: SparseMessageCalendar.Entry] = [:]
+            for period in searchResultsCalendarData.periods {
+                switch period {
+                case let .searchResultsCalendarPeriod(searchResultsCalendarPeriodData):
+                    let (date, minMsgId, count) = (searchResultsCalendarPeriodData.date, searchResultsCalendarPeriodData.minMsgId, searchResultsCalendarPeriodData.count)
+                    if let message = transaction.getMessage(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: minMsgId)) {
+                        messagesByDay[date] = SparseMessageCalendar.Entry(message: message, count: Int(count))
+                    }
+                    if let minMessageIdValue = minMessageId {
+                        if minMsgId < minMessageIdValue {
+                            minMessageId = minMsgId
+                        }
+                    } else {
+                        minMessageId = minMsgId
+                    }
+                }
+            }
+
+            return SparseCalendarPagingState.Page(
+                peerId: peerId,
+                messagesByDay: messagesByDay,
+                nextOffset: minMessageId,
+                bounds: SparseCalendarPeerBounds(minDate: searchResultsCalendarData.minDate, count: searchResultsCalendarData.count)
+            )
+        }
+    }
+}
+
 public final class SparseMessageCalendar {
     private final class Impl {
-        struct InternalState {
-            var nextRequestOffset: Int32?
-            var minTimestamp: Int32?
-            var messagesByDay: [Int32: SparseMessageCalendar.Entry]
-        }
-
         private let queue: Queue
         private let account: Account
         private let peerId: PeerId
@@ -728,8 +930,8 @@ public final class SparseMessageCalendar {
         private let messageTag: MessageTags
         private let displayMedia: Bool
 
-        private var state: InternalState
-        let statePromise = Promise<InternalState>()
+        private var state: SparseCalendarPagingState
+        let statePromise = Promise<SparseCalendarPagingState>()
 
         private let disposable = MetaDisposable()
         private var isLoadingMore: Bool = false {
@@ -751,7 +953,7 @@ public final class SparseMessageCalendar {
             self.messageTag = messageTag
             self.displayMedia = displayMedia
 
-            self.state = InternalState(nextRequestOffset: 0, minTimestamp: nil, messagesByDay: [:])
+            self.state = SparseCalendarPagingState(mainPeerId: peerId)
             self.statePromise.set(.single(self.state))
 
             self.maybeLoadMore()
@@ -769,15 +971,7 @@ public final class SparseMessageCalendar {
         }
 
         func removeMessagesInRange(minTimestamp: Int32, maxTimestamp: Int32, type: InteractiveHistoryClearingType, completion: @escaping () -> Void) -> Disposable {
-            var removeKeys: [Int32] = []
-            for (id, entry) in self.state.messagesByDay {
-                if entry.message.timestamp >= minTimestamp && entry.message.timestamp <= maxTimestamp {
-                    removeKeys.append(id)
-                }
-            }
-            for id in removeKeys {
-                self.state.messagesByDay.removeValue(forKey: id)
-            }
+            self.state.removeMessages(minTimestamp: minTimestamp, maxTimestamp: maxTimestamp)
 
             self.statePromise.set(.single(self.state))
 
@@ -787,7 +981,7 @@ public final class SparseMessageCalendar {
         }
 
         private func loadMore() {
-            guard let nextRequestOffset = self.state.nextRequestOffset else {
+            if !self.state.hasMore {
                 return
             }
             if self.threadId != nil {
@@ -800,93 +994,44 @@ public final class SparseMessageCalendar {
             self.isLoadingMore = true
 
             struct LoadResult {
-                var messagesByDay: [Int32: SparseMessageCalendar.Entry]
-                var nextOffset: Int32?
-                var minMessageId: MessageId?
-                var minTimestamp: Int32?
+                /// The peers that could be requested, in list order.
+                var peerIds: [PeerId]
+                var pages: [SparseCalendarPagingState.Page]
             }
 
             let account = self.account
-            let accountPeerId = account.peerId
             let peerId = self.peerId
             let messageTag = self.messageTag
-            self.disposable.set((self.account.postbox.transaction { transaction -> Peer? in
-                return transaction.getPeer(peerId)
+            let state = self.state
+            self.disposable.set((account.postbox.transaction { transaction -> [Peer] in
+                // The channel, then the group it was migrated from, read as the history views
+                // read it.
+                var peers: [Peer] = []
+                if let peer = transaction.getPeer(peerId) {
+                    peers.append(peer)
+                }
+                if let legacyPeerId = channelMigratedFromGroupId(channelId: peerId, cachedData: transaction.getPeerCachedData(peerId: peerId)), let legacyPeer = transaction.getPeer(legacyPeerId) {
+                    peers.append(legacyPeer)
+                }
+                return peers
             }
-            |> mapToSignal { peer -> Signal<LoadResult, NoError> in
-                guard let peer = peer else {
-                    return .single(LoadResult(messagesByDay: [:], nextOffset: nil, minMessageId: nil, minTimestamp: nil))
-                }
-                guard let inputPeer = apiInputPeer(peer) else {
-                    return .single(LoadResult(messagesByDay: [:], nextOffset: nil, minMessageId: nil, minTimestamp: nil))
-                }
-                guard let messageFilter = messageFilterForTagMask(messageTag) else {
-                    return .single(LoadResult(messagesByDay: [:], nextOffset: nil, minMessageId: nil, minTimestamp: nil))
-                }
-                //TODO:api
-                return self.account.network.request(Api.functions.messages.getSearchResultsCalendar(flags: 0, peer: inputPeer, savedPeerId: nil, filter: messageFilter, offsetId: nextRequestOffset, offsetDate: 0))
-                |> map(Optional.init)
-                |> `catch` { _ -> Signal<Api.messages.SearchResultsCalendar?, NoError> in
-                    return .single(nil)
-                }
-                |> mapToSignal { result -> Signal<LoadResult, NoError> in
-                    return account.postbox.transaction { transaction -> LoadResult in
-                        guard let result = result else {
-                            return LoadResult(messagesByDay: [:], nextOffset: nil, minMessageId: nil, minTimestamp: nil)
-                        }
-
-                        switch result {
-                        case let .searchResultsCalendar(_, _, minDate, minMsgId, _, periods, messages, chats, users):
-                            var parsedMessages: [StoreMessage] = []
-                            
-                            let parsedPeers = AccumulatedPeers(transaction: transaction, chats: chats, users: users)
-
-                            for message in messages {
-                                if let parsedMessage = StoreMessage(apiMessage: message, accountPeerId: accountPeerId, peerIsForum: peer.isForumOrMonoForum) {
-                                    parsedMessages.append(parsedMessage)
-                                }
-                            }
-
-                            updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: parsedPeers)
-                            let _ = transaction.addMessages(parsedMessages, location: .Random)
-
-                            var minMessageId: Int32?
-                            var messagesByDay: [Int32: SparseMessageCalendar.Entry] = [:]
-                            for period in periods {
-                                switch period {
-                                case let .searchResultsCalendarPeriod(date, minMsgId, _, count):
-                                    if let message = transaction.getMessage(MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: minMsgId)) {
-                                        messagesByDay[date] = SparseMessageCalendar.Entry(message: message, count: Int(count))
-                                    }
-                                    if let minMessageIdValue = minMessageId {
-                                        if minMsgId < minMessageIdValue {
-                                            minMessageId = minMsgId
-                                        }
-                                    } else {
-                                        minMessageId = minMsgId
-                                    }
-                                }
-                            }
-
-                            return LoadResult(messagesByDay: messagesByDay, nextOffset: minMessageId, minMessageId: MessageId(peerId: peerId, namespace: Namespaces.Message.Cloud, id: minMsgId), minTimestamp: minDate)
-                        }
+            |> mapToSignal { peers -> Signal<LoadResult, NoError> in
+                let pages = state.requests(peerIds: peers.map { $0.id }).compactMap { request -> Signal<SparseCalendarPagingState.Page, NoError>? in
+                    guard let peer = peers.first(where: { $0.id == request.peerId }) else {
+                        return nil
                     }
+                    return loadSparseCalendarPage(account: account, peer: peer, messageTag: messageTag, offset: request.offset)
+                }
+                return combineLatest(pages)
+                |> map { pages -> LoadResult in
+                    return LoadResult(peerIds: peers.map { $0.id }, pages: pages)
                 }
             }
             |> deliverOn(self.queue)).start(next: { [weak self] result in
                 guard let strongSelf = self else {
                     return
                 }
-
-                if let minTimestamp = result.minTimestamp {
-                    strongSelf.state.minTimestamp = minTimestamp
-                }
-                strongSelf.state.nextRequestOffset = result.nextOffset
-
-                for (timestamp, entry) in result.messagesByDay {
-                    strongSelf.state.messagesByDay[timestamp] = entry
-                }
-
+                strongSelf.state.apply(peerIds: result.peerIds, pages: result.pages)
                 strongSelf.statePromise.set(.single(strongSelf.state))
                 strongSelf.isLoadingMore = false
             }))
@@ -935,7 +1080,7 @@ public final class SparseMessageCalendar {
                     subscriber.putNext(State(
                         messagesByDay: state.messagesByDay,
                         minTimestamp: state.minTimestamp,
-                        hasMore: state.nextRequestOffset != nil
+                        hasMore: state.hasMore
                     ))
                 }))
             }

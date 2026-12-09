@@ -1,7 +1,8 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-
+internal import TelegramApi
+import MtProtoKit
 
 func _internal_removePeerChat(account: Account, peerId: PeerId, reportChatSpam: Bool, deleteGloballyIfPossible: Bool = false) -> Signal<Void, NoError> {
     return account.postbox.transaction { transaction -> Void in
@@ -76,6 +77,28 @@ func _internal_removePeerChat(account: Account, transaction: Transaction, mediaB
     transaction.removeOrderedItemListItem(collectionId: Namespaces.OrderedItemList.RecentlySearchedPeerIds, itemId: RecentPeerItemId(peerId).rawValue)
     
     if peerId.namespace == Namespaces.Peer.CloudChannel {
+        // Leaving takes the channel out of News (Remove from News leaves a light join). Stored now: the leave is only
+        // queued here, and its updates may not carry the channel at all.
+        _internal_storeLocalInNews(transaction: transaction, accountPeerId: account.peerId, channelId: peerId, isInNews: false)
         transaction.clearItemCacheCollection(collectionId: Namespaces.CachedItemCollection.cachedGroupCallDisplayAsPeers)
+    }
+}
+
+func _internal_getFutureCreatorAfterLeave(account: Account, peerId: EnginePeer.Id) -> Signal<EnginePeer?, NoError> {
+    return account.postbox.transaction { transaction in
+        return transaction.getPeer(peerId).flatMap(apiInputPeer)
+    }
+    |> mapToSignal { peer in
+        guard let peer else {
+            return .single(nil)
+        }
+        return account.network.request(Api.functions.messages.getFutureChatCreatorAfterLeave(peer: peer))
+        |> map(Optional.init)
+        |> `catch` { _ in
+            return .single(nil)
+        }
+        |> map { user in
+            return user.flatMap { TelegramUser(user: $0) }.map(EnginePeer.init)
+        }
     }
 }

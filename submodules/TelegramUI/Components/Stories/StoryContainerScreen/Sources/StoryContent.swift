@@ -4,7 +4,6 @@ import Display
 import ComponentFlow
 import SwiftSignalKit
 import TelegramCore
-import Postbox
 import TelegramPresentationData
 
 public final class StoryContentItem: Equatable {
@@ -30,7 +29,7 @@ public final class StoryContentItem: Equatable {
     }
     
     public final class SharedState {
-        public var replyDrafts: [StoryId: NSAttributedString] = [:]
+        public var replyDrafts: [EngineStoryId: NSAttributedString] = [:]
         public var baseRate: Double = 1.0
         
         public init() {
@@ -44,7 +43,7 @@ public final class StoryContentItem: Equatable {
     }
     
     open class View: UIView {
-        open func setProgressMode(_ progressMode: ProgressMode) {
+        open func setProgressMode(mode: StoryContentItem.ProgressMode, isCentral: Bool) {
         }
         
         open func rewind() {
@@ -68,20 +67,26 @@ public final class StoryContentItem: Equatable {
         public let externalState: ExternalState
         public let sharedState: SharedState
         public let theme: PresentationTheme
+        public let containerInsets: UIEdgeInsets
         public let presentationProgressUpdated: (Double, Bool, Bool) -> Void
-        public let markAsSeen: (StoryId) -> Void
+        public let customItemSubtitleUpdated: () -> Void
+        public let markAsSeen: (EngineStoryId) -> Void
         
         public init(
             externalState: ExternalState,
             sharedState: SharedState,
             theme: PresentationTheme,
+            containerInsets: UIEdgeInsets,
             presentationProgressUpdated: @escaping (Double, Bool, Bool) -> Void,
-            markAsSeen: @escaping (StoryId) -> Void
+            customItemSubtitleUpdated: @escaping () -> Void,
+            markAsSeen: @escaping (EngineStoryId) -> Void
         ) {
             self.externalState = externalState
             self.sharedState = sharedState
             self.theme = theme
+            self.containerInsets = containerInsets
             self.presentationProgressUpdated = presentationProgressUpdated
+            self.customItemSubtitleUpdated = customItemSubtitleUpdated
             self.markAsSeen = markAsSeen
         }
         
@@ -95,11 +100,14 @@ public final class StoryContentItem: Equatable {
             if lhs.theme !== rhs.theme {
                 return false
             }
+            if lhs.containerInsets != rhs.containerInsets {
+                return false
+            }
             return true
         }
     }
     
-    public let id: StoryId
+    public let id: EngineStoryId
     public let position: Int?
     public let dayCounters: DayCounters?
     public let peerId: EnginePeer.Id?
@@ -108,7 +116,7 @@ public final class StoryContentItem: Equatable {
     public let itemPeer: EnginePeer?
 
     public init(
-        id: StoryId,
+        id: EngineStoryId,
         position: Int?,
         dayCounters: DayCounters?,
         peerId: EnginePeer.Id?,
@@ -222,10 +230,10 @@ public final class StoryContentContextState {
         public let additionalPeerData: AdditionalPeerData
         public let item: StoryContentItem
         public let totalCount: Int
-        public let previousItemId: StoryId?
-        public let nextItemId: StoryId?
+        public let previousItemId: EngineStoryId?
+        public let nextItemId: EngineStoryId?
         public let allItems: [StoryContentItem]
-        public let forwardInfoStories: [StoryId: Promise<EngineStoryItem?>]
+        public let forwardInfoStories: [EngineStoryId: Promise<EngineStoryItem?>]
         
         var effectivePeer: EnginePeer {
             return self.item.itemPeer ?? self.peer
@@ -236,10 +244,10 @@ public final class StoryContentContextState {
             additionalPeerData: AdditionalPeerData,
             item: StoryContentItem,
             totalCount: Int,
-            previousItemId: StoryId?,
-            nextItemId: StoryId?,
+            previousItemId: EngineStoryId?,
+            nextItemId: EngineStoryId?,
             allItems: [StoryContentItem],
-            forwardInfoStories: [StoryId: Promise<EngineStoryItem?>]
+            forwardInfoStories: [EngineStoryId: Promise<EngineStoryItem?>]
         ) {
             self.peer = peer
             self.additionalPeerData = additionalPeerData
@@ -296,7 +304,7 @@ public enum StoryContentContextNavigation {
     public enum ItemDirection {
         case previous
         case next
-        case id(StoryId)
+        case id(EngineStoryId)
     }
     
     public enum PeerDirection {
@@ -315,5 +323,5 @@ public protocol StoryContentContext: AnyObject {
     
     func resetSideStates()
     func navigate(navigation: StoryContentContextNavigation)
-    func markAsSeen(id: StoryId)
+    func markAsSeen(id: EngineStoryId)
 }

@@ -164,10 +164,10 @@ private final class LiveLocationPeerSummaryContext {
                 |> deliverOn(self.queue)).start(next: { [weak self] accountPeer, messages in
                     if let strongSelf = self {
                         var peersAndMessages: [(EnginePeer, EngineMessage)] = []
-                        for message in messages {
+                        for message in newestLiveLocationPerAuthor(messages) {
                             if let author = message.author {
                                 if author.id != strongSelf.accountPeerId && message.flags.contains(.Incoming) {
-                                    peersAndMessages.append((EnginePeer(author), EngineMessage(message)))
+                                    peersAndMessages.append((author, message))
                                 }
                             }
                         }

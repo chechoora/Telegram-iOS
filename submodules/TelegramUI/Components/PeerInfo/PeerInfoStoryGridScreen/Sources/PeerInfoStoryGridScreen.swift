@@ -87,8 +87,8 @@ final class PeerInfoStoryGridScreenComponent: Component {
             self.selectionStateDisposable?.dispose()
         }
         
-        func morePressed(source: ContextReferenceContentNode) {
-            guard let component = self.component, let controller = self.environment?.controller(), let pane = self.paneNode else {
+        func morePressed(source: UIView) {
+            guard let component = self.component, let controller = self.environment?.controller(), self.paneNode != nil else {
                 return
             }
 
@@ -135,34 +135,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                     
                     paneNode.clearSelection()
                 })))
-            } else if let paneNode = self.paneNode {
-                if !paneNode.isEmpty {
-                    var recurseGenerateAction: ((Bool) -> ContextMenuActionItem)?
-                    let generateAction: (Bool) -> ContextMenuActionItem = { [weak pane] isZoomIn in
-                        let nextZoomLevel = isZoomIn ? pane?.availableZoomLevels().increment : pane?.availableZoomLevels().decrement
-                        let canZoom: Bool = nextZoomLevel != nil
-                        
-                        return ContextMenuActionItem(id: isZoomIn ? 0 : 1, text: isZoomIn ? strings.SharedMedia_ZoomIn : strings.SharedMedia_ZoomOut, textColor: canZoom ? .primary : .disabled, icon: { theme in
-                            return generateTintedImage(image: UIImage(bundleImageName: isZoomIn ? "Chat/Context Menu/ZoomIn" : "Chat/Context Menu/ZoomOut"), color: canZoom ? theme.contextMenu.primaryColor : theme.contextMenu.primaryColor.withMultipliedAlpha(0.4))
-                        }, action: canZoom ? { action in
-                            guard let pane = pane, let zoomLevel = isZoomIn ? pane.availableZoomLevels().increment : pane.availableZoomLevels().decrement else {
-                                return
-                            }
-                            pane.updateZoomLevel(level: zoomLevel)
-                            if let recurseGenerateAction = recurseGenerateAction {
-                                action.updateAction(0, recurseGenerateAction(true))
-                                action.updateAction(1, recurseGenerateAction(false))
-                            }
-                        } : nil)
-                    }
-                    recurseGenerateAction = { isZoomIn in
-                        return generateAction(isZoomIn)
-                    }
-                    
-                    items.append(.action(generateAction(true)))
-                    items.append(.action(generateAction(false)))
-                }
-                
+            } else if self.paneNode != nil {
                 if component.peerId == component.context.account.peerId, case .saved = component.scope {
                     var ignoreNextActions = false
                     items.append(.action(ContextMenuActionItem(text: presentationData.strings.StoryList_ContextShowArchive, icon: { theme in
@@ -201,7 +174,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                 }
             }
 
-            let contextController = ContextController(presentationData: presentationData, source: .reference(PeerInfoContextReferenceContentSource(controller: controller, sourceNode: source)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
+            let contextController = makeContextController(presentationData: presentationData, source: .reference(PeerInfoContextReferenceContentSource(controller: controller, sourceView: source)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
             contextController.passthroughTouchEvent = { [weak self] sourceView, point in
                 guard let self else {
                     return .ignore
@@ -242,7 +215,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                 guard let self, let component = self.component, let peer else {
                     return
                 }
-                guard let peerReference = PeerReference(peer._asPeer()) else {
+                guard let peerReference = PeerReference(peer) else {
                     return
                 }
                 
@@ -265,7 +238,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                 for (_, item) in sortedItems {
                     let itemOffset = progressStart
                     progressStart += valueNorm
-                    signals.append(saveToCameraRoll(context: component.context, postbox: component.context.account.postbox, userLocation: .other, mediaReference: .story(peer: peerReference, id: item.id, media: item.media._asMedia()))
+                    signals.append(saveToCameraRoll(context: component.context, userLocation: .other, mediaReference: .story(peer: peerReference, id: item.id, media: item.media._asMedia()))
                     |> map { progress -> Float in
                         return itemOffset + progress * valueNorm
                     })
@@ -310,7 +283,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                 return
             }
             if let rootController = component.context.sharedContext.mainWindow?.viewController as? TelegramRootControllerInterface {
-                let coordinator = rootController.openStoryCamera(customTarget: nil, transitionIn: nil, transitionedIn: {}, transitionOut: { _, _ in return nil })
+                let coordinator = rootController.openStoryCamera(mode: .photo, customTarget: nil, resumeLiveStream: false, transitionIn: nil, transitionedIn: {}, transitionOut: { _, _ in return nil })
                 coordinator?.animateIn()
             }
         }
@@ -368,6 +341,8 @@ final class PeerInfoStoryGridScreenComponent: Component {
                     }
                 }
                 
+                // The bottom panel spans iPhone Duo's side strip; it keeps clear only of a corner block at the bottom.
+                let selectionPanelSideInsets = environment.bottomEdgeSideInsets()
                 let selectionPanelSize = selectionPanel.update(
                     transition: selectionPanelTransition,
                     component: AnyComponent(BottomButtonPanelComponent(
@@ -375,7 +350,8 @@ final class PeerInfoStoryGridScreenComponent: Component {
                         title: buttonText,
                         label: nil,
                         isEnabled: buttonIsEnabled,
-                        insets: UIEdgeInsets(top: 0.0, left: sideInset, bottom: environment.safeInsets.bottom, right: sideInset),
+                        insets: UIEdgeInsets(top: 0.0, left: sideInset + selectionPanelSideInsets.left, bottom: environment.safeInsets.bottom, right: sideInset + selectionPanelSideInsets.right),
+                        backgroundColor: environment.theme.list.plainBackgroundColor,
                         action: { [weak self] in
                             guard let self, let component = self.component, let environment = self.environment else {
                                 return
@@ -385,7 +361,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                             }
                             
                             if let selectionModeCompletion = component.selectionModeCompletion {
-                                selectionModeCompletion(Array(paneNode.selectedItems.values))
+                                selectionModeCompletion(Array(paneNode.selectedItems.sorted(by: { $0.key < $1.key }).map(\.value)))
                                 environment.controller()?.dismiss()
                                 return
                             }
@@ -558,10 +534,14 @@ final class PeerInfoStoryGridScreenComponent: Component {
                 applyState = true
             }
             
+            // iPhone Duo: when the side insets differ (one is the side strip, whose top corner holds the status
+            // corner), the grid is laid out in the band between them; equal insets keep the full-width grid.
+            let insetsDiffer = environment.safeInsets.left != environment.safeInsets.right
+            let paneFrame = insetsDiffer ? CGRect(x: environment.safeInsets.left, y: 0.0, width: availableSize.width - environment.safeInsets.left - environment.safeInsets.right, height: availableSize.height) : CGRect(origin: CGPoint(), size: availableSize)
             paneNode.update(
-                size: availableSize,
+                size: paneFrame.size,
                 topInset: environment.navigationHeight,
-                sideInset: environment.safeInsets.left,
+                sideInset: insetsDiffer ? 0.0 : environment.safeInsets.left,
                 bottomInset: bottomInset,
                 deviceMetrics: environment.deviceMetrics,
                 visibleHeight: availableSize.height,
@@ -572,7 +552,7 @@ final class PeerInfoStoryGridScreenComponent: Component {
                 synchronous: false,
                 transition: transition.containedViewLayoutTransition
             )
-            transition.setFrame(view: paneNode.view, frame: CGRect(origin: CGPoint(), size: availableSize))
+            transition.setFrame(view: paneNode.view, frame: paneFrame)
             
             return availableSize
         }
@@ -676,7 +656,7 @@ public class PeerInfoStoryGridScreen: ViewControllerComponentContainer {
         let presentationData = self.context.sharedContext.currentPresentationData.with { $0 }
         
         if self.selectionModeCompletion != nil {
-            self.titleView?.titleContent = .custom(presentationData.strings.Stories_AddStoriesTitle, nil, false)
+            self.titleView?.titleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(presentationData.strings.Stories_AddStoriesTitle))], subtitle: nil, isEnabled: false)
         } else {
             switch self.scope {
             case .saved:
@@ -691,7 +671,7 @@ public class PeerInfoStoryGridScreen: ViewControllerComponentContainer {
                 } else {
                     title = nil
                 }
-                self.titleView?.titleContent = .custom(presentationData.strings.StoryList_TitleSaved, title, false)
+                self.titleView?.titleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(presentationData.strings.StoryList_TitleSaved))], subtitle: title, isEnabled: false)
                 
                 if paneNode.isSelectionModeActive {
                     self.navigationItem.setRightBarButton(self.doneBarButtonItem, animated: false)
@@ -708,14 +688,11 @@ public class PeerInfoStoryGridScreen: ViewControllerComponentContainer {
                 } else {
                     title = presentationData.strings.StoryList_TitleArchive
                 }
-                self.titleView?.titleContent = .custom(title, nil, false)
+                self.titleView?.titleContent = .custom(title: [ChatTitleContent.TitleTextItem(id: AnyHashable(0), content: .text(title))], subtitle: nil, isEnabled: false)
                 
-                var hasMenu = false
-                if componentView.selectedCount != 0 {
-                    hasMenu = true
-                } else if let paneNode = componentView.paneNode, !paneNode.isEmpty {
-                    hasMenu = true
-                }
+                // The archive's menu holds only the selection's actions since its zoom items went (2026-11-16): with nothing
+                // selected there is no menu.
+                let hasMenu = componentView.selectedCount != 0
                 
                 if hasMenu {
                     self.navigationItem.setRightBarButton(self.moreBarButtonItem, animated: false)
@@ -733,7 +710,7 @@ public class PeerInfoStoryGridScreen: ViewControllerComponentContainer {
         guard let moreBarButton = self.moreBarButton else {
             return
         }
-        componentView.morePressed(source: moreBarButton.referenceNode)
+        componentView.morePressed(source: self.navigationBar?.navigationButtonContextContainer(sourceView: moreBarButton.referenceNode.view) ?? moreBarButton.referenceNode.view)
     }
     
     @objc private func donePressed() {
@@ -753,14 +730,14 @@ public class PeerInfoStoryGridScreen: ViewControllerComponentContainer {
 
 private final class PeerInfoContextReferenceContentSource: ContextReferenceContentSource {
     private let controller: ViewController
-    private let sourceNode: ContextReferenceContentNode
+    private let sourceView: UIView
     
-    init(controller: ViewController, sourceNode: ContextReferenceContentNode) {
+    init(controller: ViewController, sourceView: UIView) {
         self.controller = controller
-        self.sourceNode = sourceNode
+        self.sourceView = sourceView
     }
     
     func transitionInfo() -> ContextControllerReferenceViewInfo? {
-        return ContextControllerReferenceViewInfo(referenceView: self.sourceNode.view, contentAreaInScreenSpace: UIScreen.main.bounds)
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

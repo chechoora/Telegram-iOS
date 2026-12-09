@@ -2,10 +2,25 @@ import Foundation
 import UIKit
 import AsyncDisplayKit
 import Display
-import Postbox
 import SwipeToDismissGesture
 import AccountContext
 import UndoUI
+import EdgeEffect
+import ComponentFlow
+import ComponentDisplayAdapters
+
+private final class GalleryControllerNodeView: UITracingLayerView {
+    override var accessibilityElements: [Any]? {
+        get {
+            guard let node = self.asyncdisplaykit_node as? GalleryControllerNode else {
+                return super.accessibilityElements
+            }
+            return node.accessibilityOrderedSubviews(self.subviews)
+        } set(value) {
+            super.accessibilityElements = value
+        }
+    }
+}
 
 open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGestureRecognizerDelegate {
     public enum CustomDismissType {
@@ -17,11 +32,11 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
     private let context: AccountContext
     
     public var statusBar: StatusBar?
-    public var navigationBar: NavigationBar? {
-        didSet {
-            
-        }
-    }
+    public var navigationBar: NavigationBar?
+    private let titleView: GalleryTitleView?
+    
+    private let headerEdgeEffectView: EdgeEffectView
+    
     public let footerNode: GalleryFooterNode
     public var currentThumbnailContainerNode: GalleryThumbnailContainerNode?
     public var overlayNode: ASDisplayNode?
@@ -42,7 +57,8 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
     
     private var isDismissed = false
     
-    public var areControlsHidden = false
+    private var didAnimateIn: Bool = false
+    public var areControlsHidden = true
     public var controlsVisibilityChanged: ((Bool) -> Void)?
     
     public var animateAlpha = true
@@ -57,24 +73,47 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
         }
     }
     
-    public init(context: AccountContext, controllerInteraction: GalleryControllerInteraction, pageGap: CGFloat = 20.0, disableTapNavigation: Bool = false) {
+    /// VoiceOver: the navigation bar, then the title (author, date), then the page and its controls, then the footer.
+    /// The page is added first and the title after the footer, so UIKit's order would read the page before the bar and
+    /// the title last.
+    fileprivate func accessibilityOrderedSubviews(_ subviews: [UIView]) -> [Any] {
+        var elements: [UIView] = subviews.filter { !$0.isHidden && $0.alpha >= 0.01 && !$0.accessibilityElementsHidden }
+        var leading: [UIView] = []
+        if let navigationBarView = self.navigationBar?.view, let barIndex = elements.firstIndex(where: { $0 === navigationBarView }) {
+            leading.append(elements.remove(at: barIndex))
+        }
+        if let titleView = self.titleView, let titleIndex = elements.firstIndex(where: { $0 === titleView }) {
+            leading.append(elements.remove(at: titleIndex))
+        }
+        return leading + elements
+    }
+    
+    public init(context: AccountContext, controllerInteraction: GalleryControllerInteraction, titleView: GalleryTitleView?, pageGap: CGFloat = 20.0, disableTapNavigation: Bool = false) {
         self.context = context
         self.backgroundNode = ASDisplayNode()
         self.backgroundNode.backgroundColor = UIColor.black
         self.scrollView = UIScrollView()
         self.scrollView.delaysContentTouches = false
+        self.titleView = titleView
 
         if #available(iOSApplicationExtension 11.0, iOS 11.0, *) {
             self.scrollView.contentInsetAdjustmentBehavior = .never
         }
+        
+        self.headerEdgeEffectView = EdgeEffectView()
+        self.headerEdgeEffectView.isUserInteractionEnabled = false
 
         self.pager = GalleryPagerNode(pageGap: pageGap, disableTapNavigation: disableTapNavigation)
+        let accessibilityStrings = context.sharedContext.currentPresentationData.with { $0 }.strings
+        self.pager.accessibilityPageLabel = accessibilityStrings.VoiceOver_Common_Page
+        // No "N of M" value: the pager holds a window of the loaded items, not the whole album, so its count would mislead.
+        // The title above reads the item's author and date.
         self.footerNode = GalleryFooterNode(controllerInteraction: controllerInteraction)
         
         super.init()
         
         self.setViewBlock({
-            return UITracingLayerView()
+            return GalleryControllerNodeView()
         })
         
         self.pager.toggleControlsVisibility = { [weak self] in
@@ -268,18 +307,43 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
                 }
             }
         }
+        
+        self.pager.isInteractingUpdated = { [weak self] isInteracting in
+            guard let self else {
+                return
+            }
+            self.titleView?.updateIsInteracting(isInteracting: isInteracting)
+        }
     }
     
     override open func didLoad() {
         super.didLoad()
         
-        if #available(iOSApplicationExtension 11.0, iOS 11.0, *), !self.isLayerBacked {
-            self.view.accessibilityIgnoresInvertColors = true
-        }
-        
+        self.view.accessibilityIgnoresInvertColors = true
         self.view.disablesInteractiveTransitionGestureRecognizer = true
     }
     
+    /// The title view this gallery hosts (the media gallery's: its bar never takes it), at the size it reports, centred in
+    /// its band under the status bar.
+    private func layoutHostedTitleView(layout: ContainerViewLayout, navigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
+        guard let titleView = self.titleView, titleView.superview === self.view else {
+            return
+        }
+        // The navigation bar's own status height (compact beside iPhone Duo's status island, where the
+        // centered title also narrows on both sides so it stays clear of the island).
+        let titleStatusBarHeight: CGFloat = layout.navigationBarStatusBarHeight ?? 0.0
+        let titleHeight: CGFloat = navigationBarHeight - titleStatusBarHeight - 3.0
+        // Centered in the band between the side insets (iPhone Duo's side strip); with equal insets this
+        // is the full width's center.
+        let bandSize = CGSize(width: layout.size.width - layout.safeInsets.left - layout.safeInsets.right - (44.0 + 16.0 + 8.0) * 2.0 - layout.navigationBarTrailingButtonsInset * 2.0, height: titleHeight)
+        var band = CGRect(origin: CGPoint(x: floorToScreenPixels(layout.safeInsets.left + (layout.size.width - layout.safeInsets.left - layout.safeInsets.right - bandSize.width) * 0.5), y: titleStatusBarHeight + 4.0), size: bandSize)
+        if self.areControlsHidden {
+            band.origin.y -= navigationBarHeight
+        }
+        let titleSize = titleView.updateLayout(availableSize: band.size, transition: .immediate)
+        transition.updateFrame(view: titleView, frame: galleryHostedTitleFrame(band: band, titleSize: titleSize))
+    }
+
     open func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
         self.containerLayout = (navigationBarHeight, layout)
         
@@ -287,19 +351,75 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
         
         transition.updateFrame(node: self.footerNode, frame: CGRect(origin: CGPoint(), size: layout.size))
         
+        var edgeEffectFrame = CGRect(origin: CGPoint(), size: CGSize(width: layout.size.width, height: navigationBarHeight))
+        let edgeEffectHeight: CGFloat = 120.0
+        let edgeEffectOffset: CGFloat = 70.0
+        edgeEffectFrame.size.height += edgeEffectOffset
+        if self.areControlsHidden {
+            edgeEffectFrame.origin.y -= navigationBarHeight
+        }
+        transition.updateFrame(view: self.headerEdgeEffectView, frame: edgeEffectFrame)
+        self.headerEdgeEffectView.update(content: .black, alpha: 0.65, rect: edgeEffectFrame, edge: .top, edgeSize: min(edgeEffectHeight, edgeEffectFrame.height), transition: ComponentTransition(transition))
+        transition.updateAlpha(layer: self.headerEdgeEffectView.layer, alpha: self.areControlsHidden ? 0.0 : 0.5)
+        
         if let navigationBar = self.navigationBar {
             transition.updateFrame(node: navigationBar, frame: CGRect(origin: CGPoint(x: 0.0, y: self.areControlsHidden ? -navigationBarHeight : 0.0), size: CGSize(width: layout.size.width, height: navigationBarHeight)))
+            
+            if self.headerEdgeEffectView.superview == nil {
+                self.view.insertSubview(self.headerEdgeEffectView, belowSubview: navigationBar.view)
+            }
+            
             if self.footerNode.supernode == nil {
                 self.addSubnode(self.footerNode)
+            }
+            
+            if let titleView = self.titleView {
+                if titleView.superview == nil {
+                    self.view.addSubview(titleView)
+                }
+                ComponentTransition(transition).animateView {
+                    titleView.alpha = self.areControlsHidden ? 0.0 : 1.0
+                }
+            }
+            // A title view the navigation bar has taken (the avatar gallery's, its item title view) is the bar's to place:
+            // placed here as well, it went back to the screen's centre on every layout and the bar slid it to its own
+            // place again.
+            if let titleView = self.titleView, titleView.superview === self.view {
+                if titleView.requestUpdate == nil {
+                    // Its size follows its content: a change places it again here (the bar sets its own when it takes
+                    // the view).
+                    titleView.requestUpdate = { [weak self] transition in
+                        guard let self, let (navigationBarHeight, layout) = self.containerLayout else {
+                            return
+                        }
+                        self.layoutHostedTitleView(layout: layout, navigationBarHeight: navigationBarHeight, transition: transition)
+                    }
+                }
+                self.layoutHostedTitleView(layout: layout, navigationBarHeight: navigationBarHeight, transition: transition)
             }
         }
             
         var thumbnailPanelHeight: CGFloat = 0.0
         if let currentThumbnailContainerNode = self.currentThumbnailContainerNode {
-            let panelHeight: CGFloat = 52.0
-            thumbnailPanelHeight = panelHeight
+            let panelHeight: CGFloat = 30.0
+            thumbnailPanelHeight = panelHeight + 22.0
             
-            let thumbnailsFrame = CGRect(origin: CGPoint(x: 0.0, y: layout.size.height - 40.0 - panelHeight + 4.0 - layout.intrinsicInsets.bottom + (self.areControlsHidden ? 106.0 : 0.0)), size: CGSize(width: layout.size.width, height: panelHeight - 4.0))
+            var buttonPanelInsets = UIEdgeInsets()
+            buttonPanelInsets.left = 8.0
+            buttonPanelInsets.right = 8.0
+            buttonPanelInsets.bottom = layout.intrinsicInsets.bottom + 8.0
+            if buttonPanelInsets.bottom <= 32.0 {
+                buttonPanelInsets.left += 18.0
+                buttonPanelInsets.right += 18.0
+            }
+            
+            // Beside a side strip (iPhone Duo) the ribbon keeps to the footer buttons' band, so its selected thumbnail
+            // centers above them: near the bottom it spans the strip, keeping clear only of a corner block at the bottom.
+            // Equal insets keep the screen-wide ribbon.
+            let bottomInsets = layout.bottomEdgeSideInsets()
+            let thumbnailsBandMinX: CGFloat = layout.safeInsets.left != layout.safeInsets.right ? bottomInsets.left : 0.0
+            let thumbnailsBandWidth: CGFloat = layout.safeInsets.left != layout.safeInsets.right ? layout.size.width - bottomInsets.left - bottomInsets.right : layout.size.width
+            let thumbnailsFrame = CGRect(origin: CGPoint(x: thumbnailsBandMinX, y: layout.size.height - 60.0 - panelHeight - buttonPanelInsets.bottom + (self.areControlsHidden ? 106.0 : 0.0)), size: CGSize(width: thumbnailsBandWidth, height: panelHeight))
             transition.updateFrame(node: currentThumbnailContainerNode, frame: thumbnailsFrame)
             currentThumbnailContainerNode.updateLayout(size: thumbnailsFrame.size, transition: transition)
             
@@ -329,19 +449,25 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
         guard self.areControlsHidden != hidden && (!self.isDismissed || hidden) else {
             return
         }
+        if hidden && !self.isDismissed && isVoiceOverRunningForLayout {
+            // VoiceOver: hidden controls are out of reach (Share, Edit, Delete, More, the title), and a double tap on the
+            // picture, a video starting to play or turning to landscape would hide them with nothing telling the user
+            // how to bring them back.
+            return
+        }
         self.areControlsHidden = hidden
         self.controlsVisibilityChanged?(!hidden)
         if animated {
+            let alpha: CGFloat = self.areControlsHidden ? 0.0 : 1.0
             UIView.animate(withDuration: 0.3, animations: {
-                let alpha: CGFloat = self.areControlsHidden ? 0.0 : 1.0
                 self.navigationBar?.alpha = alpha
                 self.statusBar?.updateAlpha(alpha, transition: .animated(duration: 0.3, curve: .easeInOut))
-                self.footerNode.setVisibilityAlpha(alpha, animated: animated)
-                self.updateThumbnailContainerNodeAlpha(.immediate)
             })
+            self.footerNode.setVisibilityAlpha(alpha, animated: animated)
+            self.updateThumbnailContainerNodeAlpha(animated ? .animated(duration: 0.3, curve: .easeInOut) : .immediate)
             
             if let (navigationBarHeight, layout) = self.containerLayout {
-                self.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: .animated(duration: 0.3, curve: .easeInOut))
+                self.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: .animated(duration: 0.4, curve: .spring))
             }
         } else {
             let alpha: CGFloat = self.areControlsHidden ? 0.0 : 1.0
@@ -364,13 +490,16 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
     }
     
     open func animateIn(animateContent: Bool, useSimpleAnimation: Bool) {
+        self.didAnimateIn = true
+        
         let duration: Double = animateContent ? 0.2 : 0.3
         
         let backgroundColor = self.backgroundNode.backgroundColor ?? .black
         
         self.statusBar?.alpha = 0.0
         self.navigationBar?.alpha = 0.0
-        self.footerNode.alpha = 0.0
+        self.headerEdgeEffectView.alpha = 0.0
+        self.titleView?.alpha = 0.0
         self.currentThumbnailContainerNode?.alpha = 0.0
         
         self.backgroundNode.layer.animate(from: backgroundColor.withAlphaComponent(0.0).cgColor, to: backgroundColor.cgColor, keyPath: "backgroundColor", timingFunction: CAMediaTimingFunctionName.linear.rawValue, duration: 0.15)
@@ -384,8 +513,15 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
         })
         
         if !self.areControlsHidden {
-            self.footerNode.alpha = 1.0
             self.footerNode.animateIn(transition: .animated(duration: 0.15, curve: .linear))
+            
+            ComponentTransition.easeInOut(duration: 0.15).animateView {
+                self.headerEdgeEffectView.alpha = 0.5
+                self.titleView?.alpha = 1.0
+            }
+        } else {
+            self.footerNode.animateIn(transition: .immediate)
+            self.footerNode.setVisibilityAlpha(0.0, animated: false)
         }
         
         if animateContent {
@@ -426,6 +562,10 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
             interfaceAnimationCompleted = true
             intermediateCompletion()
         })
+        ComponentTransition.easeInOut(duration: 0.1).animateView {
+            self.headerEdgeEffectView.alpha = 0.0
+            self.titleView?.alpha = 0.0
+        }
         
         self.footerNode.animateOut(transition: .animated(duration: 0.1, curve: .easeInOut))
         
@@ -468,12 +608,12 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
                 self.statusBar?.statusBarStyle = .White
             }
             self.navigationBar?.alpha = transition
-            self.footerNode.alpha = transition
             
             if let currentThumbnailContainerNode = self.currentThumbnailContainerNode, let layout = self.containerLayout?.1, layout.size.width < layout.size.height {
                 currentThumbnailContainerNode.alpha = transition
             }
         }
+        self.footerNode.alpha = transition
         
         self.updateDismissTransition(transition)
         self.updateDistanceFromEquilibrium(distanceFromEquilibrium)
@@ -486,6 +626,8 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
         if let overlayNode = self.overlayNode {
             overlayNode.alpha = transition
         }
+        self.headerEdgeEffectView.alpha = transition * 0.5
+        self.titleView?.alpha = transition
     }
     
     open func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
@@ -560,6 +702,10 @@ open class GalleryControllerNode: ASDisplayNode, ASScrollViewDelegate, ASGesture
     }
     
     open func updatePresentationState(_ f: (GalleryControllerPresentationState) -> GalleryControllerPresentationState, transition: ContainedViewLayoutTransition) {
+        var transition = transition
+        if !self.didAnimateIn {
+            transition = .immediate
+        }
         self.presentationState = f(self.presentationState)
         if let (navigationBarHeight, layout) = self.containerLayout {
             self.containerLayoutUpdated(layout, navigationBarHeight: navigationBarHeight, transition: transition)

@@ -1,6 +1,8 @@
 import Postbox
 
 public final class EngineMessage: Equatable {
+    public static let newTopicThreadId: Int64 = Message.newTopicThreadId
+    
     public typealias Id = MessageId
     public typealias StableId = UInt32
     public typealias Index = MessageIndex
@@ -11,6 +13,7 @@ public final class EngineMessage: Equatable {
     public typealias GlobalTags = GlobalMessageTags
     public typealias LocalTags = LocalMessageTags
     public typealias ForwardInfo = MessageForwardInfo
+    public typealias AssociatedThreadInfo = Message.AssociatedThreadInfo
     public typealias CustomTag = MemoryBuffer
     
     public enum InputTag: Hashable {
@@ -58,6 +61,9 @@ public final class EngineMessage: Equatable {
     public var localTags: LocalTags {
         return self.impl.localTags
     }
+    public var customTags: [CustomTag] {
+        return self.impl.customTags
+    }
     public var forwardInfo: ForwardInfo? {
         return self.impl.forwardInfo
     }
@@ -67,14 +73,27 @@ public final class EngineMessage: Equatable {
     public var text: String {
         return self.impl.text
     }
+    public var richText: RichTextMessageAttribute? {
+        return self.impl.richText
+    }
     public var attributes: [Attribute] {
         return self.impl.attributes
     }
     public var media: [Media] {
         return self.impl.media
     }
+    public var engineMedia: [EngineMedia] {
+        return self.impl.media.map(EngineMedia.init)
+    }
     public var peers: SimpleDictionary<EnginePeer.Id, Peer> {
         return self.impl.peers
+    }
+    public var enginePeers: [EnginePeer.Id: EnginePeer] {
+        var result: [EnginePeer.Id: EnginePeer] = [:]
+        for (id, peer) in self.impl.peers {
+            result[id] = EnginePeer(peer)
+        }
+        return result
     }
     public var associatedMessages: SimpleDictionary<EngineMessage.Id, Message> {
         return self.impl.associatedMessages
@@ -221,5 +240,51 @@ public final class EngineMessage: Equatable {
             return false
         }
         return true
+    }
+}
+
+public extension EngineMessage {
+    var containsSecretMedia: Bool {
+        return self._asMessage().containsSecretMedia
+    }
+
+    func effectiveReactions(isTags: Bool) -> [MessageReaction]? {
+        return self._asMessage().effectiveReactions(isTags: isTags)
+    }
+
+    func areReactionsTags(accountPeerId: EnginePeer.Id) -> Bool {
+        return self._asMessage().areReactionsTags(accountPeerId: accountPeerId)
+    }
+
+    var textEntitiesAttribute: TextEntitiesMessageAttribute? {
+        return self._asMessage().textEntitiesAttribute
+    }
+
+    var adAttribute: AdMessageAttribute? {
+        return self._asMessage().adAttribute
+    }
+
+    func effectivelyIncoming(_ accountPeerId: EnginePeer.Id) -> Bool {
+        return self._asMessage().effectivelyIncoming(accountPeerId)
+    }
+
+    var pendingProcessingAttribute: PendingProcessingMessageAttribute? {
+        return self._asMessage().pendingProcessingAttribute
+    }
+
+    var scheduleTime: Int32? {
+        return self._asMessage().scheduleTime
+    }
+
+    var scheduleRepeatPeriod: Int32? {
+        return self._asMessage().scheduleRepeatPeriod
+    }
+    
+    var editedTime: Int32? {
+        return self._asMessage().editedTime
+    }
+
+    var sourceAuthorInfo: SourceAuthorInfoMessageAttribute? {
+        return self._asMessage().sourceAuthorInfo
     }
 }

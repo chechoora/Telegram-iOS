@@ -311,8 +311,13 @@ final class MutableMessageHistoryView: MutablePostboxView {
     let namespaces: MessageIdNamespaces
     private let orderStatistics: MessageHistoryViewOrderStatistics
     private let clipHoles: Bool
+    private let rendersEntries: Bool
     private let trackHoles: Bool
     private let anchor: HistoryViewInputAnchor
+    private let includeAnchorWhileLoading: Bool
+    /// Messages a hole never clips from this view (`keepingMessageIdsUnderHoles`): the ones the chat showed when it made
+    /// the view anew because holes changed.
+    private let keptMessageIds: Set<MessageId>
     fileprivate var mapReadStatesFromThreads: Bool = false
     
     fileprivate var combinedReadStates: MessageHistoryViewReadState?
@@ -332,6 +337,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
     private var userId: Int64?
     
     fileprivate var peerStoryStats: [PeerId: PeerStoryStats] = [:]
+    fileprivate var typingDraft: Message?
     
     init(
         postbox: PostboxImpl,
@@ -349,9 +355,15 @@ final class MutableMessageHistoryView: MutablePostboxView {
         namespaces: MessageIdNamespaces,
         count: Int,
         topTaggedMessages: [MessageId.Namespace: MessageHistoryTopTaggedMessage?],
-        additionalDatas: [AdditionalMessageHistoryViewDataEntry]
+        additionalDatas: [AdditionalMessageHistoryViewDataEntry],
+        includeAnchorWhileLoading: Bool = false,
+        keepingMessageIdsUnderHoles: Set<MessageId> = Set(),
+        rendersEntries: Bool = true
     ) {
+        self.rendersEntries = rendersEntries
         self.anchor = inputAnchor
+        self.includeAnchorWhileLoading = includeAnchorWhileLoading
+        self.keptMessageIds = keepingMessageIdsUnderHoles
         
         self.orderStatistics = orderStatistics
         self.clipHoles = clipHoles
@@ -393,28 +405,30 @@ final class MutableMessageHistoryView: MutablePostboxView {
             }
         }
         
-        self.state = HistoryViewState(postbox: postbox, inputAnchor: inputAnchor, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, namespaces: namespaces, statistics: self.orderStatistics, ignoreMessagesInTimestampRange: self.ignoreMessagesInTimestampRange, ignoreMessageIds: self.ignoreMessageIds, halfLimit: count + 1, locations: peerIds)
+        self.state = HistoryViewState(postbox: postbox, inputAnchor: inputAnchor, tag: tag, appendMessagesFromTheSameGroup: appendMessagesFromTheSameGroup, namespaces: namespaces, statistics: self.orderStatistics, ignoreMessagesInTimestampRange: self.ignoreMessagesInTimestampRange, ignoreMessageIds: self.ignoreMessageIds, halfLimit: count + 1, locations: peerIds, includeAnchorWhileLoading: includeAnchorWhileLoading)
         if case let .loading(loadingState) = self.state {
             let sampledState = loadingState.checkAndSample(postbox: postbox)
             switch sampledState {
             case let .ready(anchor, holes):
                 self.state = .loaded(HistoryViewLoadedState(anchor: anchor, tag: tag, appendMessagesFromTheSameGroup: self.appendMessagesFromTheSameGroup, namespaces: namespaces, statistics: self.orderStatistics, ignoreMessagesInTimestampRange: self.ignoreMessagesInTimestampRange, ignoreMessageIds: self.ignoreMessageIds, halfLimit: count + 1, locations: peerIds, postbox: postbox, holes: holes))
-                self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles)
+                self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles, keptMessageIds: self.keptMessageIds, renderEntries: self.rendersEntries)
             case .loadHole:
                 break
             }
         }
         
-        self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles)
+        self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles, keptMessageIds: self.keptMessageIds, renderEntries: self.rendersEntries)
         
         self.render(postbox: postbox)
         let _ = self.updateStoryStats(postbox: postbox)
+        
+        self.reloadTypingDraft(postbox: postbox)
         
         let _ = self.updateThreadInfos(postbox: postbox, updatedIds: nil)
     }
     
     private func reset(postbox: PostboxImpl) {
-        self.state = HistoryViewState(postbox: postbox, inputAnchor: self.anchor, tag: self.tag, appendMessagesFromTheSameGroup: self.appendMessagesFromTheSameGroup, namespaces: self.namespaces, statistics: self.orderStatistics, ignoreMessagesInTimestampRange: self.ignoreMessagesInTimestampRange, ignoreMessageIds: self.ignoreMessageIds, halfLimit: self.fillCount + 1, locations: self.peerIds)
+        self.state = HistoryViewState(postbox: postbox, inputAnchor: self.anchor, tag: self.tag, appendMessagesFromTheSameGroup: self.appendMessagesFromTheSameGroup, namespaces: self.namespaces, statistics: self.orderStatistics, ignoreMessagesInTimestampRange: self.ignoreMessagesInTimestampRange, ignoreMessageIds: self.ignoreMessageIds, halfLimit: self.fillCount + 1, locations: self.peerIds, includeAnchorWhileLoading: self.includeAnchorWhileLoading)
         if case let .loading(loadingState) = self.state {
             let sampledState = loadingState.checkAndSample(postbox: postbox)
             switch sampledState {
@@ -433,9 +447,11 @@ final class MutableMessageHistoryView: MutablePostboxView {
                 break
             }
         }
-        self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles)
+        self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles, keptMessageIds: self.keptMessageIds, renderEntries: self.rendersEntries)
         
         let _ = self.updateStoryStats(postbox: postbox)
+        
+        self.reloadTypingDraft(postbox: postbox)
     }
     
     func refreshDueToExternalTransaction(postbox: PostboxImpl) -> Bool {
@@ -447,14 +463,14 @@ final class MutableMessageHistoryView: MutablePostboxView {
         switch self.peerIds {
         case let .single(peerId, threadId):
             if threadId == nil {
-                if let updatedData = transaction.currentUpdatedCachedPeerData[peerId] {
+                if let updatedData = transaction.currentUpdatedCachedPeerData[peerId]?.updated {
                     if updatedData.associatedHistoryMessageId != nil {
                         self.peerIds = .associated(peerId, updatedData.associatedHistoryMessageId)
                     }
                 }
             }
         case let .associated(peerId, associatedId):
-            if let updatedData = transaction.currentUpdatedCachedPeerData[peerId] {
+            if let updatedData = transaction.currentUpdatedCachedPeerData[peerId]?.updated {
                 if updatedData.associatedHistoryMessageId != associatedId {
                     self.peerIds = .associated(peerId, updatedData.associatedHistoryMessageId)
                 }
@@ -510,6 +526,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
         case let .external(input):
             switch input.content {
             case let .thread(peerId, _, _):
+                holePeerIdsSet.insert(peerId)
                 if let value = transaction.currentOperationsByPeerId[peerId] {
                     operations.append(value)
                 }
@@ -577,6 +594,13 @@ final class MutableMessageHistoryView: MutablePostboxView {
                             }
                         }
                     }
+                }
+            }
+            if self.includeAnchorWhileLoading {
+                // The anchor is shown while the hole is still open: any change to its peer's messages, to
+                // media or to peers re-renders it (a deletion empties the view again).
+                if transaction.currentOperationsByPeerId[loadingState.messageId.peerId] != nil || !transaction.updatedMedia.isEmpty || !transaction.currentUpdatedPeers.isEmpty {
+                    hasChanges = true
                 }
             }
         case let .loaded(loadedState):
@@ -671,7 +695,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
                             }
                         }
                     case let .Remove(indicesAndTags):
-                        for (index, _) in indicesAndTags {
+                        for (index, _, _) in indicesAndTags {
                             if self.namespaces.contains(index.id.namespace) {
                                 if loadedState.remove(index: index) {
                                     hasChanges = true
@@ -723,14 +747,14 @@ final class MutableMessageHistoryView: MutablePostboxView {
             case .associated:
                 break
             case .external:
-                break
+                currentThreadId = externalThreadId
             }
-            
+
             for (key, holeOperations) in transaction.currentPeerHoleOperations {
                 if key.threadId != currentThreadId {
                     continue
                 }
-                
+
                 var matchesSpace = false
                 if !isExternal {
                     switch key.space {
@@ -747,6 +771,11 @@ final class MutableMessageHistoryView: MutablePostboxView {
                             matchesSpace = true
                         }
                     }
+                } else if externalThreadId != nil, case .everywhere = key.space, self.tag == nil {
+                    // A comment thread's loaded view takes its thread's holes as they change, as a peer view does: one added
+                    // after it was made holds back what lies beyond it (R6). Its holes otherwise come from its input, which
+                    // its context makes again from the store (TelegramCore's `ReplyThreadHoleTracker`).
+                    matchesSpace = true
                 }
                 if matchesSpace {
                     if holePeerIdsSet.contains(key.peerId) {
@@ -799,7 +828,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
                     break
                 }
             }
-            self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles)
+            self.sampledState = self.state.sample(postbox: postbox, clipHoles: self.clipHoles, keptMessageIds: self.keptMessageIds, renderEntries: self.rendersEntries)
         }
         
         for operationSet in operations {
@@ -816,7 +845,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
                     }
                 case let .Remove(indices):
                     if !self.topTaggedMessages.isEmpty {
-                        for (index, _) in indices {
+                        for (index, _, _) in indices {
                             if let maybeCurrentTopMessage = self.topTaggedMessages[index.id.namespace], let currentTopMessage = maybeCurrentTopMessage, index.id == currentTopMessage.id {
                                 let item: MessageHistoryTopTaggedMessage? = nil
                                 self.topTaggedMessages[index.id.namespace] = item
@@ -839,7 +868,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
             switch additionalDatas[i] {
             case let .cachedPeerData(peerId, currentData):
                 currentCachedPeerData = currentData
-                if let updatedData = transaction.currentUpdatedCachedPeerData[peerId] {
+                if let updatedData = transaction.currentUpdatedCachedPeerData[peerId]?.updated {
                     if currentData?.messageIds != updatedData.messageIds {
                         updatedCachedPeerDataMessages = true
                     }
@@ -849,6 +878,11 @@ final class MutableMessageHistoryView: MutablePostboxView {
                 }
             case .cachedPeerDataMessages:
                 break
+            case let .cachedPeerDataPeers(peerId, _):
+                if let updatedData = transaction.currentUpdatedCachedPeerData[peerId]?.updated {
+                    updated[i] = .cachedPeerDataPeers(peerId, postbox.cachedPeerDataPeers(peerId: peerId, cachedData: updatedData))
+                    hasChanges = true
+                }
             case let .message(id, currentMessages):
                 let currentGroupingKey = currentMessages.first?.groupingKey
                 var currentIds = [id]
@@ -868,7 +902,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
                                 break findOperation
                             }
                         case let .Remove(indices):
-                            for (index, _) in indices {
+                            for (index, _, _) in indices {
                                 if currentIds.contains(index.id) {
                                     updateMessage = true
                                     break findOperation
@@ -927,7 +961,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
                     }
                     
                     if value != updatedValue {
-                        updated[i] = .peerIsContact(peerId, value)
+                        updated[i] = .peerIsContact(peerId, updatedValue)
                         hasChanges = true
                     }
                 }
@@ -951,7 +985,7 @@ final class MutableMessageHistoryView: MutablePostboxView {
                                     break outer
                                 }
                             case let .Remove(indicesWithTags):
-                                for (index, _) in indicesWithTags {
+                                for (index, _, _) in indicesWithTags {
                                     if cachedData.messageIds.contains(index.id) {
                                         updatedCachedPeerDataMessages = true
                                         break outer
@@ -1039,7 +1073,83 @@ final class MutableMessageHistoryView: MutablePostboxView {
             }
         }
         
+        if self.tag == nil {
+            switch self.peerIds {
+            case let .single(peerId, threadId):
+                let location = PeerAndThreadId(peerId: peerId, threadId: threadId)
+                if let typingDraftUpdate = transaction.updatedTypingDrafts[location] {
+                    if let typingDraft = typingDraftUpdate.value, self.namespaces.contains(typingDraft.namespace) {
+                        self.typingDraft = self.renderTypingDraft(postbox: postbox, typingDraft: typingDraft)
+                    } else {
+                        self.typingDraft = nil
+                    }
+                    hasChanges = true
+                }
+            case .external:
+                break
+            case .associated:
+                break
+            }
+        }
+        
         return hasChanges
+    }
+    
+    private func reloadTypingDraft(postbox: PostboxImpl) {
+        guard case let .single(peerId, threadId) = self.peerIds, self.tag == nil else {
+            self.typingDraft = nil
+            return
+        }
+        if let typingDraft = postbox.currentTypingDrafts[PeerAndThreadId(peerId: peerId, threadId: threadId)], self.namespaces.contains(typingDraft.namespace) {
+            self.typingDraft = self.renderTypingDraft(postbox: postbox, typingDraft: typingDraft)
+        } else {
+            self.typingDraft = nil
+        }
+    }
+    
+    private func renderTypingDraft(postbox: PostboxImpl, typingDraft: PostboxImpl.TypingDraft) -> Message? {
+        guard case let .single(peerId, _) = self.peerIds else {
+            return nil
+        }
+        guard let peer = postbox.peerTable.get(peerId), let author = postbox.peerTable.get(typingDraft.authorId) else {
+            return nil
+        }
+        
+        var peers = SimpleDictionary<PeerId, Peer>()
+        peers[peer.id] = peer
+        peers[author.id] = author
+        
+        var associatedThreadInfo: Message.AssociatedThreadInfo?
+        if let threadId = typingDraft.threadId, let data = postbox.messageHistoryThreadIndexTable.get(peerId: peerId, threadId: threadId) {
+            associatedThreadInfo = postbox.seedConfiguration.decodeMessageThreadInfo(data.data)
+        }
+        
+        return Message(
+            stableId: typingDraft.stableId,
+            stableVersion: typingDraft.stableVersion,
+            id: typingDraftMessageId(peerId: peerId, randomId: typingDraft.id),
+            globallyUniqueId: nil,
+            groupingKey: nil,
+            groupInfo: nil,
+            threadId: typingDraft.threadId,
+            timestamp: typingDraft.timestamp,
+            flags: [.Incoming],
+            tags: [],
+            globalTags: [],
+            localTags: [],
+            customTags: [],
+            forwardInfo: nil,
+            author: author,
+            text: typingDraft.text,
+            attributes: typingDraft.attributes,
+            media: [],
+            peers: peers,
+            associatedMessages: SimpleDictionary(),
+            associatedMessageIds: [],
+            associatedMedia: [:],
+            associatedThreadInfo: associatedThreadInfo,
+            associatedStories: [:]
+        )
     }
     
     private func updateThreadInfos(postbox: PostboxImpl, updatedIds: Set<MessageHistoryThreadsTable.ItemId>?) -> Bool {
@@ -1121,8 +1231,9 @@ final class MutableMessageHistoryView: MutablePostboxView {
         //TODO:optimize refresh
         var peerStoryStats: [PeerId: PeerStoryStats] = [:]
         if case let .loaded(state) = self.sampledState {
+            var fetchedAuthorIds = Set<PeerId>()
             for entry in state.entries {
-                if let author = entry.message.author {
+                if let author = entry.message.author, fetchedAuthorIds.insert(author.id).inserted {
                     if let value = fetchPeerStoryStats(postbox: postbox, peerId: author.id) {
                         peerStoryStats[author.id] = value
                     }
@@ -1190,6 +1301,7 @@ public final class MessageHistoryView: PostboxView {
     public let isLoading: Bool
     public let isLoadingEarlier: Bool
     public let isAddedToChatList: Bool
+    public let isAnchorOnlyWhileLoading: Bool
     public let peerStoryStats: [PeerId: PeerStoryStats]
     
     public init(tag: HistoryViewInputTag?, namespaces: MessageIdNamespaces, entries: [MessageHistoryEntry], holeEarlier: Bool, holeLater: Bool, isLoading: Bool) {
@@ -1209,10 +1321,15 @@ public final class MessageHistoryView: PostboxView {
         self.isLoading = isLoading
         self.isLoadingEarlier = false
         self.isAddedToChatList = false
+        self.isAnchorOnlyWhileLoading = false
         self.peerStoryStats = [:]
     }
     
     init(_ mutableView: MutableMessageHistoryView) {
+        if case .external = mutableView.peerIds, mutableView.tag == nil, case .not = mutableView.namespaces {
+            assert(true)
+        }
+        
         self.tag = mutableView.tag
         self.namespaces = mutableView.namespaces
         self.isAddedToChatList = mutableView.isAddedToChatList
@@ -1220,14 +1337,28 @@ public final class MessageHistoryView: PostboxView {
         switch mutableView.sampledState {
         case .loading:
             self.isLoading = true
-            self.anchorIndex = .upperBound
-            entries = []
+            var loadingEntries: [MessageHistoryEntry] = []
+            var loadingAnchorIndex: MessageHistoryAnchorIndex = .upperBound
+            if case let .loading(loadingState) = mutableView.state, let index = loadingState.anchorIndex, !loadingState.anchorEntries.isEmpty {
+                for entry in loadingState.anchorEntries {
+                    if mutableView.namespaces.contains(entry.message.id.namespace) {
+                        loadingEntries.append(MessageHistoryEntry(message: entry.message, isRead: false, location: nil, monthLocation: nil, attributes: entry.attributes))
+                    }
+                }
+                if !loadingEntries.isEmpty {
+                    loadingAnchorIndex = .message(index)
+                }
+            }
+            self.isAnchorOnlyWhileLoading = !loadingEntries.isEmpty
+            self.anchorIndex = loadingAnchorIndex
+            entries = loadingEntries
             self.holeEarlier = true
             self.holeLater = true
             self.earlierId = nil
             self.laterId = nil
             self.isLoadingEarlier = true
         case let .loaded(state):
+            self.isAnchorOnlyWhileLoading = false
             var isLoading = false
             var isLoadingEarlier = false
             switch state.anchor {
@@ -1328,9 +1459,11 @@ public final class MessageHistoryView: PostboxView {
         self.fixedReadStates = mutableView.combinedReadStates
         self.transientReadStates = mutableView.transientReadStates
         
+        // A view that carries only its anchor while loading makes no read claim: the read edge computed
+        // over that one entry would draw an unread separator above it before its surroundings exist.
         switch mutableView.peerIds {
         case .single, .associated:
-            if let combinedReadStates = mutableView.combinedReadStates {
+            if let combinedReadStates = mutableView.combinedReadStates, !self.isAnchorOnlyWhileLoading {
                 switch combinedReadStates {
                 case let .peer(states):
                     var hasUnread = false
@@ -1392,7 +1525,7 @@ public final class MessageHistoryView: PostboxView {
                 self.maxReadIndex = nil
             }
         case let .external(input):
-            if let maxReadMessageId = input.maxReadIncomingMessageId {
+            if let maxReadMessageId = input.maxReadIncomingMessageId, !self.isAnchorOnlyWhileLoading {
                 var maxIndex: MessageIndex?
                 
                 let hasUnread = true
@@ -1446,10 +1579,67 @@ public final class MessageHistoryView: PostboxView {
             }
         }
         
+        if !self.holeLater, let typingDraft = mutableView.typingDraft {
+            let newEntry = MessageHistoryEntry(
+                message: typingDraft,
+                isRead: false,
+                location: nil,
+                monthLocation: nil,
+                attributes: MutableMessageHistoryEntryAttributes(authorIsContact: false)
+            )
+            entries.append(newEntry)
+            entries.sort()
+        }
+        
         self.entries = entries
         self.peerStoryStats = mutableView.peerStoryStats
     }
     
+    /// This view as `includeAnchorWhileLoading`'s loading view carries its anchor: only the anchor message and its
+    /// album, loading on both sides, with no read claim. For a view that is loaded around a stored message whose
+    /// surroundings cannot be shown yet because holes reach into them (a joined channel's history, which the update
+    /// stream fills from the top, opened at an older post), so the chat shows the message the same way meanwhile.
+    /// Nil when the anchor is not a message among the entries.
+    public func anchorOnlyWhileLoading() -> MessageHistoryView? {
+        guard case let .message(anchor) = self.anchorIndex, let anchorEntry = self.entries.first(where: { $0.index.id == anchor.id }) else {
+            return nil
+        }
+        let groupingKey = anchorEntry.message.groupingKey
+        let anchorEntries = self.entries.filter { entry in
+            if entry.index.id == anchor.id {
+                return true
+            }
+            if let groupingKey, entry.message.groupingKey == groupingKey, entry.index.id.peerId == anchor.id.peerId {
+                return true
+            }
+            return false
+        }.map { entry in
+            MessageHistoryEntry(message: entry.message, isRead: false, location: nil, monthLocation: nil, attributes: entry.attributes)
+        }
+        return MessageHistoryView(anchorOnlyOf: self, entries: anchorEntries)
+    }
+
+    private init(anchorOnlyOf base: MessageHistoryView, entries: [MessageHistoryEntry]) {
+        self.tag = base.tag
+        self.namespaces = base.namespaces
+        self.anchorIndex = base.anchorIndex
+        self.earlierId = nil
+        self.laterId = nil
+        self.holeEarlier = true
+        self.holeLater = true
+        self.entries = entries
+        self.maxReadIndex = nil
+        self.fixedReadStates = base.fixedReadStates
+        self.transientReadStates = base.transientReadStates
+        self.topTaggedMessages = base.topTaggedMessages
+        self.additionalData = base.additionalData
+        self.isLoading = true
+        self.isLoadingEarlier = true
+        self.isAddedToChatList = base.isAddedToChatList
+        self.isAnchorOnlyWhileLoading = true
+        self.peerStoryStats = base.peerStoryStats
+    }
+
     public init(base: MessageHistoryView, fixed combinedReadStates: MessageHistoryViewReadState?, transient transientReadStates: MessageHistoryViewReadState?) {
         self.tag = base.tag
         self.namespaces = base.namespaces
@@ -1466,9 +1656,11 @@ public final class MessageHistoryView: PostboxView {
         self.isLoading = base.isLoading
         self.isLoadingEarlier = base.isLoadingEarlier
         self.isAddedToChatList = base.isAddedToChatList
+        self.isAnchorOnlyWhileLoading = base.isAnchorOnlyWhileLoading
         self.peerStoryStats = base.peerStoryStats
         
-        if let combinedReadStates = combinedReadStates {
+        // As in `init(_:)`: a view that carries only its anchor while loading makes no read claim.
+        if let combinedReadStates = combinedReadStates, !base.isAnchorOnlyWhileLoading {
             switch combinedReadStates {
             case let .peer(states):
                 var hasUnread = false

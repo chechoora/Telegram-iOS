@@ -8,6 +8,7 @@ import TelegramCore
 import AccountContext
 import SwiftSignalKit
 import WallpaperResources
+import StickerResources
 import FastBlur
 import Svg
 import GZip
@@ -15,6 +16,7 @@ import AppBundle
 import AnimatedStickerNode
 import TelegramAnimatedStickerNode
 import HierarchyTrackingLayer
+import EdgeEffect
 
 private let motionAmount: CGFloat = 32.0
 
@@ -31,7 +33,7 @@ private func generateBlurredContents(image: UIImage, dimColor: UIColor?) -> UIIm
     telegramFastBlurMore(Int32(context.size.width), Int32(context.size.height), Int32(context.bytesPerRow), context.bytes)
 
     adjustSaturationInContext(context: context, saturation: 1.7)
-    
+
     if let dimColor {
         context.withFlippedContext { c in
             c.setFillColor(dimColor.cgColor)
@@ -40,6 +42,147 @@ private func generateBlurredContents(image: UIImage, dimColor: UIColor?) -> UIIm
     }
 
     return context.generateImage()
+}
+
+private func calculateWallpaperBrightness(from colors: [UInt32]) -> CGFloat {
+    guard !colors.isEmpty else {
+        return 1.0
+    }
+    return UIColor.average(of: colors.map(UIColor.init(rgb:))).hsb.b
+}
+
+private func calculateWallpaperSaturation(from colors: [UInt32]) -> CGFloat {
+    guard !colors.isEmpty else {
+        return 0.0
+    }
+
+    var hsbValues: [(h: CGFloat, s: CGFloat, b: CGFloat)] = []
+    for color in colors {
+        hsbValues.append(UIColor(rgb: color).hsb)
+    }
+
+    // Check if any two colors have different hues (>60° apart)
+    var colorsAreDiverse = false
+    outer: for i in 0 ..< hsbValues.count {
+        for j in (i + 1) ..< hsbValues.count {
+            let hueDiff = abs(hsbValues[i].h - hsbValues[j].h)
+            let angularDiff = min(hueDiff, 1.0 - hueDiff)
+            if angularDiff > 0.167 {
+                colorsAreDiverse = true
+                break outer
+            }
+        }
+    }
+
+    var maxSaturation: CGFloat = 0.0
+    for hsb in hsbValues {
+        let saturation: CGFloat
+        if colorsAreDiverse {
+            // Diverse colors: only penalize darkness, not brightness
+            saturation = hsb.s * min(hsb.b * 2.0, 1.0)
+        } else {
+            // Similar colors: original formula
+            saturation = hsb.s * min(hsb.b, 1.0 - hsb.b) * 2.0
+        }
+        maxSaturation = max(maxSaturation, saturation)
+    }
+    return maxSaturation
+}
+
+private func calculateWallpaperBrightness(from image: UIImage) -> CGFloat {
+    guard let cgImage = image.cgImage else {
+        return 1.0
+    }
+
+    let sourceWidth = cgImage.width
+    let sourceHeight = cgImage.height
+    let topRegionHeight = max(1, Int(CGFloat(sourceHeight) * 0.1))
+    let cropRect = CGRect(x: 0, y: 0, width: sourceWidth, height: topRegionHeight)
+
+    guard let croppedImage = cgImage.cropping(to: cropRect) else {
+        return 1.0
+    }
+
+    let targetSize = CGSize(width: 10.0, height: 10.0)
+    let width = Int(targetSize.width)
+    let height = Int(targetSize.height)
+    let bytesPerPixel = 4
+    let bytesPerRow = bytesPerPixel * width
+    let bitsPerComponent = 8
+
+    var pixelData = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
+
+    guard let context = CGContext(
+        data: &pixelData,
+        width: width,
+        height: height,
+        bitsPerComponent: bitsPerComponent,
+        bytesPerRow: bytesPerRow,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        return 1.0
+    }
+
+    context.draw(croppedImage, in: CGRect(origin: .zero, size: targetSize))
+
+    var totalLuminance: CGFloat = 0.0
+    let pixelCount = width * height
+
+    for i in 0 ..< pixelCount {
+        let offset = i * bytesPerPixel
+        let r = CGFloat(pixelData[offset]) / 255.0
+        let g = CGFloat(pixelData[offset + 1]) / 255.0
+        let b = CGFloat(pixelData[offset + 2]) / 255.0
+        totalLuminance += 0.299 * r + 0.587 * g + 0.114 * b
+    }
+
+    return totalLuminance / CGFloat(pixelCount)
+}
+
+private func calculateWallpaperSaturation(from image: UIImage) -> CGFloat {
+    guard let cgImage = image.cgImage else {
+        return 0.0
+    }
+
+    let targetSize = CGSize(width: 10.0, height: 10.0)
+    let width = Int(targetSize.width)
+    let height = Int(targetSize.height)
+    let bytesPerPixel = 4
+    let bytesPerRow = bytesPerPixel * width
+    let bitsPerComponent = 8
+
+    var pixelData = [UInt8](repeating: 0, count: width * height * bytesPerPixel)
+
+    guard let context = CGContext(
+        data: &pixelData,
+        width: width,
+        height: height,
+        bitsPerComponent: bitsPerComponent,
+        bytesPerRow: bytesPerRow,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        return 0.0
+    }
+
+    context.draw(cgImage, in: CGRect(origin: .zero, size: targetSize))
+
+    var totalWeightedSaturation: CGFloat = 0.0
+    let pixelCount = width * height
+
+    for i in 0 ..< pixelCount {
+        let offset = i * bytesPerPixel
+        let r = CGFloat(pixelData[offset]) / 255.0
+        let g = CGFloat(pixelData[offset + 1]) / 255.0
+        let b = CGFloat(pixelData[offset + 2]) / 255.0
+
+        let hsb = UIColor(red: r, green: g, blue: b, alpha: 1.0).hsb
+        let weightedSaturation = hsb.s * min(hsb.b, 1.0 - hsb.b) * 2.0
+        totalWeightedSaturation += weightedSaturation
+    }
+
+    return totalWeightedSaturation / CGFloat(pixelCount)
 }
 
 public enum WallpaperBubbleType {
@@ -53,13 +196,15 @@ public protocol WallpaperBubbleBackgroundNode: ASDisplayNode {
     
     var implicitContentUpdate: Bool { get set }
     
-    func update(rect: CGRect, within containerSize: CGSize, transition: ContainedViewLayoutTransition)
-    func update(rect: CGRect, within containerSize: CGSize, delay: Double, transition: ContainedViewLayoutTransition)
-    func update(rect: CGRect, within containerSize: CGSize, transition: CombinedTransition)
-    func update(rect: CGRect, within containerSize: CGSize, animator: ControlledTransitionAnimator)
-    func offset(value: CGPoint, animationCurve: ContainedViewLayoutTransitionCurve, duration: Double)
-    func offsetSpring(value: CGFloat, duration: Double, damping: CGFloat)
-    
+    // No absolute-rect surface. A portal view mirrors its source, so a bubble background follows the
+    // wallpaper without being told where it is or how far it just travelled. The `update(rect:within:)`
+    // overloads and `offset`/`offsetSpring` that used to live here existed only for the pre-portal
+    // `contentsRect` implementation.
+    //
+    // NOTE `BubbleBackgroundNodeImpl` keeps its own `update(rect:within:transition:)` as a concrete
+    // method: `WallpaperBackgroundNodeImpl` renders three of them OFF-SCREEN as the portal sources, and
+    // that call is what sets the `contentsRect` each source draws. It is not part of this protocol
+    // because no bubble consumes it.
     func reloadBindings()
 }
 
@@ -80,11 +225,43 @@ public enum WallpaperDisplayMode {
     }
 }
 
+public struct WallpaperEdgeEffectEdge: Equatable {
+    public enum Edge {
+        case top
+        case bottom
+    }
+    
+    public var edge: Edge
+    public var size: CGFloat
+    
+    public init(edge: Edge, size: CGFloat) {
+        self.edge = edge
+        self.size = size
+    }
+}
+
+public protocol WallpaperEdgeEffectNode: ASDisplayNode {
+    func update(rect: CGRect, edge: WallpaperEdgeEffectEdge, alpha: CGFloat, blur: Bool, containerSize: CGSize, transition: ContainedViewLayoutTransition)
+}
+
+public struct WallpaperContentStats: Equatable {
+    public let isDark: Bool
+    public let isSaturated: Bool
+    
+    public init(isDark: Bool, isSaturated: Bool) {
+        self.isDark = isDark
+        self.isSaturated = isSaturated
+    }
+}
+
 public protocol WallpaperBackgroundNode: ASDisplayNode {
     var isReady: Signal<Bool, NoError> { get }
     var rotation: CGFloat { get set }
+    var contentStats: WallpaperContentStats? { get }
+    var contentStatsUpdated: (() -> Void)? { get set }
 
     func update(wallpaper: TelegramWallpaper, animated: Bool)
+    func update(wallpaper: TelegramWallpaper, starGift: StarGift?, animated: Bool)
     func _internalUpdateIsSettingUpWallpaper()
     func updateLayout(size: CGSize, displayMode: WallpaperDisplayMode, transition: ContainedViewLayoutTransition)
     func updateIsLooping(_ isLooping: Bool)
@@ -93,13 +270,54 @@ public protocol WallpaperBackgroundNode: ASDisplayNode {
     func hasBubbleBackground(for type: WallpaperBubbleType) -> Bool
     func makeBubbleBackground(for type: WallpaperBubbleType) -> WallpaperBubbleBackgroundNode?
     func makeFreeBackground() -> PortalView?
-    
+
+    // How far the bubble backgrounds' portal sources reach past this node's bounds (zero until a host sets them). A portal
+    // draws only what lies inside its source, so a host whose bubbles can leave the wallpaper's area — a context
+    // menu preview lifted out of a chat embedded in a profile pane — extends the sources to where they can go.
+    // Inside the bounds a bubble draws the same wallpaper region as before; past them, its edge.
+    func updateBubbleBackgroundSourceOutsets(_ outsets: UIEdgeInsets, transition: ContainedViewLayoutTransition)
+
     func hasExtraBubbleBackground() -> Bool
     
     func makeDimmedNode() -> ASDisplayNode?
+    
+    func makeEdgeEffectNode() -> WallpaperEdgeEffectNode?
 }
 
-private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOverlayLayer {
+final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOverlayLayer {
+    final class CloneLayer: SimpleLayer {
+        private weak var parentLayer: EffectImageLayer?
+        private var index: SparseBag<Weak<CloneLayer>>.Index?
+
+        init(parentLayer: EffectImageLayer) {
+            self.parentLayer = parentLayer
+
+            super.init()
+            
+            self.index = parentLayer.cloneLayers.add(Weak(self))
+
+            self.backgroundColor = parentLayer.backgroundColor
+            self.contents = parentLayer.contents
+            self.compositingFilter = parentLayer.compositingFilter
+            self.opacity = parentLayer.opacity
+            self.isOpaque = parentLayer.isOpaque
+        }
+        
+        override init(layer: Any) {
+            super.init(layer: layer)
+        }
+        
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+        
+        deinit {
+            if let parentLayer = self.parentLayer, let index = self.index {
+                parentLayer.cloneLayers.remove(index)
+            }
+        }
+    }
+    
     enum SoftlightMode {
         case whileAnimating
         case always
@@ -117,6 +335,12 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
                     }
                 } else {
                     self.backgroundColor = nil
+                }
+                
+                for cloneLayer in self.cloneLayers {
+                    if let value = cloneLayer.value {
+                        value.backgroundColor = self.backgroundColor
+                    }
                 }
             }
         }
@@ -161,6 +385,8 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
     var suspendCompositionUpdates: Bool = false
     private var needsCompositionUpdate: Bool = false
     
+    fileprivate let cloneLayers = SparseBag<Weak<CloneLayer>>()
+    
     private func updateFilters() {
         let useSoftlight: Bool
         let useFilter: Bool
@@ -183,6 +409,12 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
                 self.compositingFilter = "softLightBlendMode"
             } else {
                 self.compositingFilter = nil
+            }
+            
+            for cloneLayer in self.cloneLayers {
+                if let value = cloneLayer.value {
+                    value.compositingFilter = self.compositingFilter
+                }
             }
             
             self.updateContents()
@@ -246,7 +478,61 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
     }
     
     private static var cachedComposedImage: (size: CGSize, patternContentImage: UIImage, backgroundImageHash: String, image: UIImage)?
-    
+
+    /// Equivalent to stretching `backgroundImage` to `size` and drawing `patternImage` over it with
+    /// `.softLight` at `opacity` — the composition this layer has always produced — but with the blend
+    /// run by `composeSoftLightOverBackground` instead of CoreGraphics.
+    ///
+    /// Returns nil if any step is unavailable, so the caller falls back to the CoreGraphics path.
+    private static func composeSoftLightImage(size: CGSize, scale: CGFloat, backgroundImage: UIImage, patternImage: UIImage, opacity: Float) -> UIImage? {
+        guard let backgroundCgImage = backgroundImage.cgImage, let patternCgImage = patternImage.cgImage else {
+            return nil
+        }
+        guard let output = DrawingContext(size: size, scale: scale, opaque: true, clear: false) else {
+            return nil
+        }
+        // TRANSPARENT and CLEARED, both load-bearing. The pattern is a mask drawn over a `.clear`
+        // background (WallpaperResources.swift builds it with `clear: true` and no `opaque:`), so its
+        // alpha carries which pixels participate in the blend at all. Composing it into an opaque
+        // buffer throws that away and leaves the untouched regions reading whatever `malloc` returned.
+        guard let patternBuffer = DrawingContext(size: size, scale: scale, opaque: false, clear: true) else {
+            return nil
+        }
+
+        let pixelWidth = Int(output.scaledSize.width)
+        let pixelHeight = Int(output.scaledSize.height)
+        guard pixelWidth > 0, pixelHeight > 0 else {
+            return nil
+        }
+
+        // The gradient stretch stays on CoreGraphics deliberately. `vImageScale_ARGB8888` does it 5.5x
+        // faster, but its resampler is not CoreGraphics' — measured against this exact pipeline it moved
+        // the composed result by up to 5/255 (mean 0.46), which is the only term that was visible. The
+        // blend below is within 1/255, so keeping this draw makes the whole compose indistinguishable
+        // from what it replaces.
+        let rect = CGRect(origin: CGPoint(), size: size)
+        output.withFlippedContext { context in
+            context.draw(backgroundCgImage, in: rect)
+        }
+        patternBuffer.withFlippedContext { context in
+            context.draw(patternCgImage, in: rect)
+        }
+
+        // Lives in GradientBackground because that module is built `-O` even in debug. See the comment
+        // on the function: here it would be roughly 300x slower with no build error.
+        composeSoftLightOverBackground(
+            destination: output.bytes,
+            destinationBytesPerRow: output.bytesPerRow,
+            pattern: patternBuffer.bytes,
+            patternBytesPerRow: patternBuffer.bytesPerRow,
+            width: pixelWidth,
+            height: pixelHeight,
+            opacity: opacity
+        )
+
+        return output.generateImage()
+    }
+
     private func updateComposedImage() {
         switch self.softlightMode {
         case .always, .never:
@@ -273,12 +559,19 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
         let startTime = CFAbsoluteTimeGetCurrent()
         #endif
         
-        let composedContentImage = generateImage(size, contextGenerator: { size, context in
+        let compositionScale = min(UIScreenScale, patternContentImage.scale)
+        let composedContentImage = EffectImageLayer.composeSoftLightImage(
+            size: size,
+            scale: compositionScale,
+            backgroundImage: backgroundImage,
+            patternImage: patternContentImage,
+            opacity: self.compositionOpacity
+        ) ?? generateImage(size, contextGenerator: { size, context in
             context.draw(backgroundImage.cgImage!, in: CGRect(origin: CGPoint(), size: size))
             context.setBlendMode(.softLight)
             context.setAlpha(CGFloat(self.compositionOpacity))
             context.draw(patternContentImage.cgImage!, in: CGRect(origin: CGPoint(), size: size))
-        }, opaque: true, scale: min(UIScreenScale, patternContentImage.scale))
+        }, opaque: true, scale: compositionScale)
         self.composedContentImage = composedContentImage
         
         #if DEBUG
@@ -307,6 +600,13 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
             self.allowSettingContents = false
             
             self.backgroundColor = nil
+            
+            for cloneLayer in self.cloneLayers {
+                if let value = cloneLayer.value {
+                    value.contents = self.contents
+                    value.backgroundColor = self.backgroundColor
+                }
+            }
         }
     }
     
@@ -321,6 +621,13 @@ private final class EffectImageLayer: SimpleLayer, GradientBackgroundPatternOver
             self.opacity = 1.0
             self.allowSettingOpacity = false
             self.isOpaque = true
+        }
+        
+        for cloneLayer in self.cloneLayers {
+            if let value = cloneLayer.value {
+                value.opacity = self.opacity
+                value.isOpaque = self.isOpaque
+            }
         }
     }
 }
@@ -491,7 +798,7 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
 
                 if needsGradientBackground, let gradientBackgroundNode = gradientBackgroundSource {
                     if self.gradientWallpaperNode == nil {
-                        let gradientWallpaperNode = GradientBackgroundNode.CloneNode(parentNode: gradientBackgroundNode)
+                        let gradientWallpaperNode = GradientBackgroundNode.CloneNode(parentNode: gradientBackgroundNode, isDimmed: true)
                         gradientWallpaperNode.frame = self.bounds
                         self.gradientWallpaperNode = gradientWallpaperNode
                         self.insertSubnode(gradientWallpaperNode, at: 0)
@@ -701,7 +1008,9 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
     private let context: AccountContext
     private let useSharedAnimationPhase: Bool
     
-    private let contentNode: ASDisplayNode
+    let contentNode: ASDisplayNode
+    
+    let edgeEffectNodes = SparseBag<Weak<WallpaperEdgeEffectNodeImpl>>()
     
     private var blurredBackgroundContents: UIImage?
     
@@ -715,6 +1024,9 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 if let freeBackgroundNode = self.freeBackgroundNode, let freeBackgroundPortalSourceView = self.freeBackgroundPortalSourceView {
                     freeBackgroundPortalSourceView.addSubview(freeBackgroundNode.view)
                     freeBackgroundNode.frame = CGRect(origin: CGPoint(), size: freeBackgroundPortalSourceView.bounds.size)
+                    if let (size, _) = self.validLayout {
+                        freeBackgroundNode.update(rect: self.bubbleBackgroundSourceFrame(size: size), within: size)
+                    }
                 }
             }
         }
@@ -730,6 +1042,9 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 if let incomingBackgroundNode = self.incomingBackgroundNode, let incomingBackgroundPortalSourceView = self.incomingBackgroundPortalSourceView {
                     incomingBackgroundPortalSourceView.addSubview(incomingBackgroundNode.view)
                     incomingBackgroundNode.frame = CGRect(origin: CGPoint(), size: incomingBackgroundPortalSourceView.bounds.size)
+                    if let (size, _) = self.validLayout {
+                        incomingBackgroundNode.update(rect: self.bubbleBackgroundSourceFrame(size: size), within: size)
+                    }
                 }
             }
         }
@@ -745,24 +1060,38 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 if let outgoingBackgroundNode = self.outgoingBackgroundNode, let outgoingBackgroundPortalSourceView = self.outgoingBackgroundPortalSourceView {
                     outgoingBackgroundPortalSourceView.addSubview(outgoingBackgroundNode.view)
                     outgoingBackgroundNode.frame = CGRect(origin: CGPoint(), size: outgoingBackgroundPortalSourceView.bounds.size)
+                    if let (size, _) = self.validLayout {
+                        outgoingBackgroundNode.update(rect: self.bubbleBackgroundSourceFrame(size: size), within: size)
+                    }
                 }
             }
         }
     }
 
-    private var gradientBackgroundNode: GradientBackgroundNode?
+    var gradientBackgroundNode: GradientBackgroundNode?
     private var outgoingBubbleGradientBackgroundNode: GradientBackgroundNode?
-    private let patternImageLayer: EffectImageLayer
+    let patternImageLayer: EffectImageLayer
     private let dimLayer: SimpleLayer
     private var isGeneratingPatternImage: Bool = false
+    private var patternImageGeneration: UInt64 = 0
 
     private var validLayout: (CGSize, WallpaperDisplayMode)?
+    private var bubbleBackgroundSourceOutsets = UIEdgeInsets()
     private var wallpaper: TelegramWallpaper?
+    private var starGift: StarGift?
+    private var modelRectIndex: Int32?
+    
+    private var modelStickerNode: DefaultAnimatedStickerNodeImpl?
+    
     private var isSettingUpWallpaper: Bool = false
 
     private struct CachedValidPatternImage {
         let generate: (TransformImageArguments) -> DrawingContext?
         let generated: ValidPatternGeneratedImage
+        let rects: [WallpaperGiftPatternRect]
+        let starGift: StarGift?
+        let symbolImage: UIImage?
+        let modelRectIndex: Int32?
         let image: UIImage
     }
 
@@ -771,6 +1100,10 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
     private struct ValidPatternImage {
         let wallpaper: TelegramWallpaper
         let invertPattern: Bool
+        let rects: [WallpaperGiftPatternRect]
+        let starGift: StarGift?
+        let symbolImage: UIImage?
+        let modelRectIndex: Int32?
         let generate: (TransformImageArguments) -> DrawingContext?
     }
     private var validPatternImage: ValidPatternImage?
@@ -778,13 +1111,45 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
     private struct ValidPatternGeneratedImage: Equatable {
         let wallpaper: TelegramWallpaper
         let size: CGSize
+        let displayMode: WallpaperDisplayMode
         let patternColor: UInt32
         let backgroundColor: UInt32
         let invertPattern: Bool
+        let starGift: StarGift?
+        let modelRectIndex: Int32?
+        
+        public static func ==(lhs: ValidPatternGeneratedImage, rhs: ValidPatternGeneratedImage) -> Bool {
+            if lhs.wallpaper != rhs.wallpaper {
+                return false
+            }
+            if lhs.size != rhs.size {
+                return false
+            }
+            if lhs.displayMode != rhs.displayMode {
+                return false
+            }
+            if lhs.patternColor != rhs.patternColor {
+                return false
+            }
+            if lhs.backgroundColor != rhs.backgroundColor {
+                return false
+            }
+            if lhs.invertPattern != rhs.invertPattern {
+                return false
+            }
+            if lhs.starGift?.slug != rhs.starGift?.slug {
+                return false
+            }
+            if lhs.modelRectIndex != rhs.modelRectIndex {
+                return false
+            }
+            return true
+        }
     }
     private var validPatternGeneratedImage: ValidPatternGeneratedImage?
 
     private let patternImageDisposable = MetaDisposable()
+    private let symbolImageDisposable = MetaDisposable()
 
     private var bubbleTheme: PresentationTheme?
     private var bubbleCorners: PresentationChatBubbleCorners?
@@ -853,11 +1218,21 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
     }
     private static var cachedSharedPattern: (PatternKey, UIImage)?
     
+    public private(set) var contentStats: WallpaperContentStats?
+    public var contentStatsUpdated: (() -> Void)?
+
+    private func updateContentStats(_ contentStats: WallpaperContentStats?) {
+        if self.contentStats != contentStats {
+            self.contentStats = contentStats
+            self.contentStatsUpdated?()
+        }
+    }
+
     private let _isReady = ValuePromise<Bool>(false, ignoreRepeated: true)
     public var isReady: Signal<Bool, NoError> {
         return self._isReady.get()
     }
-        
+
     init(context: AccountContext, useSharedAnimationPhase: Bool) {
         self.context = context
         self.useSharedAnimationPhase = useSharedAnimationPhase
@@ -930,11 +1305,27 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
     }
 
     public func update(wallpaper: TelegramWallpaper, animated: Bool) {
-        if self.wallpaper == wallpaper {
+        self.update(wallpaper: wallpaper, starGift: nil, animated: animated)
+    }
+    
+    public func update(wallpaper: TelegramWallpaper, starGift: StarGift?, animated: Bool) {
+        if self.wallpaper == wallpaper && self.starGift == starGift {
             return
         }
+        self.invalidatePatternImageGeneration()
         let previousWallpaper = self.wallpaper
+        let previousStarGift = self.starGift
+        
         self.wallpaper = wallpaper
+        self.starGift = starGift
+                
+        if previousWallpaper != wallpaper || previousStarGift?.slug != starGift?.slug {
+            if let _ = starGift {
+                self.modelRectIndex = Int32.random(in: 0 ..< 10)
+            } else {
+                self.modelRectIndex = nil
+            }
+        }
         
         if let _ = previousWallpaper, animated {
             if let snapshotView = self.view.snapshotView(afterScreenUpdates: false) {
@@ -976,6 +1367,12 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 if self.isLooping {
                     scheduleLoopingEvent = true
                 }
+                
+                for edgeEffectNode in self.edgeEffectNodes {
+                    if let edgeEffectNode = edgeEffectNode.value {
+                        edgeEffectNode.updateGradientNode()
+                    }
+                }
             }
             self.gradientBackgroundNode?.updateColors(colors: mappedColors)
 
@@ -984,6 +1381,12 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
             self.blurredBackgroundContents = nil
             self.motionEnabled = false
             self.wallpaperDisposable.set(nil)
+            
+            if case let .file(file) = wallpaper, file.isPattern {
+                self.updateContentStats(nil)
+            } else {
+                self.updateContentStats(WallpaperContentStats(isDark: calculateWallpaperBrightness(from: gradientColors) <= 0.34, isSaturated: calculateWallpaperSaturation(from: gradientColors) > 0.35))
+            }
         } else {
             if let gradientBackgroundNode = self.gradientBackgroundNode {
                 self.gradientBackgroundNode = nil
@@ -1012,24 +1415,30 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 self.contentNode.contents = image?.cgImage
                 self.blurredBackgroundContents = image
                 self.wallpaperDisposable.set(nil)
+                updateContentStats(WallpaperContentStats(isDark: calculateWallpaperBrightness(from: gradientColors) <= 0.3, isSaturated: calculateWallpaperSaturation(from: gradientColors) > 0.35))
             } else if gradientColors.count >= 1 {
                 self.contentNode.backgroundColor = UIColor(rgb: gradientColors[0])
                 self.contentNode.contents = nil
                 self.blurredBackgroundContents = nil
                 self.wallpaperDisposable.set(nil)
+                updateContentStats(WallpaperContentStats(isDark: calculateWallpaperBrightness(from: gradientColors) <= 0.3, isSaturated: calculateWallpaperSaturation(from: gradientColors) > 0.35))
             } else {
                 self.contentNode.backgroundColor = .white
-                if let image = chatControllerBackgroundImage(theme: nil, wallpaper: wallpaper, mediaBox: self.context.sharedContext.accountManager.mediaBox, knockoutMode: false) {
+                // A blurred wallpaper whose blurred image is not generated yet (one just set for a peer) goes to the
+                // signal below rather than showing its unblurred original for good.
+                if let image = chatControllerBackgroundImage(theme: nil, wallpaper: wallpaper, mediaBox: self.context.sharedContext.accountManager.mediaBox, knockoutMode: false, allowsUnblurredFallback: false) {
                     self.contentNode.contents = image.cgImage
                     self.blurredBackgroundContents = generateBlurredContents(image: image, dimColor: wallpaperDimColor)
                     self.wallpaperDisposable.set(nil)
+                    updateContentStats(WallpaperContentStats(isDark: calculateWallpaperBrightness(from: image) <= 0.55, isSaturated: calculateWallpaperSaturation(from: image) > 0.35))
                     Queue.mainQueue().justDispatch {
                         self._isReady.set(true)
                     }
-                } else if let image = chatControllerBackgroundImage(theme: nil, wallpaper: wallpaper, mediaBox: self.context.account.postbox.mediaBox, knockoutMode: false) {
+                } else if let image = chatControllerBackgroundImage(theme: nil, wallpaper: wallpaper, mediaBox: self.context.account.postbox.mediaBox, knockoutMode: false, allowsUnblurredFallback: false) {
                     self.contentNode.contents = image.cgImage
                     self.blurredBackgroundContents = generateBlurredContents(image: image, dimColor: wallpaperDimColor)
                     self.wallpaperDisposable.set(nil)
+                    self.updateContentStats(WallpaperContentStats(isDark: calculateWallpaperBrightness(from: image) <= 0.55, isSaturated: calculateWallpaperSaturation(from: image) > 0.35))
                     Queue.mainQueue().justDispatch {
                         self._isReady.set(true)
                     }
@@ -1039,13 +1448,25 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                         guard let strongSelf = self else {
                             return
                         }
-                        strongSelf.contentNode.contents = image?.0?.cgImage
-                        if let image = image?.0 {
+                        guard let image else {
+                            // A blurred image still being generated: the previous wallpaper stays until it is, rather
+                            // than a blank background.
+                            strongSelf._isReady.set(true)
+                            return
+                        }
+                        strongSelf.contentNode.contents = image.0?.cgImage
+                        if let image = image.0 {
                             strongSelf.blurredBackgroundContents = generateBlurredContents(image: image, dimColor: wallpaperDimColor)
+                            strongSelf.updateContentStats(WallpaperContentStats(isDark: calculateWallpaperBrightness(from: image) <= 0.55, isSaturated: calculateWallpaperSaturation(from: image) > 0.35))
                         } else {
                             strongSelf.blurredBackgroundContents = nil
                         }
                         strongSelf.updateBubbles()
+                        for edgeEffectNode in strongSelf.edgeEffectNodes {
+                            if let edgeEffectNode = edgeEffectNode.value {
+                                edgeEffectNode.updateContents()
+                            }
+                        }
                         strongSelf._isReady.set(true)
                     }))
                 }
@@ -1079,12 +1500,23 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
             }
         }
         self.updateBubbles()
-        
         self.updateDimming()
+        
+        for edgeEffectNode in self.edgeEffectNodes {
+            if let edgeEffectNode = edgeEffectNode.value {
+                edgeEffectNode.updateContents()
+            }
+        }
     }
 
     public func _internalUpdateIsSettingUpWallpaper() {
         self.isSettingUpWallpaper = true
+    }
+
+    private func invalidatePatternImageGeneration() {
+        self.patternImageGeneration &+= 1
+        self.validPatternGeneratedImage = nil
+        self.isGeneratingPatternImage = false
     }
 
     private func updatePatternPresentation() {
@@ -1130,8 +1562,16 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 self.contentNode.alpha = 1.0
                 self.patternImageLayer.backgroundColor = nil
             }
+            
+            for edgeEffectNode in self.edgeEffectNodes {
+                if let edgeEffectNode = edgeEffectNode.value {
+                    edgeEffectNode.updatePattern(isInverted: invertPattern)
+                }
+            }
         default:
             self.patternImageDisposable.set(nil)
+            self.symbolImageDisposable.set(nil)
+            self.invalidatePatternImageGeneration()
             self.validPatternImage = nil
             self.patternImageLayer.isHidden = true
             self.patternImageLayer.fillWithColorUntilLoaded = nil
@@ -1139,6 +1579,12 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
             self.backgroundColor = nil
             self.gradientBackgroundNode?.contentView.alpha = 1.0
             self.contentNode.alpha = 1.0
+            
+            for edgeEffectNode in self.edgeEffectNodes {
+                if let edgeEffectNode = edgeEffectNode.value {
+                    edgeEffectNode.updatePattern(isInverted: false)
+                }
+            }
         }
     }
 
@@ -1146,6 +1592,9 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
         guard let wallpaper = self.wallpaper else {
             return
         }
+        
+        let starGift = self.starGift
+        let modelRectIndex = self.modelRectIndex
 
         var invertPattern: Bool = false
         var patternIsLight: Bool = false
@@ -1169,13 +1618,20 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                     break
                 }
             }
+            
+            if let previousStarGift = self.validPatternImage?.starGift, !updated {
+                updated = true
+                if previousStarGift.slug == starGift?.slug {
+                    updated = false
+                }
+            }
 
             if updated {
-                self.validPatternGeneratedImage = nil
+                self.invalidatePatternImageGeneration()
                 self.validPatternImage = nil
 
-                if let cachedValidPatternImage = WallpaperBackgroundNodeImpl.cachedValidPatternImage, cachedValidPatternImage.generated.wallpaper == wallpaper && cachedValidPatternImage.generated.invertPattern == invertPattern {
-                    self.validPatternImage = ValidPatternImage(wallpaper: cachedValidPatternImage.generated.wallpaper, invertPattern: invertPattern, generate: cachedValidPatternImage.generate)
+                if let cachedValidPatternImage = WallpaperBackgroundNodeImpl.cachedValidPatternImage, cachedValidPatternImage.generated.wallpaper == wallpaper && cachedValidPatternImage.generated.invertPattern == invertPattern && cachedValidPatternImage.starGift == starGift && cachedValidPatternImage.modelRectIndex == modelRectIndex {
+                    self.validPatternImage = ValidPatternImage(wallpaper: cachedValidPatternImage.generated.wallpaper, invertPattern: invertPattern, rects: cachedValidPatternImage.rects, starGift: cachedValidPatternImage.starGift, symbolImage: cachedValidPatternImage.symbolImage, modelRectIndex: cachedValidPatternImage.modelRectIndex, generate: cachedValidPatternImage.generate)
                 } else {
                     func reference(for resource: EngineMediaResource, media: EngineMedia) -> MediaResourceReference {
                         return .wallpaper(wallpaper: .slug(file.slug), resource: resource._asResource())
@@ -1189,37 +1645,33 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                     convertedRepresentations.append(ImageRepresentationWithReference(representation: .init(dimensions: dimensions, resource: file.file.resource, progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false), reference: reference(for: EngineMediaResource(file.file.resource), media: EngineMedia(file.file))))
 
                     let signal = patternWallpaperImage(account: self.context.account, accountManager: self.context.sharedContext.accountManager, representations: convertedRepresentations, mode: .screen, autoFetchFullSize: true)
-                    self.patternImageDisposable.set((signal
-                    |> deliverOnMainQueue).start(next: { [weak self] generator in
-                        guard let strongSelf = self else {
+                    var symbolImage: Signal<UIImage?, NoError> = .single(nil)
+                    if let starGift = self.starGift, case let .unique(uniqueGift) = starGift {
+                        for attribute in uniqueGift.attributes {
+                            if case let .pattern(_, file, _) = attribute, let dimensions = file.dimensions {
+                                let size = dimensions.cgSize.aspectFitted(CGSize(width: 160.0, height: 160.0))
+                                symbolImage = chatMessageAnimatedSticker(postbox: self.context.account.postbox, userLocation: .other, file: file, small: false, size: size)
+                                |> map { generator -> UIImage? in
+                                    return generator(TransformImageArguments(corners: ImageCorners(), imageSize: size, boundingSize: size, intrinsicInsets: .zero))?.generateImage()
+                                }
+                                break
+                            }
+                        }
+                    }
+                    self.patternImageDisposable.set(combineLatest(queue: Queue.mainQueue(), signal, symbolImage).start(next: { [weak self] generator, symbolImage in
+                        guard let self else {
                             return
                         }
-                        
-                        if let generator = generator {
-                            /*generator = { arguments in
-                                let scale = arguments.scale ?? UIScreenScale
-                                let context = DrawingContext(size: arguments.drawingSize, scale: scale, clear: true)
-                                
-                                context.withFlippedContext { c in
-                                    if let path = getAppBundle().path(forResource: "PATTERN_static", ofType: "svg"), let data = try? Data(contentsOf: URL(fileURLWithPath: path)) {
-                                        if let image = drawSvgImage(data, CGSize(width: arguments.drawingSize.width * scale, height: arguments.drawingSize.height * scale), .clear, .black, false) {
-                                            c.draw(image.cgImage!, in: CGRect(origin: CGPoint(), size: arguments.drawingSize))
-                                        }
-                                    }
-                                }
-                                
-                                return context
-                            }*/
-                            
-                            strongSelf.validPatternImage = ValidPatternImage(wallpaper: wallpaper, invertPattern: invertPattern, generate: generator)
-                            strongSelf.validPatternGeneratedImage = nil
-                            if let (size, displayMode) = strongSelf.validLayout {
-                                strongSelf.loadPatternForSizeIfNeeded(size: size, displayMode: displayMode, transition: .immediate)
+                        if let (generator, rects) = generator {
+                            self.invalidatePatternImageGeneration()
+                            self.validPatternImage = ValidPatternImage(wallpaper: wallpaper, invertPattern: invertPattern, rects: rects, starGift: starGift, symbolImage: symbolImage, modelRectIndex: modelRectIndex, generate: generator)
+                            if let (size, displayMode) = self.validLayout {
+                                self.loadPatternForSizeIfNeeded(size: size, displayMode: displayMode, transition: .immediate)
                             } else {
-                                strongSelf._isReady.set(true)
+                                self._isReady.set(true)
                             }
                         } else {
-                            strongSelf._isReady.set(true)
+                            self._isReady.set(true)
                         }
                     }))
                 }
@@ -1244,11 +1696,12 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 self.patternImageLayer.backgroundColor = nil
             }
 
-            let updatedGeneratedImage = ValidPatternGeneratedImage(wallpaper: validPatternImage.wallpaper, size: size, patternColor: patternColor.rgb, backgroundColor: patternBackgroundColor.rgb, invertPattern: invertPattern)
-
+            let updatedGeneratedImage = ValidPatternGeneratedImage(wallpaper: validPatternImage.wallpaper, size: size, displayMode: displayMode, patternColor: patternColor.rgb, backgroundColor: patternBackgroundColor.rgb, invertPattern: invertPattern, starGift: starGift, modelRectIndex: modelRectIndex)
+            
             if self.validPatternGeneratedImage != updatedGeneratedImage {
+                // Cached and synchronous replacements must also reject pending renders for an older layout.
+                self.invalidatePatternImageGeneration()
                 self.validPatternGeneratedImage = updatedGeneratedImage
-
                 if let cachedValidPatternImage = WallpaperBackgroundNodeImpl.cachedValidPatternImage, cachedValidPatternImage.generated == updatedGeneratedImage {
                     self.patternImageLayer.suspendCompositionUpdates = true
                     self.updatePatternPresentation()
@@ -1256,7 +1709,7 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                     self.patternImageLayer.suspendCompositionUpdates = false
                     self.patternImageLayer.updateCompositionIfNeeded()
                 } else {
-                    let patternArguments = TransformImageArguments(corners: ImageCorners(), imageSize: size, boundingSize: size, intrinsicInsets: UIEdgeInsets(), custom: PatternWallpaperArguments(colors: [patternBackgroundColor], rotation: nil, customPatternColor: patternColor, preview: false, displayMode: displayMode.argumentsDisplayMode), scale: min(2.0, UIScreenScale))
+                    let patternArguments = TransformImageArguments(corners: ImageCorners(), imageSize: size, boundingSize: size, intrinsicInsets: UIEdgeInsets(), custom: PatternWallpaperArguments(colors: [patternBackgroundColor], rotation: nil, customPatternColor: patternColor, preview: false, displayMode: displayMode.argumentsDisplayMode, symbolImage: generateTintedImage(image: validPatternImage.symbolImage, color: .white), modelRectIndex: self.modelRectIndex), scale: min(2.0, UIScreenScale))
                     if self.useSharedAnimationPhase || self.patternImageLayer.contents == nil {
                         if let drawingContext = validPatternImage.generate(patternArguments) {
                             if let image = drawingContext.generateImage() {
@@ -1267,7 +1720,7 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                                 self.patternImageLayer.updateCompositionIfNeeded()
 
                                 if self.useSharedAnimationPhase {
-                                    WallpaperBackgroundNodeImpl.cachedValidPatternImage = CachedValidPatternImage(generate: validPatternImage.generate, generated: updatedGeneratedImage, image: image)
+                                    WallpaperBackgroundNodeImpl.cachedValidPatternImage = CachedValidPatternImage(generate: validPatternImage.generate, generated: updatedGeneratedImage, rects: validPatternImage.rects, starGift: validPatternImage.starGift, symbolImage: validPatternImage.symbolImage, modelRectIndex: validPatternImage.modelRectIndex, image: image)
                                 }
                             } else {
                                 self.updatePatternPresentation()
@@ -1276,11 +1729,12 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                             self.updatePatternPresentation()
                         }
                     } else {
+                        let generation = self.patternImageGeneration
                         self.isGeneratingPatternImage = true
                         DispatchQueue.global(qos: .userInteractive).async { [weak self] in
                             let image = validPatternImage.generate(patternArguments)?.generateImage()
                             Queue.mainQueue().async {
-                                guard let strongSelf = self else {
+                                guard let strongSelf = self, strongSelf.patternImageGeneration == generation else {
                                     return
                                 }
                                 strongSelf.isGeneratingPatternImage = false
@@ -1288,7 +1742,7 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                                 strongSelf.updatePatternPresentation()
 
                                 if let image = image, strongSelf.useSharedAnimationPhase {
-                                    WallpaperBackgroundNodeImpl.cachedValidPatternImage = CachedValidPatternImage(generate: validPatternImage.generate, generated: updatedGeneratedImage, image: image)
+                                    WallpaperBackgroundNodeImpl.cachedValidPatternImage = CachedValidPatternImage(generate: validPatternImage.generate, generated: updatedGeneratedImage, rects: validPatternImage.rects, starGift: validPatternImage.starGift, symbolImage: validPatternImage.symbolImage, modelRectIndex: validPatternImage.modelRectIndex, image: image)
                                 }
                             }
                         }
@@ -1306,25 +1760,134 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
                 self.updatePatternPresentation()
             }
         }
+        
+        var modelFile: TelegramMediaFile?
+        if let validPatternImage = self.validPatternImage, !validPatternImage.rects.isEmpty, let starGift = validPatternImage.starGift {
+            if case let .unique(uniqueGift) = starGift {
+                for attribute in uniqueGift.attributes {
+                    if case let .model(_, file, _, _) = attribute {
+                        modelFile = file
+                    }
+                }
+            }
+        }
+        if let validPatternImage = self.validPatternImage, !validPatternImage.rects.isEmpty, var modelRectIndex = self.modelRectIndex, let modelFile {
+            let filteredRects = validPatternImage.rects.filter { $0.center.y > $0.containerSize.height * 0.1 && $0.center.y < $0.containerSize.height * 0.9 }
+            modelRectIndex = modelRectIndex % Int32(filteredRects.count);
+            
+            let rect = filteredRects[Int(modelRectIndex)]
+            
+            let modelStickerNode: DefaultAnimatedStickerNodeImpl
+            if let current = self.modelStickerNode {
+                modelStickerNode = current
+            } else {
+                modelStickerNode = DefaultAnimatedStickerNodeImpl()
+                modelStickerNode.setup(source: AnimatedStickerResourceSource(account: self.context.account, resource: modelFile.resource, isVideo: false), width: 96, height: 96, playbackMode: .once, mode: .direct(cachePathPrefix: nil))
+                modelStickerNode.visibility = true
+                self.modelStickerNode = modelStickerNode
+                self.addSubnode(modelStickerNode)
+            }
+            
+            let targetSize: CGSize = self.bounds.size
+            let containerSize: CGSize = rect.containerSize
+            
+            let isAspectFit: Bool = (displayMode == .aspectFit || displayMode == .halfAspectFill)
+            
+            let renderScale: CGFloat = isAspectFit
+            ? min(targetSize.width / containerSize.width, targetSize.height / containerSize.height)
+            : max(targetSize.width / containerSize.width, targetSize.height / containerSize.height)
+            
+            let drawingSize = CGSize(width: containerSize.width * renderScale, height: containerSize.height * renderScale)
+            
+            let offsetX: CGFloat
+            let offsetY: CGFloat
+            if isAspectFit {
+                offsetX = 0.0
+                offsetY = (targetSize.height - drawingSize.height) * 0.5
+            } else {
+                offsetX = (targetSize.width  - drawingSize.width)  * 0.5
+                offsetY = (targetSize.height - drawingSize.height) * 0.5
+            }
+            
+            let onScreenCenter = CGPoint(x: offsetX + rect.center.x * renderScale, y: offsetY + rect.center.y * renderScale)
+            
+            let side = rect.side * rect.scale * renderScale
+            modelStickerNode.bounds = CGRect(origin: .zero, size: CGSize(width: side, height: side))
+            modelStickerNode.position = onScreenCenter
+            modelStickerNode.updateLayout(size: modelStickerNode.bounds.size)
+            modelStickerNode.alpha = 0.5
+            
+            modelStickerNode.layer.transform = CATransform3DMakeRotation(rect.rotation, 0, 0, 1)
+        } else {
+            if let modelStickerNode = self.modelStickerNode {
+                self.modelStickerNode = nil
+                if transition.isAnimated {
+                    modelStickerNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.25, removeOnCompletion: false, completion: { [weak modelStickerNode] _ in
+                        modelStickerNode?.removeFromSupernode()
+                    })
+                } else {
+                    modelStickerNode.removeFromSupernode()
+                }
+            }
+        }
 
         transition.updateFrame(layer: self.patternImageLayer, frame: CGRect(origin: CGPoint(), size: size))
+    }
+    
+    private func bubbleBackgroundSourceFrame(size: CGSize) -> CGRect {
+        let outsets = self.bubbleBackgroundSourceOutsets
+        return CGRect(origin: CGPoint(), size: size).inset(by: UIEdgeInsets(top: -outsets.top, left: -outsets.left, bottom: -outsets.bottom, right: -outsets.right))
+    }
+    
+    // The portal sources and the off-screen bubble backgrounds they hold. Each background maps the wallpaper onto
+    // the node's bounds wherever its source reaches, so a bubble inside the bounds draws the region behind it, and
+    // `contentsRect` stretches the wallpaper's edge pixels over any outset.
+    private func updateBubbleBackgroundSources(size: CGSize, transition: ContainedViewLayoutTransition) {
+        let sourceFrame = self.bubbleBackgroundSourceFrame(size: size)
+        
+        if let freeBackgroundPortalSourceView = self.freeBackgroundPortalSourceView {
+            transition.updateFrame(view: freeBackgroundPortalSourceView, frame: sourceFrame)
+        }
+        
+        if let incomingBackgroundPortalSourceView = self.incomingBackgroundPortalSourceView {
+            transition.updateFrame(view: incomingBackgroundPortalSourceView, frame: sourceFrame)
+        }
+        
+        if let outgoingBackgroundPortalSourceView = self.outgoingBackgroundPortalSourceView {
+            transition.updateFrame(view: outgoingBackgroundPortalSourceView, frame: sourceFrame)
+        }
+        
+        if let freeBackgroundNode = self.freeBackgroundNode {
+            transition.updateFrame(node: freeBackgroundNode, frame: CGRect(origin: CGPoint(), size: sourceFrame.size))
+            freeBackgroundNode.update(rect: sourceFrame, within: size, transition: transition)
+        }
+        
+        if let incomingBackgroundNode = self.incomingBackgroundNode {
+            transition.updateFrame(node: incomingBackgroundNode, frame: CGRect(origin: CGPoint(), size: sourceFrame.size))
+            incomingBackgroundNode.update(rect: sourceFrame, within: size, transition: transition)
+        }
+        
+        if let outgoingBackgroundNode = self.outgoingBackgroundNode {
+            transition.updateFrame(node: outgoingBackgroundNode, frame: CGRect(origin: CGPoint(), size: sourceFrame.size))
+            outgoingBackgroundNode.update(rect: sourceFrame, within: size, transition: transition)
+        }
+    }
+    
+    public func updateBubbleBackgroundSourceOutsets(_ outsets: UIEdgeInsets, transition: ContainedViewLayoutTransition) {
+        if self.bubbleBackgroundSourceOutsets == outsets {
+            return
+        }
+        self.bubbleBackgroundSourceOutsets = outsets
+        if let (size, _) = self.validLayout {
+            self.updateBubbleBackgroundSources(size: size, transition: transition)
+        }
     }
     
     public func updateLayout(size: CGSize, displayMode: WallpaperDisplayMode, transition: ContainedViewLayoutTransition) {
         let isFirstLayout = self.validLayout == nil
         self.validLayout = (size, displayMode)
         
-        if let freeBackgroundPortalSourceView = self.freeBackgroundPortalSourceView {
-            transition.updateFrame(view: freeBackgroundPortalSourceView, frame: CGRect(origin: CGPoint(), size: size))
-        }
-        
-        if let incomingBackgroundPortalSourceView = self.incomingBackgroundPortalSourceView {
-            transition.updateFrame(view: incomingBackgroundPortalSourceView, frame: CGRect(origin: CGPoint(), size: size))
-        }
-        
-        if let outgoingBackgroundPortalSourceView = self.outgoingBackgroundPortalSourceView {
-            transition.updateFrame(view: outgoingBackgroundPortalSourceView, frame: CGRect(origin: CGPoint(), size: size))
-        }
+        self.updateBubbleBackgroundSources(size: size, transition: transition)
 
         transition.updatePosition(node: self.contentNode, position: CGPoint(x: size.width / 2.0, y: size.height / 2.0))
         transition.updateBounds(node: self.contentNode, bounds: CGRect(origin: CGPoint(), size: size))
@@ -1337,21 +1900,6 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
         if let outgoingBubbleGradientBackgroundNode = self.outgoingBubbleGradientBackgroundNode {
             transition.updateFrame(node: outgoingBubbleGradientBackgroundNode, frame: CGRect(origin: CGPoint(), size: size))
             outgoingBubbleGradientBackgroundNode.updateLayout(size: size, transition: transition, extendAnimation: false, backwards: false, completion: {})
-        }
-        
-        if let freeBackgroundNode = self.freeBackgroundNode {
-            transition.updateFrame(node: freeBackgroundNode, frame: CGRect(origin: CGPoint(), size: size))
-            freeBackgroundNode.update(rect: CGRect(origin: CGPoint(), size: size), within: size, transition: transition)
-        }
-        
-        if let incomingBackgroundNode = self.incomingBackgroundNode {
-            transition.updateFrame(node: incomingBackgroundNode, frame: CGRect(origin: CGPoint(), size: size))
-            incomingBackgroundNode.update(rect: CGRect(origin: CGPoint(), size: size), within: size, transition: transition)
-        }
-        
-        if let outgoingBackgroundNode = self.outgoingBackgroundNode {
-            transition.updateFrame(node: outgoingBackgroundNode, frame: CGRect(origin: CGPoint(), size: size))
-            outgoingBackgroundNode.update(rect: CGRect(origin: CGPoint(), size: size), within: size, transition: transition)
         }
         
         transition.updateFrame(layer: self.dimLayer, frame: CGRect(origin: CGPoint(), size: size))
@@ -1484,18 +2032,12 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
         return false
     }
     
-    public func makeLegacyBubbleBackground(for type: WallpaperBubbleType) -> WallpaperBubbleBackgroundNode? {
-        let node = WallpaperBackgroundNodeImpl.BubbleBackgroundNodeImpl(backgroundNode: self, bubbleType: type)
-        node.updateContents()
-        return node
-    }
-
     public func makeBubbleBackground(for type: WallpaperBubbleType) -> WallpaperBubbleBackgroundNode? {
         if !self.hasBubbleBackground(for: type) {
             return nil
         }
         
-        var sourceView: PortalSourceView?
+        let sourceView: PortalSourceView?
         switch type {
         case .free:
             sourceView = self.freeBackgroundPortalSourceView
@@ -1504,15 +2046,28 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
         case .outgoing:
             sourceView = self.outgoingBackgroundPortalSourceView
         }
-        
-        if let sourceView, let portalView = PortalView(matchPosition: true) {
-            sourceView.addPortal(view: portalView)
-            let node = WallpaperBackgroundNodeImpl.BubbleBackgroundPortalNodeImpl(portalView: portalView)
-            return node
-        } else {
-            let node = WallpaperBackgroundNodeImpl.BubbleBackgroundNodeImpl(backgroundNode: self, bubbleType: type)
-            return node
+
+        // Portal only. This used to fall back to `BubbleBackgroundNodeImpl`, the pre-portal
+        // implementation that renders a `contentsRect` window onto the shared wallpaper and therefore
+        // positions itself entirely from `update(rect:within:)` / `offset(...)` — the plumbing every
+        // consumer is being relieved of. Returning it without that plumbing would draw the whole
+        // wallpaper squashed into each bubble, with no counter-motion while the bubble travels.
+        //
+        // A nil return is already a supported answer here: it is what a `hasBubbleBackground` miss
+        // returns, and every caller degrades to the flat themed bubble colour.
+        //
+        // Neither half of this guard can fail on a shipping OS. The three portal source views are
+        // created unconditionally in `init` under `if #available(iOS 12.0, *)`, which is always true at
+        // this deployment target. `PortalView(matchPosition:)` fails only when `makePortalView`
+        // (UIKitUtils.m:211) cannot resolve the PRIVATE `_UIPortalView` class — so the fallback removed
+        // here was the private-API safety net, and its loss is visible only on a future OS where Apple
+        // drops that class. Bubbles would then render flat rather than falling back to the pre-portal
+        // `contentsRect` implementation.
+        guard let sourceView, let portalView = PortalView(matchPosition: true) else {
+            return nil
         }
+        sourceView.addPortal(view: portalView)
+        return WallpaperBackgroundNodeImpl.BubbleBackgroundPortalNodeImpl(portalView: portalView)
     }
     
     public func makeFreeBackground() -> PortalView? {
@@ -1543,10 +2098,15 @@ public final class WallpaperBackgroundNodeImpl: ASDisplayNode, WallpaperBackgrou
     
     public func makeDimmedNode() -> ASDisplayNode? {
         if let gradientBackgroundNode = self.gradientBackgroundNode {
-            return GradientBackgroundNode.CloneNode(parentNode: gradientBackgroundNode)
+            return GradientBackgroundNode.CloneNode(parentNode: gradientBackgroundNode, isDimmed: true)
         } else {
             return nil
         }
+    }
+    
+    public func makeEdgeEffectNode() -> WallpaperEdgeEffectNode? {
+        let node = WallpaperEdgeEffectNodeImpl(parentNode: self)
+        return node
     }
 }
 
@@ -1558,4 +2118,15 @@ private protocol WallpaperComponentView: AnyObject {
 
 public func createWallpaperBackgroundNode(context: AccountContext, forChatDisplay: Bool, useSharedAnimationPhase: Bool = false) -> WallpaperBackgroundNode {
     return WallpaperBackgroundNodeImpl(context: context, useSharedAnimationPhase: useSharedAnimationPhase)
+}
+
+private extension StarGift {
+    var slug: String? {
+        switch self {
+        case let .unique(uniqueGift):
+            return uniqueGift.slug
+        default:
+            return nil
+        }
+    }
 }

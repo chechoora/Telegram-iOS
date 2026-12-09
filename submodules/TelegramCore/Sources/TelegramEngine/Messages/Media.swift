@@ -1,5 +1,11 @@
 import Postbox
 
+/// A media class defined outside TelegramCore (an app-side pseudo-media such as a link-preview
+/// placeholder). Conforming to this protocol is what lets `EngineMedia` wrap it, as `.custom`;
+/// any other unknown `Media` class still traps in `EngineMedia.init(_:)`.
+public protocol EngineCustomMedia: Media {
+}
+
 public enum EngineMedia: Equatable {
     public typealias Id = MediaId
 
@@ -21,6 +27,140 @@ public enum EngineMedia: Equatable {
     case giveawayResults(TelegramMediaGiveawayResults)
     case paidContent(TelegramMediaPaidContent)
     case todo(TelegramMediaTodo)
+    case liveStream(TelegramMediaLiveStream)
+    case widget(TelegramMediaWidget)
+    case custom(EngineCustomMedia)
+
+    public static func ==(lhs: EngineMedia, rhs: EngineMedia) -> Bool {
+        switch lhs {
+        case let .image(lhsValue):
+            if case let .image(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .file(lhsValue):
+            if case let .file(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .geo(lhsValue):
+            if case let .geo(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .contact(lhsValue):
+            if case let .contact(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .action(lhsValue):
+            if case let .action(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .dice(lhsValue):
+            if case let .dice(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .expiredContent(lhsValue):
+            if case let .expiredContent(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .game(lhsValue):
+            if case let .game(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .invoice(lhsValue):
+            if case let .invoice(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .poll(lhsValue):
+            if case let .poll(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .unsupported(lhsValue):
+            if case let .unsupported(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .webFile(lhsValue):
+            if case let .webFile(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .webpage(lhsValue):
+            if case let .webpage(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .story(lhsValue):
+            if case let .story(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .giveaway(lhsValue):
+            if case let .giveaway(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .giveawayResults(lhsValue):
+            if case let .giveawayResults(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .paidContent(lhsValue):
+            if case let .paidContent(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .todo(lhsValue):
+            if case let .todo(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .liveStream(lhsValue):
+            if case let .liveStream(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .widget(lhsValue):
+            if case let .widget(rhsValue) = rhs {
+                return lhsValue == rhsValue
+            } else {
+                return false
+            }
+        case let .custom(lhsValue):
+            if case let .custom(rhsValue) = rhs {
+                return lhsValue.isEqual(to: rhsValue)
+            } else {
+                return false
+            }
+        }
+    }
 }
 
 public extension EngineMedia {
@@ -62,6 +202,12 @@ public extension EngineMedia {
             return paidContent.id
         case .todo:
             return nil
+        case .liveStream:
+            return nil
+        case .widget:
+            return nil
+        case let .custom(custom):
+            return custom.id
         }
     }
 }
@@ -105,6 +251,12 @@ public extension EngineMedia {
             self = .paidContent(paidContent)
         case let todo as TelegramMediaTodo:
             self = .todo(todo)
+        case let liveStream as TelegramMediaLiveStream:
+            self = .liveStream(liveStream)
+        case let widget as TelegramMediaWidget:
+            self = .widget(widget)
+        case let custom as EngineCustomMedia:
+            self = .custom(custom)
         default:
             preconditionFailure()
         }
@@ -148,6 +300,12 @@ public extension EngineMedia {
             return paidContent
         case let .todo(todo):
             return todo
+        case let .liveStream(liveStream):
+            return liveStream
+        case let .widget(widget):
+            return widget
+        case let .custom(custom):
+            return custom
         }
     }
 }

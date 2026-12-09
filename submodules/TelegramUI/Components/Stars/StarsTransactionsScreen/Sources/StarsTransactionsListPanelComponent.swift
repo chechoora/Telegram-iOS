@@ -116,7 +116,9 @@ final class StarsTransactionsListPanelComponent: Component {
     
     class View: UIView, UIScrollViewDelegate {
         private let scrollView: ScrollViewImpl
-        
+        private let listBackgroundView: UIImageView
+        private let listMaskView: UIImageView
+
         private let measureItem = ComponentView<Empty>()
         private var visibleItems: [AnyHashable: ComponentView<Empty>] = [:]
         private var separatorLayers: [AnyHashable: SimpleLayer] = [:]
@@ -134,9 +136,26 @@ final class StarsTransactionsListPanelComponent: Component {
         
         override init(frame: CGRect) {
             self.scrollView = ScrollViewImpl()
-            
+
+            self.listBackgroundView = UIImageView()
+            self.listBackgroundView.image = generateStretchableFilledCircleImage(diameter: 26.0 * 2.0, color: .white)?.withRenderingMode(.alwaysTemplate)
+            self.listMaskView = UIImageView()
+            self.listMaskView.image = generateImage(CGSize(width: 16.0 + 26.0 * 2.0 + 16.0, height: 26.0 * 2.0), rotatedContext: { size, context in
+                context.clear(CGRect(origin: CGPoint(), size: size))
+                context.setFillColor(UIColor.white.cgColor)
+                context.fill(CGRect(origin: CGPoint(), size: size))
+                context.setFillColor(UIColor.clear.cgColor)
+                context.setBlendMode(.copy)
+                context.fillEllipse(in: CGRect(origin: CGPoint(x: 16.0, y: 0.0), size: CGSize(width: 26.0 * 2.0, height: 26.0 * 2.0)))
+            })?.stretchableImage(withLeftCapWidth: 16 + 26, topCapHeight: 26).withRenderingMode(.alwaysTemplate)
+
             super.init(frame: frame)
-            
+
+            // The list's rounded background and corner mask: shapes, not read by VoiceOver.
+            self.listBackgroundView.accessibilityElementsHidden = true
+            self.listMaskView.accessibilityElementsHidden = true
+            self.addSubview(self.listBackgroundView)
+
             self.scrollView.delaysContentTouches = true
             self.scrollView.canCancelContentTouches = true
             self.scrollView.clipsToBounds = false
@@ -153,7 +172,8 @@ final class StarsTransactionsListPanelComponent: Component {
             self.scrollView.delegate = self
             self.scrollView.clipsToBounds = true
             self.addSubview(self.scrollView)
-            
+            self.addSubview(self.listMaskView)
+
             self.scrollView.layer.addSublayer(self.highlightLayer)
         }
         
@@ -177,6 +197,7 @@ final class StarsTransactionsListPanelComponent: Component {
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             if !self.ignoreScrolling {
                 self.updateScrolling(transition: .immediate)
+                self.updateListBackground(transition: .immediate)
             }
         }
         
@@ -257,6 +278,34 @@ final class StarsTransactionsListPanelComponent: Component {
             }
         }
         
+        private func updateListBackground(transition: ComponentTransition) {
+            guard let itemLayout = self.itemLayout else {
+                return
+            }
+
+            self.listBackgroundView.isHidden = itemLayout.itemCount == 0
+            self.listMaskView.isHidden = itemLayout.itemCount == 0
+            guard itemLayout.itemCount != 0, itemLayout.containerWidth != 0.0 else {
+                return
+            }
+
+            let scrollingOffset = self.scrollView.contentOffset.y
+            let distanceToTop = max(-100.0, itemLayout.containerInsets.top - scrollingOffset)
+            let itemsContentHeight = self.scrollView.contentSize.height - itemLayout.containerInsets.bottom
+            let distanceToBottom = max(-100.0, self.scrollView.bounds.height - (itemsContentHeight - scrollingOffset))
+
+            let listBackgroundFrame = CGRect(
+                origin: CGPoint(x: itemLayout.containerInsets.left, y: distanceToTop),
+                size: CGSize(
+                    width: max(1.0, itemLayout.containerWidth - itemLayout.containerInsets.left - itemLayout.containerInsets.right),
+                    height: max(1.0, self.scrollView.bounds.height - distanceToBottom - distanceToTop)
+                )
+            )
+            let listMaskFrame = CGRect(origin: CGPoint(x: listBackgroundFrame.minX - 16.0, y: listBackgroundFrame.minY), size: CGSize(width: listBackgroundFrame.width + 16.0 * 2.0, height: listBackgroundFrame.height))
+            transition.setFrame(view: self.listBackgroundView, frame: listBackgroundFrame)
+            transition.setFrame(view: self.listMaskView, frame: listMaskFrame)
+        }
+
         private func updateScrolling(transition: ComponentTransition) {
             guard let component = self.component, let environment = self.environment, let itemLayout = self.itemLayout else {
                 return
@@ -299,36 +348,64 @@ final class StarsTransactionsListPanelComponent: Component {
                     var itemTitle: String
                     let itemSubtitle: String?
                     var itemDate: String
-                    var itemPeer = item.peer
+                    var itemPeer: StarsAvatarComponent.Peer = .transactionPeer(item.peer)
                     var itemFile: TelegramMediaFile?
-                    var uniqueGift: StarGift.UniqueGift?
+                    var itemGift: StarGift?
                     switch item.peer {
                     case let .peer(peer):
                         if let months = item.premiumGiftMonths {
                             itemTitle = peer.displayTitle(strings: environment.strings, displayOrder: .firstLast)
                             itemSubtitle = environment.strings.Stars_Intro_Transaction_TelegramPremium(months)
+                        } else if item.flags.contains(.isPostsSearch) {
+                            itemTitle = environment.strings.Stars_Intro_Transaction_SearchFee
+                            itemSubtitle = ""
+                            itemPeer = .search
+                        } else if item.flags.contains(.isLiveStreamPaidMessage) {
+                            itemTitle = peer.displayTitle(strings: environment.strings, displayOrder: .firstLast)
+                            if item.flags.contains(.isReaction) {
+                                itemSubtitle = environment.strings.Stars_Intro_Transaction_LiveStreamReaction
+                            } else {
+                                itemSubtitle = environment.strings.Stars_Intro_Transaction_LiveStreamPaidMessage(item.paidMessageCount ?? 1)
+                            }
                         } else if item.flags.contains(.isPaidMessage) {
                             itemTitle = peer.displayTitle(strings: environment.strings, displayOrder: .firstLast)
                             itemSubtitle = environment.strings.Stars_Intro_Transaction_PaidMessage(item.paidMessageCount ?? 1)
                         } else if let starGift = item.starGift {
-                            if item.flags.contains(.isStarGiftUpgrade), case let .unique(gift) = starGift {
-                                itemTitle = "\(gift.title) #\(presentationStringsFormattedNumber(gift.number, environment.dateTimeFormat.groupingSeparator))"
+                            if item.flags.contains(.isStarGiftAuctionBid), case let .generic(gift) = starGift {
+                                itemTitle = gift.title ?? "Gift"
+                                itemSubtitle = environment.strings.Stars_Intro_Transaction_GiftAuctionBid
+                                itemGift = starGift
+                            } else if item.flags.contains(.isStarGiftPrepaidUpgrade) {
+                                itemTitle = peer.displayTitle(strings: environment.strings, displayOrder: .firstLast)
+                                itemSubtitle = environment.strings.Stars_Intro_Transaction_PrepaidGiftUpgrade
+                            } else if item.flags.contains(.isStarGiftDropOriginalDetails), case let .unique(gift) = starGift {
+                                itemTitle = "\(gift.title) #\(formatCollectibleNumber(gift.number, dateTimeFormat: environment.dateTimeFormat))"
+                                itemSubtitle = environment.strings.Stars_Intro_Transaction_GiftDropOriginalDetails
+                                itemGift = starGift
+                            } else if item.flags.contains(.isStarGiftUpgrade), case let .unique(gift) = starGift {
+                                itemTitle = "\(gift.title) #\(formatCollectibleNumber(gift.number, dateTimeFormat: environment.dateTimeFormat))"
                                 itemSubtitle = environment.strings.Stars_Intro_Transaction_GiftUpgrade
-                                uniqueGift = gift
+                                itemGift = starGift
                             } else {
                                 itemTitle = peer.displayTitle(strings: environment.strings, displayOrder: .firstLast)
                                 switch starGift {
                                 case let .generic(gift):
                                     itemFile = gift.file
-                                    itemSubtitle = item.count.amount > StarsAmount.zero ? environment.strings.Stars_Intro_Transaction_ConvertedGift : environment.strings.Stars_Intro_Transaction_Gift
+                                    if item.flags.contains(.isStarGiftOffer) {
+                                        itemSubtitle = environment.strings.Gift_Offer_Title
+                                    } else {
+                                        itemSubtitle = item.count.amount > StarsAmount.zero ? environment.strings.Stars_Intro_Transaction_ConvertedGift : environment.strings.Stars_Intro_Transaction_Gift
+                                    }
                                 case let .unique(gift):
                                     for attribute in gift.attributes {
-                                        if case let .model(_, file, _) = attribute {
+                                        if case let .model(_, file, _, _) = attribute {
                                             itemFile = file
                                             break
                                         }
                                     }
-                                    if item.count.amount > StarsAmount.zero {
+                                    if item.flags.contains(.isStarGiftOffer) {
+                                        itemSubtitle = environment.strings.Gift_Offer_Title
+                                    } else if item.count.amount > StarsAmount.zero {
                                         itemSubtitle = environment.strings.Stars_Intro_Transaction_GiftSale
                                     } else {
                                         if item.flags.contains(.isStarGiftResale) {
@@ -356,6 +433,8 @@ final class StarsTransactionsListPanelComponent: Component {
                                 itemSubtitle = environment.strings.Stars_Intro_Transaction_Gift_Title
                             } else if let _ = item.subscriptionPeriod {
                                 itemSubtitle = environment.strings.Stars_Intro_Transaction_SubscriptionFee_Title
+                            } else if let permille = item.starrefCommissionPermille {
+                                itemSubtitle = environment.strings.Stars_Intro_Transaction_Commission_Title("\(formatPermille(permille))%").string
                             } else {
                                 itemSubtitle = nil
                             }
@@ -371,7 +450,7 @@ final class StarsTransactionsListPanelComponent: Component {
                             if item.flags.contains(.isGift) {
                                 itemTitle = environment.strings.Stars_Intro_Transaction_Gift_UnknownUser
                                 itemSubtitle = environment.strings.Stars_Intro_Transaction_Gift_Title
-                                itemPeer = .fragment
+                                itemPeer = .transactionPeer(.fragment)
                             } else {
                                 if (item.count.amount.value < 0 && !item.flags.contains(.isRefund)) || (item.count.amount.value > 0 && item.flags.contains(.isRefund)) {
                                     itemTitle = environment.strings.Stars_Intro_Transaction_FragmentWithdrawal_Title
@@ -450,43 +529,30 @@ final class StarsTransactionsListPanelComponent: Component {
                         )))
                     )
                     if let itemSubtitle {
-                        let subtitleComponent: AnyComponent<Empty>
+                        var items: [AnyComponentWithIdentity<Empty>] = []
                         if let itemFile {
-                            subtitleComponent = AnyComponent(
-                                HStack([
-                                    AnyComponentWithIdentity(id: AnyHashable(0), component: AnyComponent(
-                                        GiftAnimationComponent(
-                                            context: component.context,
-                                            theme: environment.theme,
-                                            file: itemFile,
-                                            still: true,
-                                            size: CGSize(width: 20.0, height: 20.0)
-                                        )
-                                    )),
-                                    AnyComponentWithIdentity(id: AnyHashable(1), component: AnyComponent(
-                                        MultilineTextComponent(
-                                            text: .plain(NSAttributedString(
-                                                string: itemSubtitle,
-                                                font: Font.regular(fontBaseDisplaySize * 16.0 / 17.0),
-                                                textColor: environment.theme.list.itemPrimaryTextColor
-                                            )
-                                        )
-                                    )))
-                                ], spacing: 2.0)
-                            )
-                        } else {
-                            subtitleComponent = AnyComponent(MultilineTextComponent(
+                            items.append(AnyComponentWithIdentity(id: "icon", component: AnyComponent(
+                                GiftAnimationComponent(
+                                    context: component.context,
+                                    theme: environment.theme,
+                                    file: itemFile,
+                                    still: true,
+                                    size: CGSize(width: 20.0, height: 20.0)
+                                )
+                            )))
+                        }
+                        items.append(AnyComponentWithIdentity(id: "title", component: AnyComponent(
+                            MultilineTextComponent(
                                 text: .plain(NSAttributedString(
                                     string: itemSubtitle,
                                     font: Font.regular(fontBaseDisplaySize * 16.0 / 17.0),
                                     textColor: environment.theme.list.itemPrimaryTextColor
                                 )),
                                 maximumNumberOfLines: 1
-                            ))
-                        }
-                        
+                            )
+                        )))
                         titleComponents.append(
-                            AnyComponentWithIdentity(id: AnyHashable(1), component: subtitleComponent)
+                            AnyComponentWithIdentity(id: AnyHashable(1), component: AnyComponent(HStack(items, spacing: 2.0)))
                         )
                     }
                     titleComponents.append(
@@ -505,7 +571,7 @@ final class StarsTransactionsListPanelComponent: Component {
                             theme: environment.theme,
                             title: AnyComponent(VStack(titleComponents, alignment: .left, spacing: 2.0)),
                             contentInsets: UIEdgeInsets(top: 9.0, left: environment.containerInsets.left, bottom: 8.0, right: environment.containerInsets.right),
-                            leftIcon: .custom(AnyComponentWithIdentity(id: "avatar", component: AnyComponent(StarsAvatarComponent(context: component.context, theme: environment.theme, peer: itemPeer, photo: item.photo, media: item.media, uniqueGift: uniqueGift, backgroundColor: environment.theme.list.plainBackgroundColor))), false),
+                            leftIcon: .custom(AnyComponentWithIdentity(id: "avatar", component: AnyComponent(StarsAvatarComponent(context: component.context, theme: environment.theme, peer: itemPeer, photo: item.photo, media: item.media, gift: itemGift, backgroundColor: environment.theme.list.plainBackgroundColor))), false),
                             icon: nil,
                             accessory: .custom(ListActionItemComponent.CustomAccessory(component: AnyComponentWithIdentity(id: "label", component: AnyComponent(StarsLabelComponent(text: itemLabel, iconName: itemIconName, iconColor: itemIconColor))), insets: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 16.0))),
                             action: { [weak self] _ in
@@ -614,7 +680,9 @@ final class StarsTransactionsListPanelComponent: Component {
             
             let environment = environment[StarsTransactionsPanelEnvironment.self].value
             self.environment = environment
-            
+            self.listBackgroundView.tintColor = environment.theme.list.itemBlocksBackgroundColor
+            self.listMaskView.tintColor = environment.theme.list.blocksBackgroundColor
+
             let fontBaseDisplaySize = 17.0
             let measureItemSize = self.measureItem.update(
                 transition: .immediate,
@@ -693,7 +761,8 @@ final class StarsTransactionsListPanelComponent: Component {
             }
             self.ignoreScrolling = false
             self.updateScrolling(transition: transition)
-            
+            self.updateListBackground(transition: transition)
+
             if let _ = environment.externalScrollBounds {
                 return CGSize(width: availableSize.width, height: contentSize.height)
             } else {

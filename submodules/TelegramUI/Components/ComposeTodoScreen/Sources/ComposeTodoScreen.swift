@@ -3,7 +3,6 @@ import UIKit
 import Display
 import AccountContext
 import TelegramCore
-import Postbox
 import SwiftSignalKit
 import TelegramPresentationData
 import ComponentFlow
@@ -29,22 +28,27 @@ import TextFieldComponent
 import ListComposePollOptionComponent
 import Markdown
 import PresentationDataUtils
+import GlassBarButtonComponent
+import EdgeEffect
 
 final class ComposeTodoScreenComponent: Component {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
     
     let context: AccountContext
+    let overNavigationContainer: UIView
     let peer: EnginePeer
     let initialData: ComposeTodoScreen.InitialData
     let completion: (TelegramMediaTodo) -> Void
 
     init(
         context: AccountContext,
+        overNavigationContainer: UIView,
         peer: EnginePeer,
         initialData: ComposeTodoScreen.InitialData,
         completion: @escaping (TelegramMediaTodo) -> Void
     ) {
         self.context = context
+        self.overNavigationContainer = overNavigationContainer
         self.peer = peer
         self.initialData = initialData
         self.completion = completion
@@ -67,7 +71,10 @@ final class ComposeTodoScreenComponent: Component {
     
     final class View: UIView, UIScrollViewDelegate {
         private let scrollView: UIScrollView
-
+        
+        private var topEdgeEffectView: EdgeEffectView
+        private var bottomEdgeEffectView: EdgeEffectView
+        
         private let todoTextSection = ComponentView<Empty>()
         
         private let todoItemsSectionHeader = ComponentView<Empty>()
@@ -76,10 +83,12 @@ final class ComposeTodoScreenComponent: Component {
         private var todoItemsSectionContainer: ListSectionContentView
         
         private let todoSettingsSection = ComponentView<Empty>()
-        private let actionButton = ComponentView<Empty>()
+        
+        private let title = ComponentView<Empty>()
+        private let cancelButton = ComponentView<Empty>()
+        private let doneButton = ComponentView<Empty>()
                 
         private var isUpdating: Bool = false
-        private var ignoreScrolling: Bool = false
         private var previousHadInputHeight: Bool = false
         
         private var component: ComposeTodoScreenComponent?
@@ -126,6 +135,9 @@ final class ComposeTodoScreenComponent: Component {
             self.scrollView.contentInsetAdjustmentBehavior = .never
             self.scrollView.alwaysBounceVertical = true
             
+            self.topEdgeEffectView = EdgeEffectView()
+            self.bottomEdgeEffectView = EdgeEffectView()
+            
             self.todoItemsSectionContainer = ListSectionContentView(frame: CGRect())
             self.todoItemsSectionContainer.automaticallyLayoutExternalContentBackgroundView = false
             
@@ -133,6 +145,9 @@ final class ComposeTodoScreenComponent: Component {
             
             self.scrollView.delegate = self
             self.addSubview(self.scrollView)
+            
+            self.addSubview(self.topEdgeEffectView)
+            self.addSubview(self.bottomEdgeEffectView)
             
             let reorderRecognizer = ReorderGestureRecognizer(
                 shouldBegin: { [weak self] point in
@@ -189,7 +204,7 @@ final class ComposeTodoScreenComponent: Component {
             for (id, itemView) in self.todoItemsSectionContainer.itemViews {
                 if let view = itemView.contents.view as? ListComposePollOptionComponent.View, !view.isRevealed && !view.currentText.isEmpty {
                     let viewFrame = view.convert(view.bounds, to: self.todoItemsSectionContainer)
-                    let iconFrame = CGRect(origin: CGPoint(x: viewFrame.maxX - 40.0, y: viewFrame.minY), size: CGSize(width: viewFrame.height, height: viewFrame.height))
+                    let iconFrame = CGRect(origin: CGPoint(x: viewFrame.minX, y: viewFrame.minY), size: CGSize(width: 50.0, height: viewFrame.height))
                     if iconFrame.contains(localPoint) {
                         return (id, itemView.contents)
                     }
@@ -219,7 +234,7 @@ final class ComposeTodoScreenComponent: Component {
                     
                     let theme = environment.theme.withModalBlocksBackground()
                     let backgroundView = UIImageView(image: generateReorderingBackgroundImage(backgroundColor: theme.list.itemBlocksBackgroundColor))
-                    backgroundView.frame = wrapperView.bounds.insetBy(dx: -10.0, dy: -10.0)
+                    backgroundView.frame = wrapperView.bounds.insetBy(dx: -16.0, dy: -16.0)
                     snapshotView.frame = snapshotView.bounds
                     
                     wrapperView.addSubview(backgroundView)
@@ -303,6 +318,32 @@ final class ComposeTodoScreenComponent: Component {
             }
         }
         
+        private static func limitedAttributedString(_ text: NSAttributedString, characterLimit: Int) -> NSAttributedString {
+            if text.string.count <= characterLimit {
+                return text
+            }
+
+            let string = text.string
+            let endIndex = string.index(string.startIndex, offsetBy: characterLimit)
+            let length = NSRange(string.startIndex ..< endIndex, in: string).length
+            return text.attributedSubstring(from: NSRange(location: 0, length: length))
+        }
+
+        private static func attributedTodoItemLines(from text: NSAttributedString, characterLimit: Int) -> [NSAttributedString] {
+            var result: [NSAttributedString] = []
+
+            text.string.enumerateSubstrings(in: text.string.startIndex ..< text.string.endIndex, options: [.byLines, .substringNotRequired]) { _, substringRange, _, _ in
+                let range = NSRange(substringRange, in: text.string)
+                let line = text.attributedSubstring(from: range)
+                if line.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return
+                }
+                result.append(Self.limitedAttributedString(line, characterLimit: characterLimit))
+            }
+
+            return result
+        }
+
         func validatedInput() -> TelegramMediaTodo? {
             if self.todoTextInputState.text.string.trimmingCharacters(in: .whitespacesAndNewlines).count == 0 {
                 return nil
@@ -313,19 +354,10 @@ final class ComposeTodoScreenComponent: Component {
                 if todoItem.textInputState.text.string.trimmingCharacters(in: .whitespacesAndNewlines).count == 0 {
                     continue
                 }
-                var entities: [MessageTextEntity] = []
-                for entity in generateChatInputTextEntities(todoItem.textInputState.text) {
-                    switch entity.type {
-                    case .CustomEmoji:
-                        entities.append(entity)
-                    default:
-                        break
-                    }
-                }
                 mappedItems.append(
                     TelegramMediaTodo.Item(
                         text: todoItem.textInputState.text.string,
-                        entities: entities,
+                        entities: generateChatInputTextEntities(todoItem.textInputState.text),
                         id: todoItem.id
                     )
                 )
@@ -335,16 +367,6 @@ final class ComposeTodoScreenComponent: Component {
                 return nil
             }
                 
-            var textEntities: [MessageTextEntity] = []
-            for entity in generateChatInputTextEntities(self.todoTextInputState.text) {
-                switch entity.type {
-                case .CustomEmoji:
-                    textEntities.append(entity)
-                default:
-                    break
-                }
-            }
-            
             var flags: TelegramMediaTodo.Flags = []
             if self.isCompletableByOthers {
                 flags.insert(.othersCanComplete)
@@ -356,7 +378,7 @@ final class ComposeTodoScreenComponent: Component {
             return TelegramMediaTodo(
                 flags: flags,
                 text: self.todoTextInputState.text.string,
-                textEntities: textEntities,
+                textEntities: generateChatInputTextEntities(self.todoTextInputState.text),
                 items: mappedItems
             )
         }
@@ -371,23 +393,8 @@ final class ComposeTodoScreenComponent: Component {
             return true
         }
         
-        func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if !self.ignoreScrolling {
-                self.updateScrolling(transition: .immediate)
-            }
-        }
-        
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             self.endEditing(true)
-        }
-        
-        private func updateScrolling(transition: ComponentTransition) {
-            let navigationAlphaDistance: CGFloat = 16.0
-            let navigationAlpha: CGFloat = max(0.0, min(1.0, self.scrollView.contentOffset.y / navigationAlphaDistance))
-            if let controller = self.environment?.controller(), let navigationBar = controller.navigationBar {
-                transition.setAlpha(layer: navigationBar.backgroundNode.layer, alpha: navigationAlpha)
-                transition.setAlpha(layer: navigationBar.stripeNode.layer, alpha: navigationAlpha)
-            }
         }
         
         func isPanGestureEnabled() -> Bool {
@@ -459,6 +466,7 @@ final class ComposeTodoScreenComponent: Component {
                 let presentationInterfaceState = ChatPresentationInterfaceState(
                     chatWallpaper: .builtin(WallpaperSettings()),
                     theme: presentationData.theme,
+                    preferredGlassType: .default,
                     strings: presentationData.strings,
                     dateTimeFormat: presentationData.dateTimeFormat,
                     nameDisplayOrder: presentationData.nameDisplayOrder,
@@ -469,12 +477,10 @@ final class ComposeTodoScreenComponent: Component {
                     mode: .standard(.default),
                     chatLocation: .peer(id: component.context.account.peerId),
                     subject: nil,
-                    peerNearbyData: nil,
                     greetingData: nil,
                     pendingUnpinnedAllMessages: false,
                     activeGroupCallInfo: nil,
                     hasActiveGroupCall: false,
-                    importState: nil,
                     threadData: nil,
                     isGeneralThreadClosed: nil,
                     replyMessage: nil,
@@ -522,7 +528,7 @@ final class ComposeTodoScreenComponent: Component {
                     targetFrame.origin.y = availableSize.height
                     transition.setFrame(view: inputMediaNode.view, frame: targetFrame, completion: { [weak inputMediaNode] _ in
                         if let inputMediaNode {
-                            Queue.mainQueue().after(0.3) {
+                            Queue.mainQueue().after(0.3) { [inputMediaNode] in
                                 inputMediaNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.35, removeOnCompletion: false, completion: { [weak inputMediaNode] _ in
                                     inputMediaNode?.view.removeFromSuperview()
                                 })
@@ -635,6 +641,7 @@ final class ComposeTodoScreenComponent: Component {
                         hasStickers: false,
                         hasGifs: false,
                         hideBackground: true,
+                        maskEdge: .clip,
                         sendGif: nil
                     )
                 )
@@ -658,6 +665,8 @@ final class ComposeTodoScreenComponent: Component {
                     },
                     sendBotContextResultAsGif: { _, _ , _, _, _, _ in
                         return false
+                    },
+                    editGif: { _, _ in
                     },
                     updateChoosingSticker: { _ in
                     },
@@ -759,10 +768,14 @@ final class ComposeTodoScreenComponent: Component {
             self.component = component
             self.state = state
             
-            let topInset: CGFloat = 24.0
+            let topInset: CGFloat = 8.0
             let bottomInset: CGFloat = 8.0
+            // iPhone Duo: one side's safe inset is the side strip; the right margin is its own and centered
+            // content is centered in the band between the insets. With equal insets these are the old values.
             let sideInset: CGFloat = 16.0 + environment.safeInsets.left
-            let sectionSpacing: CGFloat = 24.0
+            let rightSideInset: CGFloat = 16.0 + environment.safeInsets.right
+            let bandCenterX: CGFloat = environment.safeInsets.left + (availableSize.width - environment.safeInsets.left - environment.safeInsets.right) / 2.0
+            let sectionSpacing: CGFloat = 30.0
             
             if themeUpdated {
                 self.backgroundColor = theme.list.blocksBackgroundColor
@@ -791,6 +804,7 @@ final class ComposeTodoScreenComponent: Component {
                 },
                 assumeIsEditing: self.inputMediaNodeTargetTag === self.todoTextFieldTag,
                 characterLimit: component.initialData.maxTodoTextLength,
+                formattingAvailable: true,
                 emptyLineHandling: .allowed,
                 returnKeyAction: { [weak self] in
                     guard let self else {
@@ -827,12 +841,13 @@ final class ComposeTodoScreenComponent: Component {
                 transition: transition,
                 component: AnyComponent(ListSectionComponent(
                     theme: theme,
+                    style: .glass,
                     header: nil,
                     footer: nil,
                     items: todoTextSectionItems
                 )),
                 environment: {},
-                containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: 10000.0)
+                containerSize: CGSize(width: availableSize.width - sideInset - rightSideInset, height: 10000.0)
             )
             let todoTextSectionFrame = CGRect(origin: CGPoint(x: sideInset, y: contentHeight), size: todoTextSectionSize)
             if let todoTextSectionView = self.todoTextSection.view as? ListSectionComponent.View {
@@ -853,7 +868,11 @@ final class ComposeTodoScreenComponent: Component {
             
             var todoItemsSectionReadyItems: [ListSectionContentView.ReadyItem] = []
             
-            let processTodoItemItem: (Int) -> Void = { i in
+            // Strong capture on purpose: this closure never escapes update(). Swift 6.4
+            // miscompiles `[weak self]` here (a local closure that also captures a mutable
+            // local): the weak slot is destroyed before the closure is called, so an
+            // NSObject-derived self traps in objc_loadWeak ("not in the weak references table").
+            let processTodoItemItem: (Int) -> Void = { [self] i in
                 let todoItem = self.todoItems[i]
                 
                 let optionId = todoItem.id
@@ -879,7 +898,10 @@ final class ComposeTodoScreenComponent: Component {
                     },
                     assumeIsEditing: self.inputMediaNodeTargetTag === todoItem.textFieldTag,
                     characterLimit: component.initialData.maxTodoItemLength,
+                    hasLeftInset: true,
                     canReorder: isEnabled,
+                    canAdd: isEnabled && i != 0 && i < component.initialData.maxTodoItemsCount,
+                    formattingAvailable: true,
                     emptyLineHandling: .notAllowed,
                     returnKeyAction: { [weak self] in
                         guard let self else {
@@ -941,23 +963,19 @@ final class ComposeTodoScreenComponent: Component {
                             return
                         }
                         if case let .text(text) = data {
-                            let lines = text.string.components(separatedBy: "\n")
+                            let lines = ComposeTodoScreenComponent.View.attributedTodoItemLines(from: text, characterLimit: component.initialData.maxTodoItemLength)
                             if !lines.isEmpty {
                                 self.endEditing(true)
                                 var i = 0
                                 for line in lines {
-                                    if line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        continue
-                                    }
-                                    let line = String(line.prefix(component.initialData.maxTodoItemLength))
                                     if i < self.todoItems.count {
-                                        self.todoItems[i].resetText = NSAttributedString(string: line)
+                                        self.todoItems[i].resetText = line
                                     } else {
                                         if self.todoItems.count < component.initialData.maxTodoItemsCount {
                                             let todoItem = ComposeTodoScreenComponent.TodoItem(
                                                 id: self.nextTodoItemId
                                             )
-                                            todoItem.resetText = NSAttributedString(string: line)
+                                            todoItem.resetText = line
                                             self.todoItems.append(todoItem)
                                             self.nextTodoItemId += 1
                                         }
@@ -967,6 +985,12 @@ final class ComposeTodoScreenComponent: Component {
                                 self.state?.updated()
                             }
                         }
+                    },
+                    present: { [weak self] c in
+                        guard let controller = self?.environment?.controller() else {
+                            return
+                        }
+                        controller.present(c, in: .window(.root))
                     },
                     tag: todoItem.textFieldTag
                 ))))
@@ -989,7 +1013,7 @@ final class ComposeTodoScreenComponent: Component {
                     transition: itemTransition,
                     component: item.component,
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: availableSize.height)
+                    containerSize: CGSize(width: availableSize.width - sideInset - rightSideInset, height: availableSize.height)
                 )
                 
                 todoItemsSectionReadyItems.append(ListSectionContentView.ReadyItem(
@@ -1062,11 +1086,12 @@ final class ComposeTodoScreenComponent: Component {
             let todoItemsSectionUpdateResult = self.todoItemsSectionContainer.update(
                 configuration: ListSectionContentView.Configuration(
                     theme: theme,
+                    style: .glass,
                     displaySeparators: true,
                     extendsItemHighlightToSection: false,
                     background: .all
                 ),
-                width: availableSize.width - sideInset * 2.0,
+                width: availableSize.width - sideInset - rightSideInset,
                 leftInset: 0.0,
                 readyItems: todoItemsSectionReadyItems,
                 transition: transition
@@ -1084,7 +1109,7 @@ final class ComposeTodoScreenComponent: Component {
                     maximumNumberOfLines: 0
                 )),
                 environment: {},
-                containerSize: CGSize(width: availableSize.width - sideInset * 2.0 - sectionHeaderSideInset * 2.0, height: 1000.0)
+                containerSize: CGSize(width: availableSize.width - sideInset - rightSideInset - sectionHeaderSideInset * 2.0, height: 1000.0)
             )
             let todoItemsSectionHeaderFrame = CGRect(origin: CGPoint(x: sideInset + sectionHeaderSideInset, y: contentHeight), size: todoItemsSectionHeaderSize)
             if let todoItemsSectionHeaderView = self.todoItemsSectionHeader.view {
@@ -1203,7 +1228,7 @@ final class ComposeTodoScreenComponent: Component {
                 transition: todoItemsFooterTransition,
                 component: todoItemsComponent,
                 environment: {},
-                containerSize: CGSize(width: availableSize.width - sideInset * 2.0 - sectionHeaderSideInset * 2.0, height: 1000.0)
+                containerSize: CGSize(width: availableSize.width - sideInset - rightSideInset - sectionHeaderSideInset * 2.0, height: 1000.0)
             )
             let todoItemsSectionFooterFrame = CGRect(origin: CGPoint(x: sideInset + sectionHeaderSideInset, y: contentHeight), size: todoItemsSectionFooterSize)
             
@@ -1230,6 +1255,7 @@ final class ComposeTodoScreenComponent: Component {
             if canEdit {
                 todoSettingsSectionItems.append(AnyComponentWithIdentity(id: "completable", component: AnyComponent(ListActionItemComponent(
                     theme: theme,
+                    style: .glass,
                     title: AnyComponent(VStack([
                         AnyComponentWithIdentity(id: AnyHashable(0), component: AnyComponent(MultilineTextComponent(
                             text: .plain(NSAttributedString(
@@ -1253,6 +1279,7 @@ final class ComposeTodoScreenComponent: Component {
                 if self.isCompletableByOthers {
                     todoSettingsSectionItems.append(AnyComponentWithIdentity(id: "editable", component: AnyComponent(ListActionItemComponent(
                         theme: theme,
+                        style: .glass,
                         title: AnyComponent(VStack([
                             AnyComponentWithIdentity(id: AnyHashable(0), component: AnyComponent(MultilineTextComponent(
                                 text: .plain(NSAttributedString(
@@ -1280,12 +1307,20 @@ final class ComposeTodoScreenComponent: Component {
                     transition: transition,
                     component: AnyComponent(ListSectionComponent(
                         theme: theme,
-                        header: nil,
+                        style: .glass,
+                        header: AnyComponent(MultilineTextComponent(
+                            text: .plain(NSAttributedString(
+                                string: environment.strings.CreatePoll_SettingsTitle,
+                                font: Font.regular(presentationData.listsFontSize.itemListBaseHeaderFontSize),
+                                textColor: theme.list.freeTextColor
+                            )),
+                            maximumNumberOfLines: 0
+                        )),
                         footer: nil,
                         items: todoSettingsSectionItems
                     )),
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: 10000.0)
+                    containerSize: CGSize(width: availableSize.width - sideInset - rightSideInset, height: 10000.0)
                 )
                 let todoSettingsSectionFrame = CGRect(origin: CGPoint(x: sideInset, y: contentHeight), size: todoSettingsSectionSize)
                 if let todoSettingsSectionView = self.todoSettingsSection.view {
@@ -1449,10 +1484,10 @@ final class ComposeTodoScreenComponent: Component {
                         }
                     )),
                     environment: {},
-                    containerSize: CGSize(width: availableSize.width - sideInset * 2.0, height: 100.0)
+                    containerSize: CGSize(width: availableSize.width - sideInset - rightSideInset, height: 100.0)
                 )
                 
-                let viewFrame = CGRect(origin: CGPoint(x: min(availableSize.width - sideInset - viewSize.width, max(sideInset, floor(globalPosition.x - viewSize.width / 2.0))), y: globalPosition.y - 4.0 - viewSize.height), size: viewSize)
+                let viewFrame = CGRect(origin: CGPoint(x: min(availableSize.width - rightSideInset - viewSize.width, max(sideInset, floor(globalPosition.x - viewSize.width / 2.0))), y: globalPosition.y - 4.0 - viewSize.height), size: viewSize)
                 currentEmojiSuggestionView.frame = viewFrame
                 if let componentView = currentEmojiSuggestionView.componentView as? EmojiSuggestionsComponent.View {
                     componentView.adjustBackground(relativePositionX: floor(globalPosition.x + 10.0))
@@ -1494,7 +1529,6 @@ final class ComposeTodoScreenComponent: Component {
             }
             self.previousHadInputHeight = (inputHeight > 0.0)
             
-            self.ignoreScrolling = true
             let previousBounds = self.scrollView.bounds
             let contentSize = CGSize(width: availableSize.width, height: contentHeight)
             if self.scrollView.frame != CGRect(origin: CGPoint(), size: availableSize) {
@@ -1531,9 +1565,6 @@ final class ComposeTodoScreenComponent: Component {
                     transition.animateBoundsOrigin(view: self.scrollView, from: CGPoint(x: 0.0, y: offsetY), to: CGPoint(), additive: true)
                 }
             }
-            self.ignoreScrolling = false
-            
-            self.updateScrolling(transition: transition)
             
             if isEditing {
                 if let controller = environment.controller() as? ComposeTodoScreen {
@@ -1543,11 +1574,122 @@ final class ComposeTodoScreenComponent: Component {
                 }
             }
             
-            let isValid = self.validatedInput() != nil
-            if let controller = environment.controller() as? ComposeTodoScreen, let sendButtonItem = controller.sendButtonItem {
-                if sendButtonItem.isEnabled != isValid {
-                    sendButtonItem.isEnabled = isValid
+            let title: String
+            if !component.initialData.canEdit && component.initialData.existingTodo != nil {
+                title = environment.strings.CreateTodo_AddTitle
+            } else {
+                title = component.initialData.existingTodo != nil ? environment.strings.CreateTodo_EditTitle : environment.strings.CreateTodo_Title
+            }
+            
+            let titleSize = self.title.update(
+                transition: transition,
+                component: AnyComponent(
+                    MultilineTextComponent(
+                        text: .plain(
+                            NSAttributedString(
+                                string: title,
+                                font: Font.semibold(17.0),
+                                textColor: environment.theme.rootController.navigationBar.primaryTextColor
+                            )
+                        )
+                    )
+                ),
+                environment: {},
+                containerSize: CGSize(width: 200.0, height: 40.0)
+            )
+            let titleFrame = CGRect(origin: CGPoint(x: floorToScreenPixels(bandCenterX - titleSize.width / 2.0), y: floorToScreenPixels((environment.navigationHeight - titleSize.height) / 2.0) + 3.0), size: titleSize)
+            if let titleView = self.title.view {
+                if titleView.superview == nil {
+                    component.overNavigationContainer.addSubview(titleView)
                 }
+                transition.setFrame(view: titleView, frame: titleFrame)
+            }
+            
+            let barButtonSize = CGSize(width: 44.0, height: 44.0)
+            let cancelButtonSize = self.cancelButton.update(
+                transition: transition,
+                component: AnyComponent(GlassBarButtonComponent(
+                    size: barButtonSize,
+                    backgroundColor: nil,
+                    isDark: environment.theme.overallDarkAppearance,
+                    state: .glass,
+                    component: AnyComponentWithIdentity(id: "close", component: AnyComponent(
+                        BundleIconComponent(
+                            name: "Navigation/Close",
+                            tintColor: environment.theme.chat.inputPanel.panelControlColor
+                        )
+                    )),
+                    action: { [weak self] _ in
+                        guard let self, let controller = self.environment?.controller() as? ComposeTodoScreen else {
+                            return
+                        }
+                        controller.dismiss()
+                    }
+                )),
+                environment: {},
+                containerSize: barButtonSize
+            )
+            // iPhone Duo: with a side strip the screen's own Close leaves the header row for the strip, centred where a
+            // standard bar's back or close goes. The strip reaches below the bar, so the button then stands above the bar
+            // in the screen's view (as the bar's own strip button does) rather than inside it.
+            let sideColumnButtonFrame = environment.sideColumnNavigationButtonFrame
+            let cancelButtonFrame: CGRect
+            if let sideColumnButtonFrame {
+                cancelButtonFrame = CGRect(origin: CGPoint(x: floorToScreenPixels(sideColumnButtonFrame.midX - cancelButtonSize.width * 0.5), y: floorToScreenPixels(sideColumnButtonFrame.midY - cancelButtonSize.height * 0.5)), size: cancelButtonSize)
+            } else {
+                cancelButtonFrame = CGRect(origin: CGPoint(x: environment.safeInsets.left + 16.0, y: 16.0), size: cancelButtonSize)
+            }
+            if let cancelButtonView = self.cancelButton.view {
+                var cancelButtonTransition = transition
+                if sideColumnButtonFrame != nil, let navigationBarView = environment.controller()?.navigationBar?.view, let screenView = navigationBarView.superview {
+                    if cancelButtonView.superview !== screenView {
+                        screenView.insertSubview(cancelButtonView, aboveSubview: navigationBarView)
+                        cancelButtonTransition = .immediate
+                    }
+                } else if cancelButtonView.superview !== component.overNavigationContainer {
+                    let isMoving = cancelButtonView.superview != nil
+                    component.overNavigationContainer.addSubview(cancelButtonView)
+                    if isMoving {
+                        cancelButtonTransition = .immediate
+                    }
+                }
+                cancelButtonTransition.setFrame(view: cancelButtonView, frame: cancelButtonFrame)
+            }
+            
+            let isValid = self.validatedInput() != nil
+            let doneButtonSize = self.doneButton.update(
+                transition: transition,
+                component: AnyComponent(GlassBarButtonComponent(
+                    size: barButtonSize,
+                    backgroundColor: isValid ? environment.theme.list.itemCheckColors.fillColor : environment.theme.list.itemCheckColors.fillColor.desaturated().withMultipliedAlpha(0.5),
+                    isDark: environment.theme.overallDarkAppearance,
+                    state: .tintedGlass,
+                    isEnabled: isValid,
+                    component: AnyComponentWithIdentity(id: "done", component: AnyComponent(
+                        BundleIconComponent(
+                            name: "Navigation/Done",
+                            tintColor: environment.theme.list.itemCheckColors.foregroundColor
+                        )
+                    )),
+                    action: { [weak self] _ in
+                        guard let self, let controller = self.environment?.controller() as? ComposeTodoScreen else {
+                            return
+                        }
+                        if let input = self.validatedInput() {
+                            controller.completion(input)
+                            controller.dismiss()
+                        }
+                    }
+                )),
+                environment: {},
+                containerSize: barButtonSize
+            )
+            let doneButtonFrame = CGRect(origin: CGPoint(x: availableSize.width - environment.safeInsets.right - 16.0 - doneButtonSize.width, y: 16.0), size: doneButtonSize)
+            if let doneButtonView = self.doneButton.view {
+                if doneButtonView.superview == nil {
+                    component.overNavigationContainer.addSubview(doneButtonView)
+                }
+                transition.setFrame(view: doneButtonView, frame: doneButtonFrame)
             }
             
             if let currentEditingTag = self.currentEditingTag, previousEditingTag !== currentEditingTag, self.currentInputMode != .keyboard {
@@ -1563,6 +1705,15 @@ final class ComposeTodoScreenComponent: Component {
             for i in 0 ..< self.todoItems.count {
                 self.todoItems[i].resetText = nil
             }
+            
+            let edgeEffectHeight: CGFloat = 88.0
+            let topEdgeEffectFrame = CGRect(origin: .zero, size: CGSize(width: availableSize.width, height: edgeEffectHeight))
+            transition.setFrame(view: self.topEdgeEffectView, frame: topEdgeEffectFrame)
+            self.topEdgeEffectView.update(content: theme.list.blocksBackgroundColor, blur: true, alpha: 1.0, rect: topEdgeEffectFrame, edge: .top, edgeSize: topEdgeEffectFrame.height, transition: transition)
+            
+            let bottomEdgeEffectFrame = CGRect(origin: CGPoint(x: 0.0, y: availableSize.height - edgeEffectHeight - environment.additionalInsets.bottom), size: CGSize(width: availableSize.width, height: edgeEffectHeight))
+            transition.setFrame(view: self.bottomEdgeEffectView, frame: bottomEdgeEffectFrame)
+            self.bottomEdgeEffectView.update(content: theme.list.blocksBackgroundColor, blur: true, alpha: 1.0, rect: bottomEdgeEffectFrame, edge: .bottom, edgeSize: bottomEdgeEffectFrame.height, transition: transition)
             
             return availableSize
         }
@@ -1607,8 +1758,10 @@ public class ComposeTodoScreen: ViewControllerComponentContainer, AttachmentCont
     }
     
     private let context: AccountContext
-    private let completion: (TelegramMediaTodo) -> Void
+    fileprivate let completion: (TelegramMediaTodo) -> Void
     private var isDismissed: Bool = false
+    
+    private let overNavigationContainer: UIView
     
     fileprivate private(set) var sendButtonItem: UIBarButtonItem?
     
@@ -1653,27 +1806,34 @@ public class ComposeTodoScreen: ViewControllerComponentContainer, AttachmentCont
         self.context = context
         self.completion = completion
         
+        self.overNavigationContainer = SparseContainerView()
+        
         super.init(context: context, component: ComposeTodoScreenComponent(
             context: context,
+            overNavigationContainer: self.overNavigationContainer,
             peer: peer,
             initialData: initialData,
             completion: completion
-        ), navigationBarAppearance: .default, theme: .default)
+        ), navigationBarAppearance: .transparent, theme: .default)
+        
+        self._hasGlassStyle = true
         
         let presentationData = context.sharedContext.currentPresentationData.with { $0 }
         
-        if !initialData.canEdit && initialData.existingTodo != nil {
-            self.title = presentationData.strings.CreateTodo_AddTitle
+        if self._hasGlassStyle {
+            self.navigationItem.setLeftBarButton(UIBarButtonItem(customView: UIView()), animated: false)
         } else {
-            self.title = initialData.existingTodo != nil ? presentationData.strings.CreateTodo_EditTitle : presentationData.strings.CreateTodo_Title
+            self.navigationItem.setLeftBarButton(UIBarButtonItem(title: presentationData.strings.Common_Cancel, style: .plain, target: self, action: #selector(self.cancelPressed)), animated: false)
         }
-        
-        self.navigationItem.setLeftBarButton(UIBarButtonItem(title: presentationData.strings.Common_Cancel, style: .plain, target: self, action: #selector(self.cancelPressed)), animated: false)
         
         let sendButtonItem = UIBarButtonItem(title: initialData.existingTodo != nil ? presentationData.strings.CreateTodo_Save : presentationData.strings.CreateTodo_Send, style: .done, target: self, action: #selector(self.sendPressed))
         self.sendButtonItem = sendButtonItem
-        self.navigationItem.setRightBarButton(sendButtonItem, animated: false)
-        sendButtonItem.isEnabled = false
+        if self._hasGlassStyle {
+        
+        } else {
+            self.navigationItem.setRightBarButton(sendButtonItem, animated: false)
+            sendButtonItem.isEnabled = false
+        }
         
         self.scrollToTop = { [weak self] in
             guard let self, let componentView = self.node.hostView.componentView as? ComposeTodoScreenComponent.View else {
@@ -1688,6 +1848,10 @@ public class ComposeTodoScreen: ViewControllerComponentContainer, AttachmentCont
             }
             
             return componentView.attemptNavigation(complete: complete)
+        }
+        
+        if let navigationBar = self.navigationBar {
+            navigationBar.customOverBackgroundContentView.insertSubview(self.overNavigationContainer, at: 0)
         }
     }
     

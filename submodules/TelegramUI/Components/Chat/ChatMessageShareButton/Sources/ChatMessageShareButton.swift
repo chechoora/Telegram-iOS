@@ -6,10 +6,11 @@ import TelegramPresentationData
 import ChatControllerInteraction
 import AccountContext
 import TelegramCore
-import Postbox
 import WallpaperBackgroundNode
 import ChatMessageItemCommon
 import ContextUI
+import HierarchyTrackingLayer
+import StaticGlassBackground
 
 public class ChatMessageShareButton: ASDisplayNode {
     private let referenceNode: ContextReferenceContentNode
@@ -17,19 +18,25 @@ public class ChatMessageShareButton: ASDisplayNode {
     
     private var backgroundContent: WallpaperBubbleBackgroundNode?
     private var backgroundBlurView: PortalView?
+    // Bubble mode off: a circle (or capsule) captured from glass instead of the wallpaper-tinted one, under the same
+    // glyphs and buttons.
+    private var glassView: StaticGlassBackgroundView?
     
     private let topButton: HighlightTrackingButtonNode
     private let topIconNode: ASImageNode
     private var topIconOffset = CGPoint()
-    
+        
     private var bottomButton: HighlightTrackingButtonNode?
     private var bottomIconNode: ASImageNode?
+    
+    private var starsView: StarsView?
     
     private var separatorNode: ASDisplayNode?
     
     private var theme: PresentationTheme?
     private var isReplies: Bool = false
     private var hasMore: Bool = false
+    private var isExpand: Bool = false
     
     private var textNode: ImmediateTextNode?
     
@@ -103,7 +110,8 @@ public class ChatMessageShareButton: ASDisplayNode {
         self.morePressed?()
     }
     
-    public func update(presentationData: ChatPresentationData, controllerInteraction: ChatControllerInteraction, chatLocation: ChatLocation, subject: ChatControllerSubject?, message: Message, account: Account, disableComments: Bool = false) -> CGSize {
+    public func update(presentationData: ChatPresentationData, controllerInteraction: ChatControllerInteraction, chatLocation: ChatLocation, subject: ChatControllerSubject?, message: EngineMessage, accountPeerId: EnginePeer.Id, disableComments: Bool = false, isSummarize: Bool = false) -> CGSize {
+        let isGlass = !presentationData.chatBubbleCorners.bubbleMode
         var isReplies = false
         var isNavigate = false
         var replyCount = 0
@@ -134,15 +142,27 @@ public class ChatMessageShareButton: ASDisplayNode {
             hasMore = true
         }
         
-        if self.theme !== presentationData.theme.theme || self.isReplies != isReplies || self.hasMore != hasMore {
+        var isExpand = false
+        if controllerInteraction.summarizedMessageIds.contains(message.id) {
+            isExpand = true
+        }
+        
+        if self.theme !== presentationData.theme.theme || self.isReplies != isReplies || self.hasMore != hasMore || self.isExpand != isExpand {
             self.theme = presentationData.theme.theme
             self.isReplies = isReplies
             self.hasMore = hasMore
+            self.isExpand = isExpand
 
             var updatedIconImage: UIImage?
             var updatedBottomIconImage: UIImage?
             var updatedIconOffset = CGPoint()
-            if let _ = message.adAttribute {
+            if isSummarize {
+                if isExpand {
+                    updatedIconImage = PresentationResourcesChat.chatFreeExpandButtonIcon(presentationData.theme.theme, wallpaper: presentationData.theme.wallpaper)
+                } else {
+                    updatedIconImage = PresentationResourcesChat.chatFreeCollapseButtonIcon(presentationData.theme.theme, wallpaper: presentationData.theme.wallpaper)
+                }
+            } else if let _ = message.adAttribute {
                 updatedIconImage = PresentationResourcesChat.chatFreeCloseButtonIcon(presentationData.theme.theme, wallpaper: presentationData.theme.wallpaper)
                 updatedIconOffset = CGPoint(x: UIScreenPixel, y: UIScreenPixel)
                 
@@ -160,15 +180,48 @@ public class ChatMessageShareButton: ASDisplayNode {
                 updatedIconOffset = CGPoint(x: UIScreenPixel, y: 1.0)
             } else if isReplies {
                 updatedIconImage = PresentationResourcesChat.chatFreeCommentButtonIcon(presentationData.theme.theme, wallpaper: presentationData.theme.wallpaper)
-            } else if message.id.peerId.isRepliesOrSavedMessages(accountPeerId: account.peerId) {
+            } else if message.id.peerId.isRepliesOrSavedMessages(accountPeerId: accountPeerId) {
                 updatedIconImage = PresentationResourcesChat.chatFreeNavigateButtonIcon(presentationData.theme.theme, wallpaper: presentationData.theme.wallpaper)
                 updatedIconOffset = CGPoint(x: UIScreenPixel, y: 1.0)
             } else {
                 updatedIconImage = PresentationResourcesChat.chatFreeShareButtonIcon(presentationData.theme.theme, wallpaper: presentationData.theme.wallpaper)
             }
          
+            if isSummarize {
+                if self.topIconNode.image != nil, let snapshotView = self.topIconNode.view.snapshotContentTree() {
+                    self.view.addSubview(snapshotView)
+                    
+                    snapshotView.layer.animateScale(from: 1.0, to: 0.01, duration: 0.25, removeOnCompletion: false, completion: { _ in
+                        snapshotView.removeFromSuperview()
+                    })
+                    self.topIconNode.layer.animateScale(from: 0.01, to: 1.0, duration: 0.25)
+                }
+            }
+            
             self.topIconNode.image = updatedIconImage
             self.topIconOffset = updatedIconOffset
+            
+            // VoiceOver: the icon-only button is named by what it does (it was an unlabelled element).
+            var topLabel: String?
+            if isSummarize || message.adAttribute != nil {
+                topLabel = nil
+            } else if case let .customChatContents(contents) = subject, case .hashTagSearch = contents.kind {
+                topLabel = presentationData.strings.SharedMedia_ViewInChat
+            } else if isNavigate {
+                topLabel = presentationData.strings.SharedMedia_ViewInChat
+            } else if case .pinnedMessages = subject {
+                topLabel = presentationData.strings.SharedMedia_ViewInChat
+            } else if isReplies {
+                topLabel = presentationData.strings.Conversation_TitleCommentsEmpty
+            } else if message.id.peerId.isRepliesOrSavedMessages(accountPeerId: accountPeerId) {
+                topLabel = presentationData.strings.SharedMedia_ViewInChat
+            } else {
+                topLabel = presentationData.strings.Conversation_ContextMenuShare
+            }
+            if let topLabel {
+                self.topButton.accessibilityLabel = topLabel
+                self.topButton.accessibilityTraits = .button
+            }
             
             if let updatedBottomIconImage {
                 let bottomButton: HighlightTrackingButtonNode
@@ -255,7 +308,7 @@ public class ChatMessageShareButton: ASDisplayNode {
             textNode.removeFromSupernode()
         }
         
-        if self.backgroundBlurView == nil {
+        if !isGlass && self.backgroundBlurView == nil {
             if let backgroundBlurView = controllerInteraction.presentationContext.backgroundNode?.makeFreeBackground() {
                 self.backgroundBlurView = backgroundBlurView
                 self.view.insertSubview(backgroundBlurView.view, at: 0)
@@ -271,7 +324,7 @@ public class ChatMessageShareButton: ASDisplayNode {
         if let image = self.topIconNode.image {
             self.topIconNode.frame = CGRect(origin: CGPoint(x: floor((size.width - image.size.width) / 2.0) + self.topIconOffset.x, y: floor((size.width - image.size.width) / 2.0) - (offsetIcon ? 1.0 : 0.0) + self.topIconOffset.y), size: image.size)
         }
-        self.topButton.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: size.width))
+        self.topButton.frame = CGRect(origin: .zero, size: CGSize(width: size.width, height: chatMessageShareButtonTopButtonHeight(size: size, hasBottomButton: self.bottomButton != nil, isGlass: isGlass)))
         self.containerNode.frame = CGRect(origin: CGPoint(), size: CGSize(width: size.width, height: size.width))
         self.referenceNode.frame = self.containerNode.bounds
         
@@ -282,7 +335,7 @@ public class ChatMessageShareButton: ASDisplayNode {
         
         self.separatorNode?.frame = CGRect(origin: CGPoint(x: 0.0, y: size.height / 2.0), size: CGSize(width: size.width, height: 1.0 - UIScreenPixel))
         
-        if controllerInteraction.presentationContext.backgroundNode?.hasExtraBubbleBackground() == true {
+        if !isGlass && controllerInteraction.presentationContext.backgroundNode?.hasExtraBubbleBackground() == true {
             if self.backgroundContent == nil, let backgroundContent = controllerInteraction.presentationContext.backgroundNode?.makeBubbleBackground(for: .free) {
                 backgroundContent.clipsToBounds = true
                 self.backgroundContent = backgroundContent
@@ -298,15 +351,44 @@ public class ChatMessageShareButton: ASDisplayNode {
             self.backgroundBlurView?.view.isHidden = true
             backgroundContent.cornerRadius = min(size.width, size.height) / 2.0
             backgroundContent.frame = CGRect(origin: CGPoint(), size: size)
-            if let (rect, containerSize) = self.absolutePosition {
-                var backgroundFrame = backgroundContent.frame
-                backgroundFrame.origin.x += rect.minX
-                backgroundFrame.origin.y += rect.minY
-                backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-            }
         } else {
             //self.backgroundNode.isHidden = false
             self.backgroundBlurView?.view.isHidden = false
+        }
+        
+        if isGlass {
+            let glassView: StaticGlassBackgroundView
+            if let current = self.glassView {
+                glassView = current
+            } else {
+                glassView = StaticGlassBackgroundView()
+                glassView.isUserInteractionEnabled = false
+                self.glassView = glassView
+                self.view.insertSubview(glassView, at: 0)
+            }
+            glassView.frame = CGRect(origin: CGPoint(), size: size)
+            glassView.update(size: size, cornerRadius: min(size.width, size.height) / 2.0, isDark: presentationData.theme.theme.overallDarkAppearance, tint: .panel)
+            // A wallpaper view made with bubbles, before a switch.
+            self.backgroundBlurView?.view.isHidden = true
+        } else if let glassView = self.glassView {
+            self.glassView = nil
+            glassView.removeFromSuperview()
+        }
+        
+        if isSummarize {
+            let starsView: StarsView
+            if let current = self.starsView {
+                starsView = current
+            } else {
+                starsView = StarsView()
+                self.starsView = starsView
+                self.view.insertSubview(starsView, belowSubview: self.topIconNode.view)
+            }
+            starsView.frame = CGRect(origin: .zero, size: size)
+            starsView.update(size: size, color: .white)
+        } else if let starsView = self.starsView {
+            self.starsView = nil
+            starsView.removeFromSuperview()
         }
         
         return size
@@ -314,11 +396,72 @@ public class ChatMessageShareButton: ASDisplayNode {
     
     public func updateAbsoluteRect(_ rect: CGRect, within containerSize: CGSize) {
         self.absolutePosition = (rect, containerSize)
-        if let backgroundContent = self.backgroundContent {
-            var backgroundFrame = backgroundContent.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += rect.minY
-            backgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
+    }
+}
+
+private final class StarsView: UIView {
+    private let hierarchyTrackingLayer: HierarchyTrackingLayer
+    private let topStar = SimpleLayer()
+    private let bottomStar = SimpleLayer()
+        
+    override init(frame: CGRect) {
+        self.hierarchyTrackingLayer = HierarchyTrackingLayer()
+        
+        super.init(frame: frame)
+        
+        self.clipsToBounds = true
+        self.layer.addSublayer(self.hierarchyTrackingLayer)
+        
+        self.hierarchyTrackingLayer.didEnterHierarchy = { [weak self] in
+            guard let self else {
+                return
+            }
+            self.updateAnimations()
         }
+        
+        self.layer.addSublayer(self.topStar)
+        self.layer.addSublayer(self.bottomStar)
+        
+        let image = UIImage(bundleImageName: "Settings/Storage/ParticleStar")
+        self.topStar.contents = image?.cgImage
+        self.bottomStar.contents = image?.cgImage
+        
+        self.topStar.bounds = CGRect(origin: .zero, size: CGSize(width: 10.0, height: 10.0))
+        self.bottomStar.bounds = CGRect(origin: .zero, size: CGSize(width: 10.0, height: 10.0))
+        
+        self.topStar.opacity = 0.5
+        self.bottomStar.opacity = 0.5
+    }
+    
+    required init(coder: NSCoder) {
+        preconditionFailure()
+    }
+    
+    func updateAnimations() {
+        let topAnimation = CAKeyframeAnimation(keyPath: "transform.scale")
+        topAnimation.values = [1.0 as NSNumber, 1.0 as NSNumber, 0.55 as NSNumber]
+        topAnimation.keyTimes = [0.0 as NSNumber, 0.1 as NSNumber, 1.0 as NSNumber]
+        topAnimation.duration = 0.9
+        topAnimation.autoreverses = true
+        topAnimation.repeatCount = Float.infinity
+        topAnimation.beginTime = CACurrentMediaTime()
+        self.topStar.add(topAnimation, forKey: "blink")
+        
+        let bottomAnimation = CAKeyframeAnimation(keyPath: "transform.scale")
+        bottomAnimation.values = [1.0 as NSNumber, 1.0 as NSNumber, 0.55 as NSNumber]
+        bottomAnimation.keyTimes = [0.0 as NSNumber, 0.1 as NSNumber, 1.0 as NSNumber]
+        bottomAnimation.duration = 0.9
+        bottomAnimation.autoreverses = true
+        bottomAnimation.repeatCount = Float.infinity
+        bottomAnimation.beginTime = CACurrentMediaTime() + 0.9
+        self.bottomStar.add(bottomAnimation, forKey: "blink")
+    }
+            
+    func update(size: CGSize, color: UIColor) {
+        self.topStar.layerTintColor = color.cgColor
+        self.bottomStar.layerTintColor = color.cgColor
+        
+        self.topStar.position = CGPoint(x: 9.0, y: 9.0)
+        self.bottomStar.position = CGPoint(x: size.width - 9.0, y: size.height - 9.0)
     }
 }

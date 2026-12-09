@@ -9,7 +9,6 @@ import ComponentDisplayAdapters
 import TelegramPresentationData
 import AccountContext
 import TelegramCore
-import Postbox
 import MultilineTextComponent
 import BalancedTextComponent
 import Markdown
@@ -26,6 +25,7 @@ final class StarsStatisticsScreenComponent: Component {
     typealias EnvironmentType = ViewControllerComponentContainer.Environment
     
     let context: AccountContext
+    let overNavigationContainer: UIView
     let peerId: EnginePeer.Id
     let revenueContext: StarsRevenueStatsContext
     let openTransaction: (StarsContext.State.Transaction) -> Void
@@ -36,6 +36,7 @@ final class StarsStatisticsScreenComponent: Component {
     
     init(
         context: AccountContext,
+        overNavigationContainer: UIView,
         peerId: EnginePeer.Id,
         revenueContext: StarsRevenueStatsContext,
         openTransaction: @escaping (StarsContext.State.Transaction) -> Void,
@@ -45,6 +46,7 @@ final class StarsStatisticsScreenComponent: Component {
         buyAds: @escaping () -> Void
     ) {
         self.context = context
+        self.overNavigationContainer = overNavigationContainer
         self.peerId = peerId
         self.revenueContext = revenueContext
         self.openTransaction = openTransaction
@@ -68,6 +70,22 @@ final class StarsStatisticsScreenComponent: Component {
     }
     
     private final class ScrollViewImpl: UIScrollView {
+        /// VoiceOver: the full-size container of the transactions starts at the top of the content, so it would be read
+        /// first; the sections above it are read top to bottom, the transactions last.
+        weak var accessibilityLastView: UIView?
+        
+        override var accessibilityElements: [Any]? {
+            get {
+                guard let lastView = self.accessibilityLastView, lastView.superview === self else {
+                    return super.accessibilityElements
+                }
+                let shown = self.subviews.filter { !$0.isHidden && $0.alpha >= 0.01 && !$0.accessibilityElementsHidden && $0 !== lastView }
+                return shown.sorted(by: { $0.frame.minY < $1.frame.minY }) + [lastView]
+            } set(value) {
+                super.accessibilityElements = value
+            }
+        }
+        
         override func touchesShouldCancel(in view: UIView) -> Bool {
             return true
         }
@@ -86,49 +104,12 @@ final class StarsStatisticsScreenComponent: Component {
                 return super.contentOffset
             }
         }
-                
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            if let _ = otherGestureRecognizer as? UIPanGestureRecognizer {
-                return true
-            }
-            return false
-        }
-        
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            return false
-        }
-        
-        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer is UIPanGestureRecognizer, let gestureRecognizers = gestureRecognizer.view?.gestureRecognizers {
-                for otherGestureRecognizer in gestureRecognizers {
-                    if otherGestureRecognizer !== gestureRecognizer, let panGestureRecognizer = otherGestureRecognizer as? UIPanGestureRecognizer, panGestureRecognizer.minimumNumberOfTouches == 2 {
-                        return gestureRecognizer.numberOfTouches < 2
-                    }
-                }
-                
-                if let view = gestureRecognizer.view?.hitTest(gestureRecognizer.location(in: gestureRecognizer.view), with: nil) as? UIControl {
-                    if view is UIButton {
-                        return true
-                    } else {
-                        return !view.isTracking
-                    }
-                }
-                
-                return true
-            } else {
-                return true
-            }
-        }
     }
     
     class View: UIView, UIScrollViewDelegate {
         private let scrollView: ScrollViewImpl
         
         private var currentSelectedPanelId: AnyHashable?
-       
-        private let navigationBackgroundView: BlurredBackgroundView
-        private let navigationSeparatorLayer: SimpleLayer
-        private let navigationSeparatorLayerContainer: SimpleLayer
         
         private let headerView = ComponentView<Empty>()
         private let headerOffsetContainer: UIView
@@ -160,8 +141,6 @@ final class StarsStatisticsScreenComponent: Component {
         private var previousVelocityM1: CGFloat = 0.0
         private var previousVelocity: CGFloat = 0.0
         
-        private var listIsExpanded = false
-        
         private var ignoreScrolling: Bool = false
         
         private var stateDisposable: Disposable?
@@ -174,14 +153,6 @@ final class StarsStatisticsScreenComponent: Component {
         override init(frame: CGRect) {
             self.headerOffsetContainer = UIView()
             self.headerOffsetContainer.isUserInteractionEnabled = false
-            
-            self.navigationBackgroundView = BlurredBackgroundView(color: nil, enableBlur: true)
-            self.navigationBackgroundView.alpha = 0.0
-            
-            self.navigationSeparatorLayer = SimpleLayer()
-            self.navigationSeparatorLayer.opacity = 0.0
-            self.navigationSeparatorLayerContainer = SimpleLayer()
-            self.navigationSeparatorLayerContainer.opacity = 0.0
             
             self.scrollContainerView = UIView()
             self.scrollView = ScrollViewImpl()
@@ -206,12 +177,8 @@ final class StarsStatisticsScreenComponent: Component {
             self.addSubview(self.scrollView)
             
             self.scrollView.addSubview(self.scrollContainerView)
+            self.scrollView.accessibilityLastView = self.scrollContainerView
             self.scrollContainerView.addSubview(self.transactionsBackground)
-            
-            self.addSubview(self.navigationBackgroundView)
-            
-            self.navigationSeparatorLayerContainer.addSublayer(self.navigationSeparatorLayer)
-            self.layer.addSublayer(self.navigationSeparatorLayerContainer)
             
             self.addSubview(self.headerOffsetContainer)
         }
@@ -272,15 +239,8 @@ final class StarsStatisticsScreenComponent: Component {
         }
         
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            guard let navigationMetrics = self.navigationMetrics else {
-                return
-            }
-            
-            if let panelContainerView = self.panelContainer.view as? StarsTransactionsPanelContainerComponent.View {
-                let paneAreaExpansionFinalPoint: CGFloat = panelContainerView.frame.minY - navigationMetrics.navigationHeight
-                if abs(scrollView.contentOffset.y - paneAreaExpansionFinalPoint) < .ulpOfOne {
-                    panelContainerView.transferVelocity(self.previousVelocityM1)
-                }
+            if !"".isEmpty, self.isLockedAtPanels(scrollBounds: scrollView.bounds), let panelContainerView = self.panelContainer.view as? StarsTransactionsPanelContainerComponent.View {
+                panelContainerView.transferVelocity(self.previousVelocityM1)
             }
         }
         
@@ -301,34 +261,38 @@ final class StarsStatisticsScreenComponent: Component {
                 
         private var lastScrollBounds: CGRect?
         private var lastBottomOffset: CGFloat?
+
+        private func isLockedAtPanels(scrollBounds: CGRect) -> Bool {
+            guard let panelContainerView = self.panelContainer.view, panelContainerView.superview != nil, let navigationMetrics = self.navigationMetrics else {
+                return false
+            }
+            let pinnedOffset = max(0.0, panelContainerView.frame.minY - navigationMetrics.navigationHeight)
+            return abs(scrollBounds.minY - pinnedOffset) <= 1.0
+        }
+
         private func updateScrolling(transition: ComponentTransition) {
             let scrollBounds = self.scrollView.bounds
             
-            let isLockedAtPanels = scrollBounds.maxY == self.scrollView.contentSize.height
+            let isLockedAtPanels = self.isLockedAtPanels(scrollBounds: scrollBounds)
+            var topContentAlpha: CGFloat = 1.0
             
             if let _ = self.navigationMetrics {
-                let topContentOffset = self.scrollView.contentOffset.y
-                let navigationBackgroundAlpha = min(20.0, max(0.0, topContentOffset)) / 20.0
-                                
-                let animatedTransition = ComponentTransition(animation: .curve(duration: 0.18, curve: .easeInOut))
-                animatedTransition.setAlpha(view: self.navigationBackgroundView, alpha: navigationBackgroundAlpha)
-                animatedTransition.setAlpha(layer: self.navigationSeparatorLayerContainer, alpha: navigationBackgroundAlpha)
-                
                 let expansionDistance: CGFloat = 32.0
                 var expansionDistanceFactor: CGFloat = abs(scrollBounds.maxY - self.scrollView.contentSize.height) / expansionDistance
-                expansionDistanceFactor = max(0.0, min(1.0, expansionDistanceFactor))
+                expansionDistanceFactor = isLockedAtPanels ? 0.0 : max(0.0, min(1.0, expansionDistanceFactor))
+
+                if self.panelContainer.view?.superview != nil {
+                    topContentAlpha = expansionDistanceFactor
+                }
                 
-                transition.setAlpha(layer: self.navigationSeparatorLayer, alpha: expansionDistanceFactor)
                 if let panelContainerView = self.panelContainer.view as? StarsTransactionsPanelContainerComponent.View {
                     panelContainerView.updateNavigationMergeFactor(value: 1.0 - expansionDistanceFactor, transition: transition)
                 }
-                   
-                let listIsExpanded = expansionDistanceFactor == 0.0
-                if listIsExpanded != self.listIsExpanded {
-                    self.listIsExpanded = listIsExpanded
-                    if !self.isUpdating {
-                        self.state?.updated(transition: .init(animation: .curve(duration: 0.25, curve: .slide)))
-                    }
+            }
+
+            for view in [self.chartView.view, self.proceedsView.view, self.balanceView.view] {
+                if let view {
+                    transition.setAlpha(view: view, alpha: topContentAlpha)
                 }
             }
             
@@ -414,27 +378,21 @@ final class StarsStatisticsScreenComponent: Component {
                 })
             }
                         
+            let wasLockedAtPanels = self.isLockedAtPanels(scrollBounds: self.scrollView.bounds)
+
             self.controller = environment.controller
             
             self.navigationMetrics = (environment.navigationHeight, environment.statusBarHeight)
-            
-            self.navigationSeparatorLayer.backgroundColor = environment.theme.rootController.navigationBar.separatorColor.cgColor
-            
-            let navigationFrame = CGRect(origin: CGPoint(), size: CGSize(width: availableSize.width, height: environment.navigationHeight))
-            self.navigationBackgroundView.updateColor(color: environment.theme.rootController.navigationBar.blurredBackgroundColor, transition: .immediate)
-            self.navigationBackgroundView.update(size: navigationFrame.size, transition: transition.containedViewLayoutTransition)
-            transition.setFrame(view: self.navigationBackgroundView, frame: navigationFrame)
-            
-            let navigationSeparatorFrame = CGRect(origin: CGPoint(x: 0.0, y: navigationFrame.maxY), size: CGSize(width: availableSize.width, height: UIScreenPixel))
-            
-            transition.setFrame(layer: self.navigationSeparatorLayerContainer, frame: navigationSeparatorFrame)
-            transition.setFrame(layer: self.navigationSeparatorLayer, frame: CGRect(origin: CGPoint(), size: navigationSeparatorFrame.size))
-            
+
             self.backgroundColor = environment.theme.list.blocksBackgroundColor
             
             var contentHeight: CGFloat = 0.0
                         
             let sideInsets: CGFloat = environment.safeInsets.left + environment.safeInsets.right + 16 * 2.0
+            // Sections and the title are centered in the band between the side insets (the screen's center unless one
+            // is iPhone Duo's strip).
+            let bandMinX = environment.safeInsets.left
+            let bandWidth = availableSize.width - environment.safeInsets.left - environment.safeInsets.right
              
             contentHeight += environment.navigationHeight
             contentHeight += 31.0
@@ -454,9 +412,11 @@ final class StarsStatisticsScreenComponent: Component {
             )
             if let titleView = self.titleView.view {
                 if titleView.superview == nil {
-                    self.addSubview(titleView)
+                    // The screen's title in the navigation bar.
+                    titleView.accessibilityTraits = .header
+                    component.overNavigationContainer.addSubview(titleView)
                 }
-                let titlePosition = CGPoint(x: availableSize.width / 2.0, y: environment.statusBarHeight + (environment.navigationHeight - environment.statusBarHeight) / 2.0)
+                let titlePosition = CGPoint(x: bandMinX + bandWidth / 2.0, y: environment.statusBarHeight + (environment.navigationHeight - environment.statusBarHeight) / 2.0)
                 transition.setPosition(view: titleView, position: titlePosition)
                 transition.setBounds(view: titleView, bounds: CGRect(origin: .zero, size: titleSize))
             }
@@ -466,6 +426,7 @@ final class StarsStatisticsScreenComponent: Component {
                     transition: .immediate,
                     component: AnyComponent(ListSectionComponent(
                         theme: environment.theme,
+                        style: .glass,
                         header: AnyComponent(MultilineTextComponent(
                             text: .plain(NSAttributedString(
                                 string: strings.Stars_BotRevenue_Revenue_Title.uppercased(),
@@ -486,7 +447,7 @@ final class StarsStatisticsScreenComponent: Component {
                     environment: {},
                     containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
                 )
-                let chartFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - chartSize.width) / 2.0), y: contentHeight), size: chartSize)
+                let chartFrame = CGRect(origin: CGPoint(x: bandMinX + floorToScreenPixels((bandWidth - chartSize.width) / 2.0), y: contentHeight), size: chartSize)
                 if let chartView = self.chartView.view {
                     if chartView.superview == nil {
                         self.scrollView.addSubview(chartView)
@@ -501,6 +462,7 @@ final class StarsStatisticsScreenComponent: Component {
                 transition: .immediate,
                 component: AnyComponent(ListSectionComponent(
                     theme: environment.theme,
+                    style: .glass,
                     header: AnyComponent(MultilineTextComponent(
                         text: .plain(NSAttributedString(
                             string: strings.Stars_BotRevenue_Proceeds_Title.uppercased(),
@@ -545,7 +507,7 @@ final class StarsStatisticsScreenComponent: Component {
                 environment: {},
                 containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
             )
-            let proceedsFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - proceedsSize.width) / 2.0), y: contentHeight), size: proceedsSize)
+            let proceedsFrame = CGRect(origin: CGPoint(x: bandMinX + floorToScreenPixels((bandWidth - proceedsSize.width) / 2.0), y: contentHeight), size: proceedsSize)
             if let proceedsView = self.proceedsView.view {
                 if proceedsView.superview == nil {
                     self.scrollView.addSubview(proceedsView)
@@ -582,20 +544,12 @@ final class StarsStatisticsScreenComponent: Component {
                             count: self.starsState?.balances.availableBalance.amount ?? StarsAmount.zero,
                             currency: .stars,
                             rate: self.starsState?.usdRate ?? 0,
-                            actionTitle: strings.Stars_Intro_BuyShort,
-                            actionAvailable: true,
+                            actionTitle: strings.Stars_Intro_Withdraw,
+                            actionAvailable: withdrawEnabled,
                             actionIsEnabled: true,
-                            actionIcon: PresentationResourcesItemList.itemListRoundTopupIcon(environment.theme),
+                            actionCooldownUntilTimestamp: self.starsState?.balances.nextWithdrawalTimestamp,
+                            actionIcon: PresentationResourcesItemList.itemListRoundWithdrawIcon(environment.theme),
                             action: { [weak self] in
-                                guard let self, let component = self.component else {
-                                    return
-                                }
-                                component.buy()
-                            },
-                            secondaryActionTitle: withdrawEnabled ? strings.Stars_Intro_Withdraw : nil,
-                            secondaryActionIcon: PresentationResourcesItemList.itemListRoundWithdrawIcon(environment.theme),
-                            secondaryActionCooldownUntilTimestamp: self.starsState?.balances.nextWithdrawalTimestamp,
-                            secondaryAction: { [weak self] in
                                 guard let self, let component = self.component else {
                                     return
                                 }
@@ -664,6 +618,7 @@ final class StarsStatisticsScreenComponent: Component {
                 transition: .immediate,
                 component: AnyComponent(ListSectionComponent(
                     theme: environment.theme,
+                    style: .glass,
                     header: AnyComponent(MultilineTextComponent(
                         text: .plain(NSAttributedString(
                             string: strings.Stars_BotRevenue_Withdraw_Balance.uppercased(),
@@ -695,7 +650,7 @@ final class StarsStatisticsScreenComponent: Component {
                 environment: {},
                 containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
             )
-            let balanceFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - balanceSize.width) / 2.0), y: contentHeight), size: balanceSize)
+            let balanceFrame = CGRect(origin: CGPoint(x: bandMinX + floorToScreenPixels((bandWidth - balanceSize.width) / 2.0), y: contentHeight), size: balanceSize)
             if let balanceView = self.balanceView.view {
                 if balanceView.superview == nil {
                     self.scrollView.addSubview(balanceView)
@@ -772,17 +727,11 @@ final class StarsStatisticsScreenComponent: Component {
                 ))
             }
             
-            var wasLockedAtPanels = false
-            if let panelContainerView = self.panelContainer.view, let navigationMetrics = self.navigationMetrics {
-                if self.scrollView.bounds.minY > 0.0 && abs(self.scrollView.bounds.minY - (panelContainerView.frame.minY - navigationMetrics.navigationHeight)) <= UIScreenPixel {
-                    wasLockedAtPanels = true
-                }
-            }
-            
             let panelTransition = transition
             if !panelItems.isEmpty {
-                let panelContainerInset: CGFloat = self.listIsExpanded ? 0.0 : 16.0
-                let panelContainerCornerRadius: CGFloat = self.listIsExpanded ? 0.0 : 11.0
+                contentHeight = balanceFrame.maxY + 22.0
+                let panelContainerInset: CGFloat = 16.0
+                let panelContainerCornerRadius: CGFloat = 26.0
                 
                 let panelContainerSize = self.panelContainer.update(
                     transition: panelTransition,
@@ -818,7 +767,8 @@ final class StarsStatisticsScreenComponent: Component {
             }
             
             self.ignoreScrolling = true
-            
+
+            let contentOffset = self.scrollView.bounds.minY
             transition.setPosition(view: self.scrollView, position: CGRect(origin: CGPoint(), size: availableSize).center)
             let contentSize = CGSize(width: availableSize.width, height: contentHeight)
             if self.scrollView.contentSize != contentSize {
@@ -828,8 +778,16 @@ final class StarsStatisticsScreenComponent: Component {
             
             var scrollViewBounds = self.scrollView.bounds
             scrollViewBounds.size = availableSize
+            if wasLockedAtPanels, let panelContainerView = self.panelContainer.view {
+                scrollViewBounds.origin.y = panelContainerView.frame.minY - environment.navigationHeight
+            }
             transition.setBounds(view: self.scrollView, bounds: scrollViewBounds)
-                        
+
+            if !wasLockedAtPanels && !transition.animation.isImmediate && self.scrollView.bounds.minY != contentOffset {
+                let deltaOffset = self.scrollView.bounds.minY - contentOffset
+                transition.animateBoundsOrigin(view: self.scrollView, from: CGPoint(x: 0.0, y: -deltaOffset), to: CGPoint(), additive: true)
+            }
+
             self.ignoreScrolling = false
             
             self.updateScrolling(transition: transition)
@@ -852,6 +810,8 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
     private let peerId: EnginePeer.Id
     private let revenueContext: StarsRevenueStatsContext
     
+    private let overNavigationContainer: UIView
+    
     private weak var tooltipScreen: UndoOverlayController?
     private var timer: Foundation.Timer?
     
@@ -862,6 +822,8 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
         self.peerId = peerId
         self.revenueContext = revenueContext
         
+        self.overNavigationContainer = SparseContainerView()
+        
         var buyImpl: (() -> Void)?
         var withdrawImpl: (() -> Void)?
         var buyAdsImpl: (() -> Void)?
@@ -869,6 +831,7 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
         var openTransactionImpl: ((StarsContext.State.Transaction) -> Void)?
         super.init(context: context, component: StarsStatisticsScreenComponent(
             context: context,
+            overNavigationContainer: self.overNavigationContainer,
             peerId: peerId,
             revenueContext: revenueContext,
             openTransaction: { transaction in
@@ -886,7 +849,7 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
             buyAds: {
                 buyAdsImpl?()
             }
-        ), navigationBarAppearance: .transparent)
+        ), navigationBarAppearance: .default)
         
         self.navigationPresentation = .modalInLargeLayout
                 
@@ -918,7 +881,7 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
                 guard let self, let starsContext = context.starsContext else {
                     return
                 }
-                let controller = context.sharedContext.makeStarsPurchaseScreen(context: context, starsContext: starsContext, options: options, purpose: .generic, completion: { [weak self] stars in
+                let controller = context.sharedContext.makeStarsPurchaseScreen(context: context, starsContext: starsContext, options: options, purpose: .generic, targetPeerId: nil, customTheme: nil, completion: { [weak self] stars in
                     guard let self else {
                         return
                     }
@@ -932,7 +895,7 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
                             scale: 0.066,
                             colors: [:],
                             title: presentationData.strings.Stars_Intro_PurchasedTitle,
-                            text: presentationData.strings.Stars_Intro_PurchasedText(presentationData.strings.Stars_Intro_PurchasedText_Stars(Int32(stars))).string,
+                            text: presentationData.strings.Stars_Intro_PurchasedText(presentationData.strings.Stars_Intro_PurchasedText_Stars(Int32(clamping: stars))).string,
                             customUndoText: nil,
                             timeout: nil
                         ),
@@ -1064,6 +1027,10 @@ public final class StarsStatisticsScreen: ViewControllerComponentContainer {
                 return
             }
             componentView.scrollToTop()
+        }
+        
+        if let navigationBar = self.navigationBar {
+            navigationBar.customOverBackgroundContentView.insertSubview(self.overNavigationContainer, at: 0)
         }
     }
     

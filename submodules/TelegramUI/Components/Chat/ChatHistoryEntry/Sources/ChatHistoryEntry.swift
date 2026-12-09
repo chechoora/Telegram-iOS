@@ -1,4 +1,3 @@
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import MergeLists
@@ -18,9 +17,16 @@ public struct ChatMessageEntryAttributes: Equatable {
     public var updatingMedia: ChatUpdatingMessageMedia?
     public var isPlaying: Bool
     public var isCentered: Bool
-    public var authorStoryStats: PeerStoryStats?
+    public var authorStoryStats: EnginePeerStoryStats?
+    public var displayContinueThreadFooter: Bool
+    public var pinToTop: Bool
+    public var isGiftMessageComposerPreview: Bool
+    /// Set on a message of an album shown alone, before the rest of the album is loaded: the stable id
+    /// of the album entry it becomes. The entry keeps that identity, so the album replaces it in place
+    /// rather than as a new row (a row held where it was scrolled to would otherwise be lost).
+    public var groupStableId: Int64?
     
-    public init(rank: CachedChannelAdminRank?, isContact: Bool, contentTypeHint: ChatMessageEntryContentType, updatingMedia: ChatUpdatingMessageMedia?, isPlaying: Bool, isCentered: Bool, authorStoryStats: PeerStoryStats?) {
+    public init(rank: CachedChannelAdminRank?, isContact: Bool, contentTypeHint: ChatMessageEntryContentType, updatingMedia: ChatUpdatingMessageMedia?, isPlaying: Bool, isCentered: Bool, authorStoryStats: EnginePeerStoryStats?, displayContinueThreadFooter: Bool, pinToTop: Bool, isGiftMessageComposerPreview: Bool = false) {
         self.rank = rank
         self.isContact = isContact
         self.contentTypeHint = contentTypeHint
@@ -28,6 +34,10 @@ public struct ChatMessageEntryAttributes: Equatable {
         self.isPlaying = isPlaying
         self.isCentered = isCentered
         self.authorStoryStats = authorStoryStats
+        self.displayContinueThreadFooter = displayContinueThreadFooter
+        self.pinToTop = pinToTop
+        self.isGiftMessageComposerPreview = isGiftMessageComposerPreview
+        self.groupStableId = nil
     }
     
     public init() {
@@ -38,66 +48,79 @@ public struct ChatMessageEntryAttributes: Equatable {
         self.isPlaying = false
         self.isCentered = false
         self.authorStoryStats = nil
+        self.displayContinueThreadFooter = false
+        self.pinToTop = false
+        self.isGiftMessageComposerPreview = false
+        self.groupStableId = nil
     }
 }
 
 public enum ChatInfoData: Equatable {
-    case botInfo(title: String, text: String, photo: TelegramMediaImage?, video: TelegramMediaFile?)
+    case botInfo(title: String, text: String, photo: TelegramMediaImage?, video: TelegramMediaFile?, peer: EnginePeer?, managedByBot: EnginePeer?)
     case userInfo(peer: EnginePeer, verification: PeerVerification?, registrationDate: String?, phoneCountry: String?, groupsInCommonCount: Int32)
+    case newThreadInfo
 }
 
 public enum ChatHistoryEntry: Identifiable, Comparable {
-    case MessageEntry(Message, ChatPresentationData, Bool, MessageHistoryEntryLocation?, ChatHistoryMessageSelection, ChatMessageEntryAttributes)
-    case MessageGroupEntry(Int64, [(Message, Bool, ChatHistoryMessageSelection, ChatMessageEntryAttributes, MessageHistoryEntryLocation?)], ChatPresentationData)
-    case UnreadEntry(MessageIndex, ChatPresentationData)
-    case ReplyCountEntry(MessageIndex, Bool, Int, ChatPresentationData)
+    case MessageEntry(EngineRawMessage, ChatPresentationData, Bool, EngineMessageHistoryEntryLocation?, ChatHistoryMessageSelection, ChatMessageEntryAttributes)
+    case MessageGroupEntry(Int64, [(EngineRawMessage, Bool, ChatHistoryMessageSelection, ChatMessageEntryAttributes, EngineMessageHistoryEntryLocation?)], ChatPresentationData)
+    case UnreadEntry(EngineMessage.Index, ChatPresentationData)
+    case ReplyCountEntry(EngineMessage.Index, Bool, Int, ChatPresentationData)
     case ChatInfoEntry(ChatInfoData, ChatPresentationData)
-    case SearchEntry(PresentationTheme, PresentationStrings)
     
     public var stableId: UInt64 {
         switch self {
-            case let .MessageEntry(message, _, _, _, _, attributes):
-                let type: UInt64
-                switch attributes.contentTypeHint {
-                    case .generic:
-                        type = 2
-                    case .largeEmoji:
-                        type = 3
-                    case .animatedEmoji:
-                        type = 4
-                }
-                return UInt64(message.stableId) | ((type << 40))
-            case let .MessageGroupEntry(groupInfo, _, _):
-                return UInt64(bitPattern: groupInfo) | ((UInt64(2) << 40))
-            case .UnreadEntry:
-                return UInt64(4) << 40
-            case .ReplyCountEntry:
-                return UInt64(5) << 40
-            case .ChatInfoEntry:
-                return UInt64(6) << 40
-            case .SearchEntry:
+        case let .MessageEntry(message, _, _, _, _, attributes):
+            if let groupStableId = attributes.groupStableId {
+                return UInt64(bitPattern: groupStableId) | ((UInt64(2) << 40))
+            }
+            let type: UInt64
+            switch attributes.contentTypeHint {
+            case .generic:
+                type = 2
+            case .largeEmoji:
+                type = 3
+            case .animatedEmoji:
+                type = 4
+            }
+            return UInt64(message.stableId) | ((type << 40))
+        case let .MessageGroupEntry(groupInfo, _, _):
+            return UInt64(bitPattern: groupInfo) | ((UInt64(2) << 40))
+        case .UnreadEntry:
+            return UInt64(4) << 40
+        case .ReplyCountEntry:
+            return UInt64(5) << 40
+        case let .ChatInfoEntry(infoData, _):
+            switch infoData {
+            case .newThreadInfo:
                 return UInt64(7) << 40
+            default:
+                return UInt64(6) << 40
+            }   
         }
     }
     
-    public var index: MessageIndex {
+    public var index: EngineMessage.Index {
         switch self {
-            case let .MessageEntry(message, _, _, _, _, _):
-                return message.index
-            case let .MessageGroupEntry(_, messages, _):
-                return messages[messages.count - 1].0.index
-            case let .UnreadEntry(index, _):
-                return index
-            case let .ReplyCountEntry(index, _, _, _):
-                return index
-            case .ChatInfoEntry:
-                return MessageIndex.absoluteLowerBound()
-            case .SearchEntry:
-                return MessageIndex.absoluteLowerBound()
+        case let .MessageEntry(message, _, _, _, _, _):
+            return message.index
+        case let .MessageGroupEntry(_, messages, _):
+            return messages[messages.count - 1].0.index
+        case let .UnreadEntry(index, _):
+            return index
+        case let .ReplyCountEntry(index, _, _, _):
+            return index
+        case let .ChatInfoEntry(infoData, _):
+            switch infoData {
+            case .newThreadInfo:
+                return EngineMessage.Index.absoluteUpperBound()
+            default:
+                return EngineMessage.Index.absoluteLowerBound()
+            }
         }
     }
     
-    public var firstIndex: MessageIndex {
+    public var firstIndex: EngineMessage.Index {
         switch self {
             case let .MessageEntry(message, _, _, _, _, _):
                 return message.index
@@ -107,10 +130,13 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
                 return index
             case let .ReplyCountEntry(index, _, _, _):
                 return index
-            case .ChatInfoEntry:
-                return MessageIndex.absoluteLowerBound()
-            case .SearchEntry:
-                return MessageIndex.absoluteLowerBound()
+            case let .ChatInfoEntry(infoData, _):
+                switch infoData {
+                case .newThreadInfo:
+                    return EngineMessage.Index.absoluteUpperBound()
+                default:
+                    return EngineMessage.Index.absoluteLowerBound()
+                }
         }
     }
     
@@ -279,12 +305,6 @@ public enum ChatHistoryEntry: Identifiable, Comparable {
                 }
             case let .ChatInfoEntry(lhsData, lhsPresentationData):
                 if case let .ChatInfoEntry(rhsData, rhsPresentationData) = rhs, lhsData == rhsData, lhsPresentationData === rhsPresentationData {
-                    return true
-                } else {
-                    return false
-                }
-            case let .SearchEntry(lhsTheme, lhsStrings):
-                if case let .SearchEntry(rhsTheme, rhsStrings) = rhs, lhsTheme === rhsTheme, lhsStrings === rhsStrings {
                     return true
                 } else {
                     return false

@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 import RangeSet
 
@@ -26,7 +26,7 @@ private final class MultipartDownloadState {
     }
     
     func transform(offset: Int64, data: Data) -> Data {
-        if self.aesKey.count != 0 {
+        if self.aesKey.count == 32 && self.aesIv.count == 32 {
             var decryptedData = data
             assert(decryptedSize != nil)
             assert(decryptedData.count % 16 == 0)
@@ -197,7 +197,8 @@ private final class MultipartCdnHashSource {
                 var parsedPartHashes: [Int64: Data] = [:]
                 for part in partHashes {
                     switch part {
-                        case let .fileHash(offset, limit, bytes):
+                        case let .fileHash(fileHashData):
+                            let (offset, limit, bytes) = (fileHashData.offset, fileHashData.limit, fileHashData.hash)
                             assert(limit == 128 * 1024)
                             parsedPartHashes[offset] = bytes.makeData()
                     }
@@ -361,23 +362,31 @@ private enum MultipartFetchSource {
                                 }
                                 |> mapToSignal { result, info -> Signal<(Data, NetworkResponseInfo), MultipartFetchDownloadError> in
                                     switch result {
-                                        case let .file(_, _, bytes):
+                                        case let .file(fileData):
+                                            let bytes = fileData.bytes
                                             var resultData = bytes.makeData()
                                             if resultData.count > Int(limit) {
                                                 resultData.count = Int(limit)
                                             }
                                             return .single((resultData, info))
-                                        case let .fileCdnRedirect(dcId, fileToken, encryptionKey, encryptionIv, partHashes):
+                                        case let .fileCdnRedirect(fileCdnRedirectData):
+                                            let (dcId, fileToken, encryptionKey, encryptionIv, partHashes) = (fileCdnRedirectData.dcId, fileCdnRedirectData.fileToken, fileCdnRedirectData.encryptionKey, fileCdnRedirectData.encryptionIv, fileCdnRedirectData.fileHashes)
                                             var parsedPartHashes: [Int64: Data] = [:]
                                             for part in partHashes {
                                                 switch part {
-                                                    case let .fileHash(offset, limit, bytes):
+                                                    case let .fileHash(fileHashData):
+                                                        let (offset, limit, bytes) = (fileHashData.offset, fileHashData.limit, fileHashData.hash)
                                                         assert(limit == 128 * 1024)
                                                         parsedPartHashes[offset] = bytes.makeData()
                                                 }
                                             }
                                             parsedPartHashes.removeAll()
-                                            return .fail(.switchToCdn(id: dcId, token: fileToken.makeData(), key: encryptionKey.makeData(), iv: encryptionIv.makeData(), partHashes: parsedPartHashes))
+                                            let key = encryptionKey.makeData()
+                                            let iv = encryptionIv.makeData()
+                                            if !cdnRedirectKeyMaterialIsValid(encryptionKey: key, encryptionIv: iv) {
+                                                return .fail(.fatal)
+                                            }
+                                            return .fail(.switchToCdn(id: dcId, token: fileToken.makeData(), key: key, iv: iv, partHashes: parsedPartHashes))
                                     }
                                 }
                         }
@@ -388,12 +397,15 @@ private enum MultipartFetchSource {
                         |> mapError { error -> MultipartFetchDownloadError in
                             if error.errorDescription == "WEBFILE_NOT_AVAILABLE" {
                                 return .webfileNotAvailable
+                            } else if error.errorDescription.hasPrefix("FILE_REFERENCE_EXPIRED") {
+                                return .revalidateMediaReference
                             }
                             return .fatal
                         }
                         |> mapToSignal { result, info -> Signal<(Data, NetworkResponseInfo), MultipartFetchDownloadError> in
                             switch result {
-                                case let .webFile(_, _, _, _, bytes):
+                                case let .webFile(webFileData):
+                                    let bytes = webFileData.bytes
                                     var resultData = bytes.makeData()
                                     if resultData.count > Int(limit) {
                                         resultData.count = Int(limit)
@@ -416,9 +428,11 @@ private enum MultipartFetchSource {
                 }
                 |> mapToSignal { result, info -> Signal<(Data, NetworkResponseInfo), MultipartFetchDownloadError> in
                     switch result {
-                        case let .cdnFileReuploadNeeded(token):
+                        case let .cdnFileReuploadNeeded(cdnFileReuploadNeededData):
+                            let token = cdnFileReuploadNeededData.requestToken
                             return .fail(.reuploadToCdn(masterDatacenterId: masterDatacenterId, token: token.makeData()))
-                        case let .cdnFile(bytes):
+                        case let .cdnFile(cdnFileData):
+                            let bytes = cdnFileData.bytes
                             if bytes.size == 0 {
                                 return .single((bytes.makeData(), info))
                             } else {
@@ -429,7 +443,10 @@ private enum MultipartFetchSource {
                                     var ivOffset: Int32 = Int32(clamping: (offset / 16)).bigEndian
                                     memcpy(bytes.advanced(by: partIvCount - 4), &ivOffset, 4)
                                 }
-                                return .single((MTAesCtrDecrypt(bytes.makeData(), key, partIv)!, info))
+                                guard let decryptedData = MTAesCtrDecrypt(bytes.makeData(), key, partIv) else {
+                                    return .fail(.generic)
+                                }
+                                return .single((decryptedData, info))
                             }
                     }
                 }
@@ -1083,7 +1100,7 @@ private func multipartFetchV1(
             subscriber.putNext(.dataPart(resourceOffset: dataOffset, data: data, range: 0 ..< Int64(data.count), complete: false))
         }, reportCompleteSize: { size in
             subscriber.putNext(.resourceSizeUpdated(size))
-            //subscriber.putCompletion()
+            subscriber.putCompletion()
         }, finishWithError: { error in
             subscriber.putError(error)
         }, useMainConnection: useMainConnection)

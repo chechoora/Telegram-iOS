@@ -13,6 +13,7 @@ import SolidRoundedButtonNode
 import MediaEditor
 import DrawingUI
 import TelegramPresentationData
+import ContextUI
 import AnimatedCountLabelNode
 import CoreMedia
 
@@ -234,7 +235,12 @@ private class LegacyPaintStickerEntity: LegacyPaintEntity {
                 }
             }))
         } else {
-            self.queue.async {
+            self.queue.async { [weak self] in
+                guard let self else {
+                    completion(nil)
+                    return
+                }
+
                 var image: CIImage?
                 if let cachedImage = self.cachedCIImage {
                     image = cachedImage
@@ -424,6 +430,12 @@ public final class LegacyPaintEntityRenderer: NSObject, TGPhotoPaintEntityRender
     
     private let isAvatar: Bool
     
+    /// For an account, without its caller reaching Postbox: the stickers and texts on the painting read the account's
+    /// media (Settings v2's accepted legacy video).
+    public convenience init(account: Account, adjustments: TGMediaEditAdjustments) {
+        self.init(postbox: account.postbox, adjustments: adjustments)
+    }
+
     public init(postbox: Postbox?, adjustments: TGMediaEditAdjustments) {
         self.postbox = postbox
         self.originalSize = adjustments.originalSize
@@ -571,14 +583,118 @@ public final class LegacyPaintEntityRenderer: NSObject, TGPhotoPaintEntityRender
     }
 }
 
+public typealias LegacyMediaPickerSendActionMenuPresenter = (
+    UIView,
+    Bool,
+    Bool,
+    Bool,
+    Bool,
+    Bool,
+    @escaping () -> Void,
+    @escaping () -> Void,
+    @escaping () -> Void,
+    @escaping () -> Void
+) -> Bool
+
+private final class LegacyMediaPickerSendActionMenuReferenceContentSource: ContextReferenceContentSource {
+    private weak var sourceView: UIView?
+
+    init(sourceView: UIView) {
+        self.sourceView = sourceView
+    }
+
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        guard let sourceView = self.sourceView else {
+            return nil
+        }
+        return ContextControllerReferenceViewInfo(referenceView: sourceView, contentAreaInScreenSpace: mainWindowScreenBounds, actionsPosition: .top)
+    }
+}
+
+public func makeLegacyMediaPickerSendActionMenuPresenter(
+    context: AccountContext,
+    presentationData: PresentationData? = nil,
+    presentInGlobalOverlay: ((ViewController) -> Void)? = nil
+) -> LegacyMediaPickerSendActionMenuPresenter {
+    return { sourceView, canSendSilently, canSendWhenOnline, canSchedule, reminder, hasTimer, sendSilently, sendWhenOnline, schedule, sendWithTimer in
+        guard sourceView.window != nil else {
+            return false
+        }
+
+        let presentationData = (presentationData ?? context.sharedContext.currentPresentationData.with { $0 }).withUpdated(theme: defaultDarkPresentationTheme)
+        var items: [ContextMenuItem] = []
+
+        if canSendSilently {
+            items.append(.action(ContextMenuActionItem(text: presentationData.strings.Conversation_SendMessage_SendSilently, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/SilentIcon"), color: theme.contextMenu.primaryColor)
+            }, action: { _, f in
+                f(.default)
+                sendSilently()
+            })))
+        }
+
+        if canSendWhenOnline {
+            items.append(.action(ContextMenuActionItem(text: presentationData.strings.Conversation_SendMessage_SendWhenOnline, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/WhenOnlineIcon"), color: theme.contextMenu.primaryColor)
+            }, action: { _, f in
+                f(.default)
+                sendWhenOnline()
+            })))
+        }
+
+        if canSchedule {
+            items.append(.action(ContextMenuActionItem(text: reminder ? presentationData.strings.Conversation_SendMessage_SetReminder : presentationData.strings.Conversation_SendMessage_ScheduleMessage, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Input/Menu/ScheduleIcon"), color: theme.contextMenu.primaryColor)
+            }, action: { _, f in
+                f(.default)
+                schedule()
+            })))
+        }
+
+        if hasTimer {
+            items.append(.action(ContextMenuActionItem(text: presentationData.strings.Conversation_Timer_Send, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Timer"), color: theme.contextMenu.primaryColor)
+            }, action: { _, f in
+                f(.default)
+                sendWithTimer()
+            })))
+        }
+
+        guard !items.isEmpty else {
+            return false
+        }
+
+        let contextController = makeContextController(
+            presentationData: presentationData,
+            source: .reference(LegacyMediaPickerSendActionMenuReferenceContentSource(sourceView: sourceView)),
+            items: .single(ContextController.Items(content: .list(items))),
+            gesture: nil
+        )
+        if let presentInGlobalOverlay {
+            presentInGlobalOverlay(contextController)
+        } else if let mainWindow = context.sharedContext.mainWindow {
+            mainWindow.presentInGlobalOverlay(contextController)
+        } else {
+            context.sharedContext.presentGlobalController(contextController, nil)
+        }
+        return true
+    }
+}
+
 public final class LegacyPaintStickersContext: NSObject, TGPhotoPaintStickersContext {
     public var captionPanelView: (() -> TGCaptionPanelView?)?
+    public var livePhotoButton: (() -> TGLivePhotoButton?)?
+    public var photoToolbarView: ((TGPhotoEditorBackButton, TGPhotoEditorDoneButton, Bool, Bool) -> (UIView & TGPhotoToolbarViewProtocol)?)?
+    public var presentMediaPickerSendActionMenu: LegacyMediaPickerSendActionMenuPresenter?
     public var editCover: ((CGSize, @escaping (UIImage) -> Void) -> Void)?
-    
+
     private let context: AccountContext
-    
+
     public init(context: AccountContext) {
         self.context = context
+        super.init()
+
+        self.presentMediaPickerSendActionMenu = makeLegacyMediaPickerSendActionMenuPresenter(context: context)
     }
     
     class LegacyDrawingAdapter: NSObject, TGPhotoDrawingAdapter {
@@ -719,7 +835,7 @@ private class SendStarsButtonView: HighlightTrackingButton, TGPhotoSendStarsButt
         let backgroundSize = CGSize(width: width - 11.0, height: 33.0)
         transition.updateFrame(view: self.backgroundView, frame: CGRect(origin: CGPoint(x: floorToScreenPixels((width - backgroundSize.width) / 2.0), y: floorToScreenPixels((buttonSize.height - backgroundSize.height) / 2.0)), size: backgroundSize))
         self.backgroundView.layer.cornerRadius = backgroundSize.height / 2.0
-        self.backgroundView.backgroundColor = UIColor(rgb: 0x007aff)
+        self.backgroundView.backgroundColor = UIColor(rgb: 0x0088ff)
         
         return buttonSize;
     }

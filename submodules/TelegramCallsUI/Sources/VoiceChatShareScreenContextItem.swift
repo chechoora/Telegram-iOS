@@ -15,12 +15,16 @@ final class VoiceChatShareScreenContextItem: ContextMenuCustomItem {
     fileprivate let text: String
     fileprivate let icon: (PresentationTheme) -> UIImage?
     fileprivate let action: (ContextControllerProtocol, @escaping (ContextMenuActionResult) -> Void) -> Void
-    
-    init(context: AccountContext, text: String, icon: @escaping (PresentationTheme) -> UIImage?, action: @escaping (ContextControllerProtocol, @escaping (ContextMenuActionResult) -> Void) -> Void) {
+    /// Presents the in-app capture's picker (ScreenCaptureKit) on tap; nil = the broadcast extension's
+    /// picker view over the row, as before iOS 27.
+    fileprivate let presentCaptureKitPicker: (() -> Void)?
+
+    init(context: AccountContext, text: String, icon: @escaping (PresentationTheme) -> UIImage?, action: @escaping (ContextControllerProtocol, @escaping (ContextMenuActionResult) -> Void) -> Void, presentCaptureKitPicker: (() -> Void)?) {
         self.context = context
         self.text = text
         self.icon = icon
         self.action = action
+        self.presentCaptureKitPicker = presentCaptureKitPicker
     }
     
     func node(presentationData: PresentationData, getController: @escaping () -> ContextControllerProtocol?, actionSelected: @escaping (ContextMenuActionResult) -> Void) -> ContextMenuCustomNode {
@@ -37,7 +41,6 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
     private let actionSelected: (ContextMenuActionResult) -> Void
     
     private let backgroundNode: ASDisplayNode
-    private let highlightedBackgroundNode: ASDisplayNode
     private let textNode: ImmediateTextNode
     private let iconNode: ASImageNode
     
@@ -59,10 +62,6 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
         self.backgroundNode = ASDisplayNode()
         self.backgroundNode.isAccessibilityElement = false
         self.backgroundNode.backgroundColor = presentationData.theme.contextMenu.itemBackgroundColor
-        self.highlightedBackgroundNode = ASDisplayNode()
-        self.highlightedBackgroundNode.isAccessibilityElement = false
-        self.highlightedBackgroundNode.backgroundColor = presentationData.theme.contextMenu.itemHighlightedBackgroundColor
-        self.highlightedBackgroundNode.alpha = 0.0
         
         self.textNode = ImmediateTextNode()
         self.textNode.isAccessibilityElement = false
@@ -71,7 +70,7 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
         self.textNode.attributedText = NSAttributedString(string: item.text, font: textFont, textColor: presentationData.theme.contextMenu.primaryColor)
         self.textNode.maximumNumberOfLines = 1
     
-        if #available(iOS 12.0, *) {
+        if item.presentCaptureKitPicker == nil, #available(iOS 12.0, *) {
             let broadcastPickerView = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 50, height: 52.0))
             broadcastPickerView.alpha = 0.02
             broadcastPickerView.preferredExtension = "\(item.context.sharedContext.applicationBindings.appBundleId).BroadcastUpload"
@@ -89,7 +88,6 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
         super.init()
         
         self.addSubnode(self.backgroundNode)
-        self.addSubnode(self.highlightedBackgroundNode)
         if let broadcastPickerView = self.broadcastPickerView {
             self.view.addSubview(broadcastPickerView)
         }
@@ -118,20 +116,19 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
     
     private var validLayout: CGSize?
     func updateLayout(constrainedWidth: CGFloat, constrainedHeight: CGFloat) -> (CGSize, (CGSize, ContainedViewLayoutTransition) -> Void) {
-        let sideInset: CGFloat = 16.0
-        let iconSideInset: CGFloat = 12.0
-        let verticalInset: CGFloat = 12.0
+        let sideInset: CGFloat = 18.0
+        let iconSideInset: CGFloat = 20.0
+        let verticalInset: CGFloat = 11.0
         
         let iconSize = self.iconNode.image.flatMap({ $0.size }) ?? CGSize()
         
         let standardIconWidth: CGFloat = 32.0
         var rightTextInset: CGFloat = sideInset
         if !iconSize.width.isZero {
-            rightTextInset = max(iconSize.width, standardIconWidth) + iconSideInset + sideInset
+            rightTextInset = max(iconSize.width, standardIconWidth) + iconSideInset
         }
         
         let textSize = self.textNode.updateLayout(CGSize(width: constrainedWidth - sideInset - rightTextInset, height: .greatestFiniteMagnitude))
-
         
         let verticalSpacing: CGFloat = 2.0
         let combinedTextHeight = textSize.height + verticalSpacing
@@ -139,15 +136,14 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
             self.validLayout = size
             
             let verticalOrigin = floor((size.height - combinedTextHeight) / 2.0)
-            let textFrame = CGRect(origin: CGPoint(x: sideInset, y: verticalOrigin), size: textSize)
+            let textFrame = CGRect(origin: CGPoint(x: iconSideInset + 40.0, y: verticalOrigin), size: textSize)
             transition.updateFrameAdditive(node: self.textNode, frame: textFrame)
 
             if !iconSize.width.isZero {
-                transition.updateFrameAdditive(node: self.iconNode, frame: CGRect(origin: CGPoint(x: size.width - standardIconWidth - iconSideInset + floor((standardIconWidth - iconSize.width) / 2.0), y: floor((size.height - iconSize.height) / 2.0)), size: iconSize))
+                transition.updateFrameAdditive(node: self.iconNode, frame: CGRect(origin: CGPoint(x: iconSideInset + floor((standardIconWidth - iconSize.width) / 2.0), y: floor((size.height - iconSize.height) / 2.0)), size: iconSize))
             }
             
             transition.updateFrame(node: self.backgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: size.width, height: size.height)))
-            transition.updateFrame(node: self.highlightedBackgroundNode, frame: CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: size.width, height: size.height)))
             
             if let broadcastPickerView = self.broadcastPickerView {
                 broadcastPickerView.frame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: size.width, height: size.height))
@@ -157,7 +153,6 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
     
     func updateTheme(presentationData: PresentationData) {
         self.backgroundNode.backgroundColor = presentationData.theme.contextMenu.itemBackgroundColor
-        self.highlightedBackgroundNode.backgroundColor = presentationData.theme.contextMenu.itemHighlightedBackgroundColor
         
         let textFont = Font.regular(presentationData.listsFontSize.baseDisplaySize)
         
@@ -169,27 +164,33 @@ private final class VoiceChatShareScreenContextItemNode: ASDisplayNode, ContextM
     }
     
     func canBeHighlighted() -> Bool {
-        return true
+        // The extension's picker view takes the taps itself; the in-app picker is a menu action.
+        return self.item.presentCaptureKitPicker != nil
     }
-    
+
     func updateIsHighlighted(isHighlighted: Bool) {
         self.setIsHighlighted(isHighlighted)
     }
-    
+
     func performAction() {
         guard let controller = self.getController() else {
+            return
+        }
+        if let presentCaptureKitPicker = self.item.presentCaptureKitPicker {
+            // The system picker may not make the app resign active, so the menu cannot wait for that.
+            presentCaptureKitPicker()
+            controller.dismiss(completion: nil)
             return
         }
         self.item.action(controller, { [weak self] result in
             self?.actionSelected(result)
         })
     }
-    
+
     func setIsHighlighted(_ value: Bool) {
-        if value {
-            self.highlightedBackgroundNode.alpha = 1.0
-        } else {
-            self.highlightedBackgroundNode.alpha = 0.0
+        guard self.item.presentCaptureKitPicker != nil else {
+            return
         }
+        self.backgroundNode.backgroundColor = value ? self.presentationData.theme.contextMenu.itemHighlightedBackgroundColor : self.presentationData.theme.contextMenu.itemBackgroundColor
     }
 }

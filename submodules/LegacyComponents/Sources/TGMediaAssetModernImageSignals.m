@@ -739,11 +739,7 @@
         
         bool processLive = false;
         if (asset.subtypes & TGMediaAssetSubtypePhotoLive) {
-            if (iosMajorVersion() < 9 || (iosMajorVersion() == 9 && iosMinorVersion() < 1)) {
-                processLive = false;
-            } else {
-                processLive = true;
-            }
+            processLive = true;
         }
         
         if (processLive)
@@ -777,6 +773,7 @@
                         NSURL *fileUrl = [convertedLivePhotosUrl URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.mp4", [TGStringUtils md5:asset.identifier]]];
                         
                         if ([[NSFileManager defaultManager] fileExistsAtPath:fileUrl.path isDirectory:nil]) {
+                            [[NSFileManager defaultManager] setAttributes:@{ NSFileModificationDate: [NSDate date] } ofItemAtPath:fileUrl.path error:nil];
                             [subscriber putNext:[[AVPlayerItem alloc] initWithURL:fileUrl]];
                             [subscriber putCompletion];
                         } else {
@@ -864,6 +861,8 @@
                 
                 if ([[NSFileManager defaultManager] fileExistsAtPath:fileUrl.path])
                 {
+                    // A reused conversion may back a new send: keep the stale converted media cleanup from removing it.
+                    [[NSFileManager defaultManager] setAttributes:@{ NSFileModificationDate: [NSDate date] } ofItemAtPath:fileUrl.path error:nil];
                     [subscriber putNext:[[AVURLAsset alloc] initWithURL:fileUrl options:nil]];
                     [subscriber putCompletion];
                 }

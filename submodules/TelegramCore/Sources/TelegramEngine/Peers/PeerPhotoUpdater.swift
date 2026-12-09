@@ -2,7 +2,7 @@ import Foundation
 import Postbox
 import SwiftSignalKit
 import MtProtoKit
-import TelegramApi
+internal import TelegramApi
 
 public enum UpdatePeerPhotoStatus {
     case progress(Float)
@@ -58,7 +58,7 @@ public struct UploadedPeerPhotoData {
     }
     
     static func withResource(_ resource: MediaResource) -> UploadedPeerPhotoData {
-        return UploadedPeerPhotoData(resource: resource, content: .result(.inputFile(.inputFile(id: 0, parts: 0, name: "", md5Checksum: ""))), local: true)
+        return UploadedPeerPhotoData(resource: resource, content: .result(.inputFile(.inputFile(.init(id: 0, parts: 0, name: "", md5Checksum: "")))), local: true)
     }
 }
 
@@ -109,9 +109,9 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
         if let markup = markup {
             switch markup {
             case let .emoji(fileId, backgroundColors):
-                videoEmojiMarkup = .videoSizeEmojiMarkup(emojiId: fileId, backgroundColors: backgroundColors)
+                videoEmojiMarkup = .videoSizeEmojiMarkup(.init(emojiId: fileId, backgroundColors: backgroundColors))
             case let .sticker(packReference, fileId, backgroundColors):
-                videoEmojiMarkup = .videoSizeStickerMarkup(stickerset: packReference.apiInputStickerSet, stickerId: fileId, backgroundColors: backgroundColors)
+                videoEmojiMarkup = .videoSizeStickerMarkup(.init(stickerset: packReference.apiInputStickerSet, stickerId: fileId, backgroundColors: backgroundColors))
             }
         }
         
@@ -164,8 +164,8 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                                                 case let .progress(progress):
                                                     let mappedProgress = 0.2 + progress * 0.8
                                                     return .single((.progress(mappedProgress), photoResult.resource, videoResult.resource))
-                                                case let .inputFile(file):
-                                                    videoFile = file
+                                                case let .inputFile(videoInputFile):
+                                                    videoFile = videoInputFile
                                                     break
                                                 default:
                                                     return .fail(.generic)
@@ -235,22 +235,26 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                                         var videoRepresentations: [TelegramMediaImage.VideoRepresentation] = []
                                         var image: TelegramMediaImage?
                                         switch photo {
-                                        case let .photo(apiPhoto, _):
+                                        case let .photo(photoData):
+                                            let (apiPhoto, _) = (photoData.photo, photoData.users)
                                             image = telegramMediaImageFromApiPhoto(apiPhoto)
                                             switch apiPhoto {
                                                 case .photoEmpty:
                                                     break
-                                                case let .photo(_, id, accessHash, fileReference, _, sizes, videoSizes, dcId):
-                                                    var sizes = sizes
+                                                case let .photo(photoData):
+                                                    let (id, accessHash, fileReference, apiSizes, videoSizes, dcId) = (photoData.id, photoData.accessHash, photoData.fileReference, photoData.sizes, photoData.videoSizes, photoData.dcId)
+                                                    var sizes = apiSizes
                                                     if sizes.count == 3 {
                                                         sizes.remove(at: 1)
                                                     }
                                                     for size in sizes {
                                                         switch size {
-                                                            case let .photoSize(_, w, h, _):
+                                                            case let .photoSize(photoSizeData):
+                                                                let (w, h) = (photoSizeData.w, photoSizeData.h)
                                                                 representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: CloudPeerPhotoSizeMediaResource(datacenterId: dcId, photoId: id, sizeSpec: w <= 200 ? .small : .fullSize, volumeId: nil, localId: nil), progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
-                                                            case let .photoSizeProgressive(_, w, h, sizes):
-                                                                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: CloudPeerPhotoSizeMediaResource(datacenterId: dcId, photoId: id, sizeSpec: w <= 200 ? .small : .fullSize, volumeId: nil, localId: nil), progressiveSizes: sizes, immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
+                                                            case let .photoSizeProgressive(photoSizeProgressiveData):
+                                                                let (w, h, progressiveSizes) = (photoSizeProgressiveData.w, photoSizeProgressiveData.h, photoSizeProgressiveData.sizes)
+                                                                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: CloudPeerPhotoSizeMediaResource(datacenterId: dcId, photoId: id, sizeSpec: w <= 200 ? .small : .fullSize, volumeId: nil, localId: nil), progressiveSizes: progressiveSizes, immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
                                                             default:
                                                                 break
                                                         }
@@ -259,10 +263,11 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                                                     if let videoSizes = videoSizes {
                                                         for size in videoSizes {
                                                             switch size {
-                                                            case let .videoSize(_, type, w, h, size, videoStartTs):
+                                                            case let .videoSize(videoSizeData):
+                                                                let (_, type, w, h, size, videoStartTs) = (videoSizeData.flags, videoSizeData.type, videoSizeData.w, videoSizeData.h, videoSizeData.size, videoSizeData.videoStartTs)
                                                                 let resource: TelegramMediaResource
                                                                 resource = CloudPhotoSizeMediaResource(datacenterId: dcId, photoId: id, accessHash: accessHash, sizeSpec: type, size: Int64(size), fileReference: fileReference.makeData())
-                                                                
+
                                                                 videoRepresentations.append(TelegramMediaImage.VideoRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: resource, startTimestamp: videoStartTs))
                                                             case .videoSizeEmojiMarkup, .videoSizeStickerMarkup:
                                                                 break
@@ -339,9 +344,11 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                                                                         
                                     let request: Signal<Api.Updates, MTRpcError>
                                     if let peer = peer as? TelegramGroup {
-                                        request = network.request(Api.functions.messages.editChatPhoto(chatId: peer.id.id._internalGetInt64Value(), photo: .inputChatUploadedPhoto(flags: flags, file: file, video: videoFile, videoStartTs: videoStartTimestamp, videoEmojiMarkup: videoEmojiMarkup)))
-                                    } else if let peer = peer as? TelegramChannel, let inputChannel = apiInputChannel(peer) {
-                                        request = network.request(Api.functions.channels.editPhoto(channel: inputChannel, photo: .inputChatUploadedPhoto(flags: flags, file: file, video: videoFile, videoStartTs: videoStartTimestamp, videoEmojiMarkup: videoEmojiMarkup)))
+                                        request = network.request(Api.functions.messages.editChatPhoto(chatId: peer.id.id._internalGetInt64Value(), photo: .inputChatUploadedPhoto(.init(flags: flags, file: file, video: videoFile, videoStartTs: videoStartTimestamp, videoEmojiMarkup: videoEmojiMarkup))))
+                                    } else if let inputChannel = apiInputChannel(peer) {
+                                        request = network.request(Api.functions.channels.editPhoto(channel: inputChannel, photo: .inputChatUploadedPhoto(.init(flags: flags, file: file, video: videoFile, videoStartTs: videoStartTimestamp, videoEmojiMarkup: videoEmojiMarkup))))
+                                    } else if let peer = peer as? TelegramCommunity, let inputChannel = apiInputChannel(peer) {
+                                        request = network.request(Api.functions.channels.editPhoto(channel: inputChannel, photo: .inputChatUploadedPhoto(.init(flags: flags, file: file, video: videoFile, videoStartTs: videoStartTimestamp, videoEmojiMarkup: videoEmojiMarkup))))
                                     } else {
                                         assertionFailure()
                                         request = .complete()
@@ -418,6 +425,8 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
             }
         } else {
             if let user = peer as? TelegramUser {
+                // A bot the account owns: its removal is answered without the bot (below).
+                let isEditableBot = peer.id != accountPeerId && user.botInfo?.flags.contains(.canEdit) == true
                 let request: Signal<Api.photos.Photo, MTRpcError>
                 if peer.id == accountPeerId {
                     var flags: Int32 = 0
@@ -447,22 +456,26 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                         var updatedImage: TelegramMediaImage?
                         var representations: [TelegramMediaImageRepresentation] = []
                         switch photo {
-                        case let .photo(apiPhoto, _):
+                        case let .photo(photoData):
+                            let (apiPhoto, _) = (photoData.photo, photoData.users)
                             updatedImage = telegramMediaImageFromApiPhoto(apiPhoto)
                             switch apiPhoto {
                                 case .photoEmpty:
                                     break
-                                case let .photo(_, id, _, _, _, sizes, _, dcId):
-                                    var sizes = sizes
+                                case let .photo(photoData):
+                                    let (id, apiSizes, dcId) = (photoData.id, photoData.sizes, photoData.dcId)
+                                    var sizes = apiSizes
                                     if sizes.count == 3 {
                                         sizes.remove(at: 1)
                                     }
                                     for size in sizes {
                                         switch size {
-                                            case let .photoSize(_, w, h, _):
+                                            case let .photoSize(photoSizeData):
+                                                let (w, h) = (photoSizeData.w, photoSizeData.h)
                                                 representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: CloudPeerPhotoSizeMediaResource(datacenterId: dcId, photoId: id, sizeSpec: w <= 200 ? .small : .fullSize, volumeId: nil, localId: nil), progressiveSizes: [], immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
-                                            case let .photoSizeProgressive(_, w, h, sizes):
-                                                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: CloudPeerPhotoSizeMediaResource(datacenterId: dcId, photoId: id, sizeSpec: w <= 200 ? .small : .fullSize, volumeId: nil, localId: nil), progressiveSizes: sizes, immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
+                                            case let .photoSizeProgressive(photoSizeProgressiveData):
+                                                let (w, h, progressiveSizes) = (photoSizeProgressiveData.w, photoSizeProgressiveData.h, photoSizeProgressiveData.sizes)
+                                                representations.append(TelegramMediaImageRepresentation(dimensions: PixelDimensions(width: w, height: h), resource: CloudPeerPhotoSizeMediaResource(datacenterId: dcId, photoId: id, sizeSpec: w <= 200 ? .small : .fullSize, volumeId: nil, localId: nil), progressiveSizes: progressiveSizes, immediateThumbnailData: nil, hasVideo: false, isPersonal: false))
                                             default:
                                                 break
                                         }
@@ -482,11 +495,26 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                                         return peer
                                     }
                                 })
-                                transaction.updatePeerCachedData(peerIds: Set([peer.id])) { peerId, cachedPeerData in
-                                    if let cachedPeerData = cachedPeerData as? CachedUserData {
-                                        return cachedPeerData.withUpdatedPersonalPhoto(.known(updatedImage))
-                                    } else {
-                                        return nil
+                                if fallback {
+                                    // The request above cleared the fallback photo (flags bit 0),
+                                    // which lives in its own cached field. Writing the result to
+                                    // personalPhoto instead would leave the removed photo in place
+                                    // as the last entry of the avatar gallery, and keep offering to
+                                    // remove it.
+                                    transaction.updatePeerCachedData(peerIds: Set([peer.id])) { peerId, cachedPeerData in
+                                        if let cachedPeerData = cachedPeerData as? CachedUserData {
+                                            return cachedPeerData.withUpdatedFallbackPhoto(.known(updatedImage))
+                                        } else {
+                                            return nil
+                                        }
+                                    }
+                                } else {
+                                    transaction.updatePeerCachedData(peerIds: Set([peer.id])) { peerId, cachedPeerData in
+                                        if let cachedPeerData = cachedPeerData as? CachedUserData {
+                                            return cachedPeerData.withUpdatedPersonalPhoto(.known(updatedImage))
+                                        } else {
+                                            return nil
+                                        }
                                     }
                                 }
                             }
@@ -494,14 +522,26 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                         } |> mapError { _ -> UploadPeerPhotoError in }
                     } else {
                         var updatedUsers: [TelegramUser] = []
+                        var returnedPhoto: Api.Photo?
                         switch photo {
-                        case let .photo(_, apiUsers):
+                        case let .photo(photoData):
+                            let (apiPhoto, apiUsers) = (photoData.photo, photoData.users)
+                            returnedPhoto = apiPhoto
                             updatedUsers = apiUsers.map { TelegramUser(user: $0) }
                         }
                         return postbox.transaction { transaction -> UpdatePeerPhotoStatus in
                             updatePeersCustom(transaction: transaction, peers: updatedUsers, update: { (_, updatedPeer) -> Peer? in
                                 return updatedPeer
                             })
+                            // The server answers an own bot's removal with the bot's photo now (`photoEmpty`) and no
+                            // users, so the bot kept the removed photo here until it was next fetched: its photo is set
+                            // from the returned one, as an upload sets the photo it returns.
+                            if isEditableBot, !fallback, !updatedUsers.contains(where: { $0.id == peer.id }), let currentPeer = transaction.getPeer(peer.id) as? TelegramUser {
+                                let representations = returnedPhoto.flatMap(userProfilePhoto).map(parsedTelegramProfilePhoto) ?? []
+                                updatePeersCustom(transaction: transaction, peers: [currentPeer.withUpdatedPhoto(representations)], update: { (_, updatedPeer) -> Peer? in
+                                    return updatedPeer
+                                })
+                            }
                             if fallback {
                                 transaction.updatePeerCachedData(peerIds: Set([peer.id])) { peerId, cachedPeerData in
                                     if let cachedPeerData = cachedPeerData as? CachedUserData {
@@ -527,7 +567,9 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
                 let request: Signal<Api.Updates, MTRpcError>
                 if let peer = peer as? TelegramGroup {
                     request = network.request(Api.functions.messages.editChatPhoto(chatId: peer.id.id._internalGetInt64Value(), photo: .inputChatPhotoEmpty))
-                } else if let peer = peer as? TelegramChannel, let inputChannel = apiInputChannel(peer) {
+                } else if let inputChannel = apiInputChannel(peer) {
+                    request = network.request(Api.functions.channels.editPhoto(channel: inputChannel, photo: .inputChatPhotoEmpty))
+                } else if let peer = peer as? TelegramCommunity, let inputChannel = apiInputChannel(peer) {
                     request = network.request(Api.functions.channels.editPhoto(channel: inputChannel, photo: .inputChatPhotoEmpty))
                 } else {
                     assertionFailure()
@@ -570,20 +612,162 @@ func _internal_updatePeerPhotoInternal(postbox: Postbox, network: Network, state
     }
 }
 
-func _internal_updatePeerPhotoExisting(network: Network, reference: TelegramMediaImageReference) -> Signal<TelegramMediaImage?, NoError> {
+/// Makes one of the account's existing photos the main one again. `representations` and
+/// `videoRepresentations` are that photo's own sizes, as the caller has them.
+///
+/// The result's user list is stored like every other profile-photo result here, but it does not
+/// carry the new photo for the account itself: measured, the record named the returned photo only
+/// after a later transaction. So, like the upload path above (and tdlib's
+/// `add_set_profile_photo_to_cache`), the account record is set from the returned photo, in the form
+/// the server's own report of it takes, which the later update then leaves as it is.
+func _internal_updatePeerPhotoExisting(account: Account, reference: TelegramMediaImageReference, representations: [TelegramMediaImageRepresentation], videoRepresentations: [TelegramMediaImage.VideoRepresentation]) -> Signal<TelegramMediaImage?, NoError> {
     switch reference {
     case let .cloud(imageId, accessHash, fileReference):
-        return network.request(Api.functions.photos.updateProfilePhoto(flags: 0, bot: nil, id: .inputPhoto(id: imageId, accessHash: accessHash, fileReference: Buffer(data: fileReference))))
+        return account.network.request(Api.functions.photos.updateProfilePhoto(flags: 0, bot: nil, id: .inputPhoto(.init(id: imageId, accessHash: accessHash, fileReference: Buffer(data: fileReference)))))
         |> `catch` { _ -> Signal<Api.photos.Photo, NoError> in
             return .complete()
         }
         |> mapToSignal { photo -> Signal<TelegramMediaImage?, NoError> in
-            if case let .photo(photo, _) = photo {
-                return .single(telegramMediaImageFromApiPhoto(photo))
+            if case let .photo(photoData) = photo {
+                let (photo, users) = (photoData.photo, photoData.users)
+                let image = telegramMediaImageFromApiPhoto(photo)
+                return account.postbox.transaction { transaction -> TelegramMediaImage? in
+                    updatePeers(transaction: transaction, accountPeerId: account.peerId, peers: AccumulatedPeers(users: users))
+                    if let image {
+                        if let user = transaction.getPeer(account.peerId) as? TelegramUser, let profilePhoto = userProfilePhoto(photo), !user.photo.contains(where: { ($0.resource as? CloudPeerPhotoSizeMediaResource)?.photoId == image.imageId.id }) {
+                            updatePeersCustom(transaction: transaction, peers: [user.withUpdatedPhoto(parsedTelegramProfilePhoto(profilePhoto))], update: { _, updated in
+                                return updated
+                            })
+                        }
+                        let peerPhoto = (transaction.getPeer(account.peerId) as? TelegramUser)?.photo ?? []
+                        copyDownloadedPhotoSizes(mediaBox: account.postbox.mediaBox, representations: representations, videoRepresentations: videoRepresentations, to: image, peerPhoto: peerPhoto)
+                        transaction.updatePeerCachedData(peerIds: Set([account.peerId]), update: { _, current in
+                            if let current = current as? CachedUserData {
+                                return current.withUpdatedPhoto(.known(image))
+                            } else {
+                                return current
+                            }
+                        })
+                    }
+                    return image
+                }
             } else {
                 return .complete()
             }
         }
+    }
+}
+
+/// The `userProfilePhoto` the server reports for a user whose main photo `photo` is.
+private func userProfilePhoto(_ photo: Api.Photo) -> Api.UserProfilePhoto? {
+    guard case let .photo(photoData) = photo else {
+        return nil
+    }
+    var flags: Int32 = 0
+    if let videoSizes = photoData.videoSizes, videoSizes.contains(where: { size in
+        if case .videoSize = size {
+            return true
+        } else {
+            return false
+        }
+    }) {
+        flags |= 1 << 0
+    }
+    var strippedThumb: Buffer?
+    for size in photoData.sizes {
+        if case let .photoStrippedSize(photoStrippedSizeData) = size {
+            strippedThumb = photoStrippedSizeData.bytes
+            flags |= 1 << 1
+        }
+    }
+    return .userProfilePhoto(.init(flags: flags, photoId: photoData.id, strippedThumb: strippedThumb, dcId: photoData.dcId))
+}
+
+/// Stores the downloaded sizes of the photo that was made the main one under the files of the photo
+/// the server returned for it, both its own sizes and the peer-photo resources `peerPhoto` (the
+/// account's new `TelegramUser.photo`) names it by.
+///
+/// The returned photo is not the chosen one: the server replaces the chosen photo with a copy under
+/// a new id, whose sizes are the same files byte for byte (measured: one image went through four ids
+/// in as many changes), and it serves a profile photo's `photo_small` and `photo_big` from its "a"
+/// and "c" sizes, also byte for byte. None of those files exist yet, while the chosen photo has
+/// usually just been viewed, so without this the account's avatars and the rebuilt gallery download
+/// the photo that was just on screen again. It runs in the transaction that stores the result and
+/// sets the account record to the returned photo, so the files are in place before anything sees
+/// the record change.
+///
+/// Only complete files are copied; a partial one would lose the ranges it has.
+private func copyDownloadedPhotoSizes(mediaBox: MediaBox, representations: [TelegramMediaImageRepresentation], videoRepresentations: [TelegramMediaImage.VideoRepresentation], to image: TelegramMediaImage, peerPhoto: [TelegramMediaImageRepresentation]) {
+    var downloadedPaths: [String: String] = [:]
+    for resource in representations.map({ $0.resource }) + videoRepresentations.map({ $0.resource }) {
+        if let resource = resource as? CloudPhotoSizeMediaResource, let path = mediaBox.completedResourceStoragePath(id: resource.id) {
+            downloadedPaths[resource.sizeSpec] = path
+        }
+    }
+    func store(_ id: MediaResourceId, sizeSpec: String) {
+        guard let path = downloadedPaths[sizeSpec], mediaBox.completedResourceStoragePath(id: id) == nil, let data = MediaBoxContent.read(path: path) else {
+            return
+        }
+        mediaBox.storeResourceData(id, data: data, synchronous: true)
+    }
+
+    for resource in image.representations.map({ $0.resource }) + image.videoRepresentations.map({ $0.resource }) {
+        if let resource = resource as? CloudPhotoSizeMediaResource {
+            store(resource.id, sizeSpec: resource.sizeSpec)
+        }
+    }
+    for representation in peerPhoto {
+        guard let resource = representation.resource as? CloudPeerPhotoSizeMediaResource, resource.photoId == image.imageId.id else {
+            continue
+        }
+        switch resource.sizeSpec {
+        case .small:
+            store(resource.id, sizeSpec: "a")
+        case .fullSize:
+            store(resource.id, sizeSpec: "c")
+        }
+    }
+}
+
+/// Re-reads the account user from the server and stores it.
+///
+/// Removing a profile photo leaves the local `TelegramUser.photo` untouched: neither
+/// `photos.deletePhotos` nor `photos.updateProfilePhoto` reports the resulting photo, and the
+/// session that issued the change receives no update for it either. The stale record would then
+/// keep feeding every avatar of the account (the multi-account settings tab icon, the profile
+/// header, message avatars) until some unrelated response happened to carry the account user
+/// again. Refetching is also the only way to learn which photo the server promoted to current
+/// when the removed one was not the last remaining photo.
+private func refreshAccountPeer(account: Account) -> Signal<Void, NoError> {
+    return account.network.request(Api.functions.users.getUsers(id: [.inputUserSelf]))
+    |> `catch` { _ -> Signal<[Api.User], NoError> in
+        return .single([])
+    }
+    |> mapToSignal { users -> Signal<Void, NoError> in
+        if users.isEmpty {
+            return .complete()
+        }
+        return account.postbox.transaction { transaction -> Void in
+            updatePeers(transaction: transaction, accountPeerId: account.peerId, peers: AccumulatedPeers(users: users))
+        }
+    }
+}
+
+/// Forgets the account's fallback photo.
+///
+/// The fallback photo is not part of `TelegramUser.photo`; it lives alone in
+/// `CachedUserData.fallbackPhoto`, so removing it has to be written there and refreshing the
+/// account user would not cover it.
+private func clearAccountFallbackPhoto(account: Account) -> Signal<Void, NoError> {
+    return account.postbox.transaction { transaction -> Void in
+        transaction.updatePeerCachedData(peerIds: Set([account.peerId]), update: { _, current in
+            if let current = current as? CachedUserData {
+                return current.withUpdatedFallbackPhoto(.known(nil))
+            } else {
+                return current
+            }
+        })
+        return Void()
     }
 }
 
@@ -592,12 +776,19 @@ func _internal_removeAccountPhoto(account: Account, reference: TelegramMediaImag
         switch reference {
         case let .cloud(imageId, accessHash, fileReference):
             if let fileReference = fileReference {
-                return account.network.request(Api.functions.photos.deletePhotos(id: [.inputPhoto(id: imageId, accessHash: accessHash, fileReference: Buffer(data: fileReference))]))
+                return account.network.request(Api.functions.photos.deletePhotos(id: [.inputPhoto(.init(id: imageId, accessHash: accessHash, fileReference: Buffer(data: fileReference)))]))
                 |> `catch` { _ -> Signal<[Int64], NoError> in
                     return .single([])
                 }
-                |> mapToSignal { _ -> Signal<Void, NoError> in
-                    return .complete()
+                |> mapToSignal { deletedIds -> Signal<Void, NoError> in
+                    if deletedIds.isEmpty {
+                        return .complete()
+                    }
+                    if fallback {
+                        return clearAccountFallbackPhoto(account: account)
+                    } else {
+                        return refreshAccountPeer(account: account)
+                    }
                 }
             } else {
                 return .complete()
@@ -614,18 +805,9 @@ func _internal_removeAccountPhoto(account: Account, reference: TelegramMediaImag
         |> retryRequest
         |> mapToSignal { _ -> Signal<Void, NoError> in
             if fallback {
-                return account.postbox.transaction { transaction -> Void in
-                    transaction.updatePeerCachedData(peerIds: Set([account.peerId]), update: { _, current in
-                        if let current = current as? CachedUserData {
-                            return current.withUpdatedFallbackPhoto(.known(nil))
-                        } else {
-                            return current
-                        }
-                    })
-                    return Void()
-                }
+                return clearAccountFallbackPhoto(account: account)
             } else {
-                return .complete()
+                return refreshAccountPeer(account: account)
             }
         }
     }

@@ -114,24 +114,22 @@ public enum EnginePeer: Equatable {
             public static let addExceptionWhenAddingContact = Flags(rawValue: 1 << 5)
             public static let autoArchived = Flags(rawValue: 1 << 7)
             public static let suggestAddMembers = Flags(rawValue: 1 << 8)
+            public static let spam = Flags(rawValue: 1 << 9)
 
         }
         
         public var flags: Flags
-        public var geoDistance: Int32?
         public var requestChatTitle: String?
         public var requestChatDate: Int32?
         public var requestChatIsChannel: Bool?
         
         public init(
             flags: Flags,
-            geoDistance: Int32?,
             requestChatTitle: String?,
             requestChatDate: Int32?,
             requestChatIsChannel: Bool?
         ) {
             self.flags = flags
-            self.geoDistance = geoDistance
             self.requestChatTitle = requestChatTitle
             self.requestChatDate = requestChatDate
             self.requestChatIsChannel = requestChatIsChannel
@@ -177,6 +175,7 @@ public enum EnginePeer: Equatable {
     case user(TelegramUser)
     case legacyGroup(TelegramGroup)
     case channel(TelegramChannel)
+    case community(TelegramCommunity)
     case secretChat(TelegramSecretChat)
 
     public static func ==(lhs: EnginePeer, rhs: EnginePeer) -> Bool {
@@ -195,6 +194,12 @@ public enum EnginePeer: Equatable {
             }
         case let .channel(channel):
             if case .channel(channel) = rhs {
+                return true
+            } else {
+                return false
+            }
+        case let .community(community):
+            if case .community(community) = rhs {
                 return true
             } else {
                 return false
@@ -363,7 +368,6 @@ public extension EnginePeer.StatusSettings {
     init(_ statusSettings: PeerStatusSettings) {
         self.init(
             flags: Flags(rawValue: statusSettings.flags.rawValue),
-            geoDistance: statusSettings.geoDistance,
             requestChatTitle: statusSettings.requestChatTitle,
             requestChatDate: statusSettings.requestChatDate,
             requestChatIsChannel: statusSettings.requestChatIsChannel
@@ -531,7 +535,7 @@ public extension EnginePeer {
         return false
     }
     
-    var nameColor: PeerNameColor? {
+    var nameColor: PeerColor? {
         return self._asPeer().nameColor
     }
     
@@ -541,6 +545,10 @@ public extension EnginePeer {
     
     var profileColor: PeerNameColor? {
         return self._asPeer().profileColor
+    }
+    
+    var effectiveProfileColor: PeerNameColor? {
+        return self._asPeer().effectiveProfileColor
     }
     
     var emojiStatus: PeerEmojiStatus? {
@@ -554,6 +562,30 @@ public extension EnginePeer {
     var profileBackgroundEmojiId: Int64? {
         return self._asPeer().profileBackgroundEmojiId
     }
+
+    var isCopyProtectionEnabled: Bool {
+        return self._asPeer().isCopyProtectionEnabled
+    }
+
+    var isMonoForum: Bool {
+        return self._asPeer().isMonoForum
+    }
+
+    var associatedPeerId: Id? {
+        return self._asPeer().associatedPeerId
+    }
+    
+    var containerPeerId: Id? {
+        return self._asPeer().containerPeerId
+    }
+
+    var hasCustomNameColor: Bool {
+        return self._asPeer().hasCustomNameColor
+    }
+
+    func hasSensitiveContent(platform: String, contentSettings: ContentSettings) -> Bool {
+        return self._asPeer().hasSensitiveContent(platform: platform, contentSettings: contentSettings)
+    }
 }
 
 public extension EnginePeer {
@@ -565,6 +597,8 @@ public extension EnginePeer {
             self = .legacyGroup(group)
         case let channel as TelegramChannel:
             self = .channel(channel)
+        case let community as TelegramCommunity:
+            self = .community(community)
         case let secretChat as TelegramSecretChat:
             self = .secretChat(secretChat)
         default:
@@ -580,6 +614,8 @@ public extension EnginePeer {
             return legacyGroup
         case let .channel(channel):
             return channel
+        case let .community(community):
+            return community
         case let .secretChat(secretChat):
             return secretChat
         }

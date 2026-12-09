@@ -2,7 +2,6 @@ import Foundation
 import UIKit
 import Display
 import AsyncDisplayKit
-import Postbox
 import TelegramCore
 import SwiftSignalKit
 import TelegramPresentationData
@@ -10,13 +9,15 @@ import MergeLists
 import ItemListUI
 import PresentationDataUtils
 import AccountContext
-import ShareController
+
 import SearchBarNode
 import SearchUI
 import UndoUI
 import TelegramUIPreferences
 import TranslateUI
 import PremiumUI
+import AlertComponent
+import ContextUI
 
 private enum LanguageListSection: ItemListSectionId {
     case translate
@@ -93,19 +94,19 @@ private enum LanguageListEntry: Comparable, Identifiable {
             case let .translateTitle(text):
                 return ItemListSectionHeaderItem(presentationData: ItemListPresentationData(presentationData), text: text, sectionId: LanguageListSection.translate.rawValue)
             case let .translate(text, value):
-                return ItemListSwitchItem(presentationData: ItemListPresentationData(presentationData), title: text, value: value, sectionId: LanguageListSection.translate.rawValue, style: .blocks, updated: { value in
+                return ItemListSwitchItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, title: text, value: value, sectionId: LanguageListSection.translate.rawValue, style: .blocks, updated: { value in
                     toggleShowTranslate(value)
-                })
+                }, tag: LocalizationListEntryTag.showButton)
             case let .translateEntire(text, value, locked):
-                return ItemListSwitchItem(presentationData: ItemListPresentationData(presentationData), title: text, value: value, enableInteractiveChanges: !locked, displayLocked: locked, sectionId: LanguageListSection.translate.rawValue, style: .blocks, updated: { value in
+                return ItemListSwitchItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, title: text, value: value, enableInteractiveChanges: !locked, displayLocked: locked, sectionId: LanguageListSection.translate.rawValue, style: .blocks, updated: { value in
                     if !locked {
                         toggleTranslateChats(value)
                     }
                 }, activatedWhileDisabled: {
                     showPremiumInfo()
-                })
+                }, tag: LocalizationListEntryTag.translateChats)
             case let .doNotTranslate(text, value):
-                return ItemListDisclosureItem(presentationData: ItemListPresentationData(presentationData), title: text, label: value, sectionId: LanguageListSection.translate.rawValue, style: .blocks, action: {
+                return ItemListDisclosureItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, title: text, label: value, sectionId: LanguageListSection.translate.rawValue, style: .blocks, action: {
                     openDoNotTranslate()
                 })
             case let .translateInfo(text):
@@ -113,7 +114,7 @@ private enum LanguageListEntry: Comparable, Identifiable {
             case let .localizationTitle(text, section):
                 return ItemListSectionHeaderItem(presentationData: ItemListPresentationData(presentationData), text: text, sectionId: section)
             case let .localization(_, info, type, selected, activity, revealed, editing):
-                return LocalizationListItem(presentationData: ItemListPresentationData(presentationData), id: info?.languageCode ?? "", title: info?.title ?? " ", subtitle: info?.localizedTitle ?? " ", checked: selected, activity: activity, loading: info == nil, editing: LocalizationListItemEditing(editable: !selected && !searchMode && !(info?.isOfficial ?? true), editing: editing, revealed: !selected && revealed, reorderable: false), sectionId: type == .official ? LanguageListSection.official.rawValue : LanguageListSection.unofficial.rawValue, alwaysPlain: searchMode, action: {
+                return LocalizationListItem(presentationData: ItemListPresentationData(presentationData), systemStyle: .glass, id: info?.languageCode ?? "", title: info?.title ?? " ", subtitle: info?.localizedTitle ?? " ", checked: selected, activity: activity, loading: info == nil, editing: LocalizationListItemEditing(editable: !selected && !searchMode && !(info?.isOfficial ?? true), editing: editing, revealed: !selected && revealed, reorderable: false), sectionId: type == .official ? LanguageListSection.official.rawValue : LanguageListSection.unofficial.rawValue, alwaysPlain: searchMode, action: {
                     if let info = info {
                         selectLocalization(info)
                     }
@@ -127,6 +128,22 @@ private struct LocalizationListSearchContainerTransition {
     let insertions: [ListViewInsertItem]
     let updates: [ListViewUpdateItem]
     let isSearching: Bool
+    let entries: [LanguageListEntry]
+}
+
+private func languageListItemNode(listNode: ListView, entries: [LanguageListEntry], languageCode: String) -> ASDisplayNode? {
+    for i in 0 ..< entries.count {
+        if case let .localization(_, info, _, _, _, _, _) = entries[i], info?.languageCode == languageCode {
+            var result: ASDisplayNode?
+            listNode.forEachItemNode { itemNode in
+                if let itemNode = itemNode as? ListViewItemNode, itemNode.index == i {
+                    result = itemNode
+                }
+            }
+            return result
+        }
+    }
+    return nil
 }
 
 private func preparedLanguageListSearchContainerTransition(presentationData: PresentationData, from fromEntries: [LanguageListEntry], to toEntries: [LanguageListEntry], selectLocalization: @escaping (LocalizationInfo) -> Void, isSearching: Bool, forceUpdate: Bool) -> LocalizationListSearchContainerTransition {
@@ -136,7 +153,7 @@ private func preparedLanguageListSearchContainerTransition(presentationData: Pre
     let insertions = indicesAndItems.map { ListViewInsertItem(index: $0.0, previousIndex: $0.2, item: $0.1.item(presentationData: presentationData, searchMode: true, openSearch: {}, toggleShowTranslate: { _ in }, toggleTranslateChats: { _ in }, openDoNotTranslate: {}, selectLocalization: selectLocalization, setItemWithRevealedOptions: { _, _ in }, removeItem: { _ in }, showPremiumInfo: {}), directionHint: nil) }
     let updates = updateIndices.map { ListViewUpdateItem(index: $0.0, previousIndex: $0.2, item: $0.1.item(presentationData: presentationData, searchMode: true, openSearch: {}, toggleShowTranslate: { _ in }, toggleTranslateChats: { _ in }, openDoNotTranslate: {}, selectLocalization: selectLocalization, setItemWithRevealedOptions: { _, _ in }, removeItem: { _ in }, showPremiumInfo: {}), directionHint: nil) }
     
-    return LocalizationListSearchContainerTransition(deletions: deletions, insertions: insertions, updates: updates, isSearching: isSearching)
+    return LocalizationListSearchContainerTransition(deletions: deletions, insertions: insertions, updates: updates, isSearching: isSearching, entries: toEntries)
 }
 
 private final class LocalizationListSearchContainerNode: SearchDisplayControllerContentNode {
@@ -144,6 +161,7 @@ private final class LocalizationListSearchContainerNode: SearchDisplayController
     private let listNode: ListView
     
     private var enqueuedTransitions: [LocalizationListSearchContainerTransition] = []
+    private var currentEntries: [LanguageListEntry] = []
     private var hasValidLayout = false
     
     private let searchQuery = Promise<String?>()
@@ -165,9 +183,9 @@ private final class LocalizationListSearchContainerNode: SearchDisplayController
         self.presentationDataPromise = Promise(self.presentationData)
         
         self.dimNode = ASDisplayNode()
-        self.dimNode.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        self.dimNode.backgroundColor = .clear
         
-        self.listNode = ListView()
+        self.listNode = ListViewImpl()
         self.listNode.accessibilityPageScrolledString = { row, count in
             return presentationData.strings.VoiceOver_ScrollStatus(row, count).string
         }
@@ -183,11 +201,14 @@ private final class LocalizationListSearchContainerNode: SearchDisplayController
         let foundItems = self.searchQuery.get()
         |> mapToSignal { query -> Signal<[LocalizationInfo]?, NoError> in
             if let query = query, !query.isEmpty {
-                let normalizedQuery = query.lowercased()
+                let normalizedQuery = query.folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil)
                 var result: [LocalizationInfo] = []
                 var uniqueIds = Set<String>()
                 for info in listState.availableSavedLocalizations + listState.availableOfficialLocalizations {
-                    if info.title.lowercased().hasPrefix(normalizedQuery) || info.localizedTitle.lowercased().hasPrefix(normalizedQuery) {
+                    let title = info.title.folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil)
+                    let localizedTitle = info.localizedTitle.folding(options: [.diacriticInsensitive, .widthInsensitive, .caseInsensitive], locale: nil)
+
+                    if title.hasPrefix(normalizedQuery) || localizedTitle.hasPrefix(normalizedQuery) {
                         if uniqueIds.contains(info.languageCode) {
                            continue
                         }
@@ -278,11 +299,19 @@ private final class LocalizationListSearchContainerNode: SearchDisplayController
             options.insert(.PreferSynchronousDrawing)
             
             let isSearching = transition.isSearching
+            self.currentEntries = transition.entries
             self.listNode.transaction(deleteIndices: transition.deletions, insertIndicesAndItems: transition.insertions, updateIndicesAndItems: transition.updates, options: options, updateSizeAndInsets: nil, updateOpaqueState: nil, completion: { [weak self] _ in
                 self?.listNode.isHidden = !isSearching
                 self?.dimNode.isHidden = isSearching
             })
         }
+    }
+    
+    func itemNode(languageCode: String) -> ASDisplayNode? {
+        if self.listNode.isHidden {
+            return nil
+        }
+        return languageListItemNode(listNode: self.listNode, entries: self.currentEntries, languageCode: languageCode)
     }
     
     override func containerLayoutUpdated(_ layout: ContainerViewLayout, navigationBarHeight: CGFloat, transition: ContainedViewLayoutTransition) {
@@ -319,6 +348,7 @@ private struct LanguageListNodeTransition {
     let isLoading: Bool
     let animated: Bool
     let crossfade: Bool
+    let entries: [LanguageListEntry]
 }
 
 private func preparedLanguageListNodeTransition(presentationData: PresentationData, from fromEntries: [LanguageListEntry], to toEntries: [LanguageListEntry], openSearch: @escaping () -> Void, toggleShowTranslate: @escaping (Bool) -> Void, toggleTranslateChats: @escaping (Bool) -> Void, openDoNotTranslate: @escaping () -> Void, selectLocalization: @escaping (LocalizationInfo) -> Void, setItemWithRevealedOptions: @escaping (String?, String?) -> Void, removeItem: @escaping (String) -> Void, showPremiumInfo: @escaping () -> Void, firstTime: Bool, isLoading: Bool, forceUpdate: Bool, animated: Bool, crossfade: Bool) -> LanguageListNodeTransition {
@@ -328,7 +358,7 @@ private func preparedLanguageListNodeTransition(presentationData: PresentationDa
     let insertions = indicesAndItems.map { ListViewInsertItem(index: $0.0, previousIndex: $0.2, item: $0.1.item(presentationData: presentationData, searchMode: false, openSearch: openSearch, toggleShowTranslate: toggleShowTranslate, toggleTranslateChats: toggleTranslateChats, openDoNotTranslate: openDoNotTranslate, selectLocalization: selectLocalization, setItemWithRevealedOptions: setItemWithRevealedOptions, removeItem: removeItem, showPremiumInfo: showPremiumInfo), directionHint: nil) }
     let updates = updateIndices.map { ListViewUpdateItem(index: $0.0, previousIndex: $0.2, item: $0.1.item(presentationData: presentationData, searchMode: false, openSearch: openSearch, toggleShowTranslate: toggleShowTranslate, toggleTranslateChats: toggleTranslateChats, openDoNotTranslate: openDoNotTranslate, selectLocalization: selectLocalization, setItemWithRevealedOptions: setItemWithRevealedOptions, removeItem: removeItem, showPremiumInfo: showPremiumInfo), directionHint: nil) }
     
-    return LanguageListNodeTransition(deletions: deletions, insertions: insertions, updates: updates, firstTime: firstTime, isLoading: isLoading, animated: animated, crossfade: crossfade)
+    return LanguageListNodeTransition(deletions: deletions, insertions: insertions, updates: updates, firstTime: firstTime, isLoading: isLoading, animated: animated, crossfade: crossfade, entries: toEntries)
 }
 
 final class LocalizationListControllerNode: ViewControllerTracingNode {
@@ -339,6 +369,7 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
     private let requestDeactivateSearch: () -> Void
     private let present: (ViewController, Any?) -> Void
     private let push: (ViewController) -> Void
+    private var focusOnItemTag: LocalizationListEntryTag?
     
     private var didSetReady = false
     let _ready = ValuePromise<Bool>()
@@ -349,6 +380,7 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
     private let rightOverlayNode: ASDisplayNode
     private var queuedTransitions: [LanguageListNodeTransition] = []
     private var searchDisplayController: SearchDisplayController?
+    private var currentEntries: [LanguageListEntry] = []
     
     private let presentationDataValue = Promise<PresentationData>()
     private var updatedDisposable: Disposable?
@@ -364,7 +396,7 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
         }
     }
     
-    init(context: AccountContext, presentationData: PresentationData, navigationBar: NavigationBar, requestActivateSearch: @escaping () -> Void, requestDeactivateSearch: @escaping () -> Void, updateCanStartEditing: @escaping (Bool?) -> Void, present: @escaping (ViewController, Any?) -> Void, push: @escaping (ViewController) -> Void) {
+    init(context: AccountContext, presentationData: PresentationData, navigationBar: NavigationBar, requestActivateSearch: @escaping () -> Void, requestDeactivateSearch: @escaping () -> Void, updateCanStartEditing: @escaping (Bool?) -> Void, present: @escaping (ViewController, Any?) -> Void, push: @escaping (ViewController) -> Void, focusOnItemTag: LocalizationListEntryTag?) {
         self.context = context
         self.presentationData = presentationData
         self.presentationDataValue.set(.single(presentationData))
@@ -373,8 +405,9 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
         self.requestDeactivateSearch = requestDeactivateSearch
         self.present = present
         self.push = push
+        self.focusOnItemTag = focusOnItemTag
 
-        self.listNode = ListView()
+        self.listNode = ListViewImpl()
         self.listNode.keepTopItemOverscrollBackground = ListViewKeepTopItemOverscrollBackground(color: presentationData.theme.list.blocksBackgroundColor, direction: true)
         self.listNode.accessibilityPageScrolledString = { row, count in
             return presentationData.strings.VoiceOver_ScrollStatus(row, count).string
@@ -402,7 +435,7 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
             }
         }
         
-        let removeItem: (String) -> Void = { id in
+        let removeItem: (String) -> Void = { [weak self] id in
             let _ = context.engine.localization.removeSavedLocalization(languageCode: id).start()
             
             let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Configuration.LocalizationList())
@@ -673,10 +706,12 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
         
         var listInsets = layout.insets(options: [.input])
         listInsets.top += navigationBarHeight
-        if layout.size.width >= 375.0 {
-            let inset = max(16.0, floor((layout.size.width - 674.0) / 2.0))
-            listInsets.left += inset
-            listInsets.right += inset
+        if layout.size.width >= 320.0 {
+            // iPhone Duo: a side with a side strip keeps the list 16pt clear of it; without a strip both
+            // margins are today's.
+            let margins = layout.listSideMargins(base: max(16.0, floor((layout.size.width - 674.0) / 2.0)))
+            listInsets.left += margins.left
+            listInsets.right += margins.right
         } else {
             listInsets.left += layout.safeInsets.left
             listInsets.right += layout.safeInsets.right
@@ -733,11 +768,22 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
             } else if transition.animated {
                 options.insert(.AnimateInsertion)
             }
+            self.currentEntries = transition.entries
             self.listNode.transaction(deleteIndices: transition.deletions, insertIndicesAndItems: transition.insertions, updateIndicesAndItems: transition.updates, options: options, updateOpaqueState: nil, completion: { [weak self] _ in
                 if let strongSelf = self {
                     if !strongSelf.didSetReady {
                         strongSelf.didSetReady = true
                         strongSelf._ready.set(true)
+                        
+                        if let focusOnItemTag = strongSelf.focusOnItemTag {
+                            strongSelf.focusOnItemTag = nil
+                            
+                            strongSelf.listNode.forEachItemNode { itemNode in
+                                if let itemNode = itemNode as? ItemListItemNode, let tag = itemNode.tag, tag.isEqual(to: focusOnItemTag) {
+                                    itemNode.displayHighlight()
+                                }
+                            }
+                        }
                     }
                 }
             })
@@ -761,38 +807,69 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
             applyImpl()
             return
         }
-        let controller = ActionSheetController(presentationData: presentationData)
-        let dismissAction: () -> Void = { [weak controller] in
-            controller?.dismissAnimated()
-        }
-        var items: [ActionSheetItem] = []
-        items.append(ActionSheetTextItem(title: info.localizedTitle))
-        if self.presentationData.strings.primaryComponent.languageCode != info.languageCode {
-            items.append(ActionSheetButtonItem(title: presentationData.strings.ApplyLanguage_ChangeLanguageAction, action: {
-                dismissAction()
-                applyImpl()
-            }))
-        }
-        items.append(ActionSheetButtonItem(title: presentationData.strings.Conversation_ContextMenuShare, action: { [weak self] in
-            dismissAction()
+        let presentationData = self.presentationData
+        let canChange = presentationData.strings.primaryComponent.languageCode != info.languageCode
+        let shareImpl: () -> Void = { [weak self] in
             guard let strongSelf = self else {
                 return
             }
-            let shareController = ShareController(context: strongSelf.context, subject: .url("https://t.me/setlanguage/\(info.languageCode)"))
-            shareController.actionCompleted = { [weak self] in
+            let shareController = strongSelf.context.sharedContext.makeShareScreen(context: strongSelf.context, params: ShareControllerParams(subject: .url("https://t.me/setlanguage/\(info.languageCode)"), actionCompleted: { [weak self] in
                 if let strongSelf = self {
                     let presentationData = strongSelf.context.sharedContext.currentPresentationData.with { $0 }
                     strongSelf.present(UndoOverlayController(presentationData: presentationData, content: .linkCopied(title: nil, text: presentationData.strings.Conversation_LinkCopied), elevatedLayout: false, animateInAsReplacement: false, action: { _ in return false }), nil)
                 }
-            }
+            }))
             strongSelf.present(shareController, nil)
-        }))
-        controller.setItemGroups([
-            ActionSheetItemGroup(items: items),
-            ActionSheetItemGroup(items: [ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, action: { dismissAction() })])
-        ])
+        }
         self.view.window?.endEditing(true)
-        self.present(controller, nil)
+        
+        let sourceNode: ASDisplayNode?
+        if let searchContainerNode = self.searchDisplayController?.contentNode as? LocalizationListSearchContainerNode {
+            sourceNode = searchContainerNode.itemNode(languageCode: info.languageCode)
+        } else {
+            sourceNode = languageListItemNode(listNode: self.listNode, entries: self.currentEntries, languageCode: info.languageCode)
+        }
+        
+        guard let sourceNode else {
+            var actions: [AlertScreen.Action] = []
+            if canChange {
+                actions.append(AlertScreen.Action(title: presentationData.strings.ApplyLanguage_ChangeLanguageAction, type: .default, action: applyImpl))
+            }
+            actions.append(AlertScreen.Action(title: presentationData.strings.Conversation_ContextMenuShare, action: shareImpl))
+            actions.append(AlertScreen.Action(title: presentationData.strings.Common_Cancel))
+            let alertController = AlertScreen(
+                context: self.context,
+                configuration: AlertScreen.Configuration(actionAlignment: .vertical),
+                title: info.localizedTitle,
+                text: "",
+                actions: actions
+            )
+            self.present(alertController, nil)
+            return
+        }
+        
+        var items: [ContextMenuItem] = []
+        if canChange {
+            items.append(.action(ContextMenuActionItem(text: presentationData.strings.ApplyLanguage_ChangeLanguageAction, icon: { theme in
+                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Translate"), color: theme.contextMenu.primaryColor)
+            }, action: { _, f in
+                f(.default)
+                applyImpl()
+            })))
+        }
+        items.append(.action(ContextMenuActionItem(text: presentationData.strings.Conversation_ContextMenuShare, icon: { theme in
+            return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Share"), color: theme.contextMenu.primaryColor)
+        }, action: { _, f in
+            f(.default)
+            shareImpl()
+        })))
+        let contextController = makeContextController(
+            presentationData: presentationData,
+            source: .reference(LocalizationListContextReferenceContentSource(sourceView: sourceNode.view)),
+            items: .single(ContextController.Items(content: .list(items))),
+            gesture: nil
+        )
+        self.present(contextController, nil)
     }
     
     func toggleEditing() {
@@ -806,7 +883,7 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
         
         self.searchDisplayController = SearchDisplayController(presentationData: self.presentationData, contentNode: LocalizationListSearchContainerNode(context: self.context, listState: self.currentListState ?? LocalizationListState.defaultSettings, selectLocalization: { [weak self] info in self?.selectLocalization(info) }, applyingCode: self.applyingCode.get()), inline: true, cancel: { [weak self] in
             self?.requestDeactivateSearch()
-        })
+        }, fieldStyle: placeholderNode.fieldStyle)
         
         self.searchDisplayController?.containerLayoutUpdated(containerLayout, navigationBarHeight: navigationBarHeight, transition: .immediate)
         self.searchDisplayController?.activate(insertSubnode: { [weak self, weak placeholderNode] subnode, isSearchBar in
@@ -829,5 +906,17 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
     
     func scrollToTop() {
         self.listNode.transaction(deleteIndices: [], insertIndicesAndItems: [], updateIndicesAndItems: [], options: [.Synchronous, .LowLatency], scrollToItem: ListViewScrollToItem(index: 0, position: .top(0.0), animated: true, curve: .Default(duration: nil), directionHint: .Up), updateSizeAndInsets: nil, stationaryItemRange: nil, updateOpaqueState: nil, completion: { _ in })
+    }
+}
+
+private final class LocalizationListContextReferenceContentSource: ContextReferenceContentSource {
+    private let sourceView: UIView
+    
+    init(sourceView: UIView) {
+        self.sourceView = sourceView
+    }
+    
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds)
     }
 }

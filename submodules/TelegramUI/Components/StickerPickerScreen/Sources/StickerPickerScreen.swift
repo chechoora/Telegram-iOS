@@ -25,6 +25,7 @@ import LottieComponentResourceContent
 import UndoUI
 import TextLoadingEffect
 import TelegramStringFormatting
+import ImagePlayground
 
 private final class StickerSelectionComponent: Component {
     typealias EnvironmentType = Empty
@@ -35,6 +36,7 @@ private final class StickerSelectionComponent: Component {
     let deviceMetrics: DeviceMetrics
     let topInset: CGFloat
     let bottomInset: CGFloat
+    let sideInsets: UIEdgeInsets
     let content: StickerPickerInputData
     let backgroundColor: UIColor
     let separatorColor: UIColor
@@ -47,6 +49,7 @@ private final class StickerSelectionComponent: Component {
         deviceMetrics: DeviceMetrics,
         topInset: CGFloat,
         bottomInset: CGFloat,
+        sideInsets: UIEdgeInsets,
         content: StickerPickerInputData,
         backgroundColor: UIColor,
         separatorColor: UIColor,
@@ -58,6 +61,7 @@ private final class StickerSelectionComponent: Component {
         self.deviceMetrics = deviceMetrics
         self.topInset = topInset
         self.bottomInset = bottomInset
+        self.sideInsets = sideInsets
         self.content = content
         self.backgroundColor = backgroundColor
         self.separatorColor = separatorColor
@@ -78,6 +82,9 @@ private final class StickerSelectionComponent: Component {
             return false
         }
         if lhs.bottomInset != rhs.bottomInset {
+            return false
+        }
+        if lhs.sideInsets != rhs.sideInsets {
             return false
         }
         if lhs.content != rhs.content {
@@ -178,6 +185,8 @@ private final class StickerSelectionComponent: Component {
                     }
                     return false
                 },
+                editGif: { _, _ in
+                },
                 updateChoosingSticker: { _ in },
                 switchToTextInput: {},
                 dismissTextInput: {},
@@ -249,7 +258,8 @@ private final class StickerSelectionComponent: Component {
             self.component = component
             self.state = state
             
-            let topPanelHeight: CGFloat = 42.0
+            let topPanelHeight: CGFloat = 48.0
+            let topPanelStripOffset: CGFloat = 11.0
             let topInset = component.topInset
             
             let controller = component.getController()
@@ -266,6 +276,9 @@ private final class StickerSelectionComponent: Component {
             )
             
             let isFullscreen = controller?.isFullscreen == true
+            // iPhone Duo: the keyboard (tabs, grid, bottom panel) keeps to the band beside the side strip and clear of
+            // the status corner at its end; the panel background still spans the sheet. Zero elsewhere.
+            let sideInsets = component.sideInsets
             let keyboardSize = self.keyboardView.update(
                 transition: transition.withUserData(EmojiPagerContentComponent.SynchronousLoadBehavior(isDisabled: true)),
                 component: AnyComponent(EntityKeyboardComponent(
@@ -273,7 +286,7 @@ private final class StickerSelectionComponent: Component {
                     strings: component.strings,
                     isContentInFocus: true,
                     containerInsets: UIEdgeInsets(top: topPanelHeight - 34.0 + topInset, left: 0.0, bottom: component.bottomInset, right: 0.0),
-                    topPanelInsets: UIEdgeInsets(top: 0.0, left: 4.0, bottom: 0.0, right: 4.0),
+                    topPanelInsets: UIEdgeInsets(top: 0.0, left: 5.0, bottom: 0.0, right: 5.0),
                     emojiContent: component.content.emoji,
                     stickerContent: component.content.stickers,
                     maskContent: nil,
@@ -283,6 +296,7 @@ private final class StickerSelectionComponent: Component {
                     defaultToEmojiTab: defaultToEmoji,
                     externalTopPanelContainer: self.panelHostView,
                     externalBottomPanelContainer: nil,
+                    externalTintMaskContainer: nil,
                     displayTopPanelBackground: .blur,
                     topPanelExtensionUpdated: { _, _ in
                     },
@@ -363,7 +377,7 @@ private final class StickerSelectionComponent: Component {
                 )),
                 environment: {},
                 forceUpdate: self.forceUpdate,
-                containerSize: availableSize
+                containerSize: CGSize(width: availableSize.width - sideInsets.left - sideInsets.right, height: availableSize.height)
             )
             self.forceUpdate = false
             if let keyboardComponentView = self.keyboardView.view {
@@ -380,10 +394,10 @@ private final class StickerSelectionComponent: Component {
                 transition.setFrame(view: self.keyboardClippingView, frame: CGRect(origin: CGPoint(x: 0.0, y: topPanelHeight + topInset), size: CGSize(width: availableSize.width, height: availableSize.height - topPanelHeight - topInset)))
                 self.keyboardClippingView.hitEdgeInsets = UIEdgeInsets(top: -topPanelHeight - topInset, left: 0.0, bottom: 0.0, right: 0.0)
                 
-                transition.setFrame(view: keyboardComponentView, frame: CGRect(origin: CGPoint(x: 0.0, y: -topPanelHeight - topInset), size: keyboardSize))
-                transition.setFrame(view: self.panelHostView, frame: CGRect(origin: CGPoint(x: 0.0, y: topPanelHeight + topInset - 34.0), size: CGSize(width: keyboardSize.width, height: 0.0)))
+                transition.setFrame(view: keyboardComponentView, frame: CGRect(origin: CGPoint(x: sideInsets.left, y: -topPanelHeight - topInset), size: keyboardSize))
+                transition.setFrame(view: self.panelHostView, frame: CGRect(origin: CGPoint(x: sideInsets.left, y: topInset + topPanelStripOffset), size: CGSize(width: keyboardSize.width, height: 0.0)))
                 
-                transition.setFrame(view: self.panelBackgroundView, frame: CGRect(origin: CGPoint(), size: CGSize(width: keyboardSize.width, height: topPanelHeight + topInset)))
+                transition.setFrame(view: self.panelBackgroundView, frame: CGRect(origin: CGPoint(), size: CGSize(width: availableSize.width, height: topPanelHeight + topInset)))
                 self.panelBackgroundView.update(size: self.panelBackgroundView.bounds.size, transition: transition.containedViewLayoutTransition)
                 
                 let topPanelAlpha: CGFloat
@@ -404,7 +418,7 @@ private final class StickerSelectionComponent: Component {
                 transition.setAlpha(view: self.panelBackgroundView, alpha: topPanelAlpha)
                 transition.setAlpha(view: self.panelSeparatorView, alpha: topPanelAlpha)
                 
-                transition.setFrame(view: self.panelSeparatorView, frame: CGRect(origin: CGPoint(x: 0.0, y: topPanelHeight + topInset - UIScreenPixel), size: CGSize(width: keyboardSize.width, height: UIScreenPixel)))
+                transition.setFrame(view: self.panelSeparatorView, frame: CGRect(origin: CGPoint(x: 0.0, y: topPanelHeight + topInset - UIScreenPixel), size: CGSize(width: availableSize.width, height: UIScreenPixel)))
             }
             
             return availableSize
@@ -479,6 +493,7 @@ public class StickerPickerScreen: ViewController {
             var id: AnyHashable
             var version: Int
             var isPreset: Bool
+            var canLoadMore: Bool
         }
         
         private struct EmojiSearchState {
@@ -498,6 +513,7 @@ public class StickerPickerScreen: ViewController {
                 self.emojiSearchState.set(.single(self.emojiSearchStateValue))
             }
         }
+        private var emojiSearchContext: EmojiSearchContext?
         
         private let stickerSearchDisposable = MetaDisposable()
         private let stickerSearchState = Promise<EmojiSearchState>(EmojiSearchState(result: nil, isSearching: false))
@@ -535,11 +551,13 @@ public class StickerPickerScreen: ViewController {
             self.wrappingView.addSubview(self.containerView)
             self.containerView.addSubview(self.hostView)
             
-            if controller.hasInteractiveStickers {
+            // Without the story tiles (the chat media editor's picker) the block holds the Captions tile alone.
+            if controller.hasInteractiveStickers || controller.hasCaptions {
                 self.storyStickersContentView = StoryStickersContentView(
                     context: context,
                     weather: controller.weather
                 )
+                self.storyStickersContentView?.isCaptionsOnly = !controller.hasInteractiveStickers
                 self.storyStickersContentView?.locationAction = { [weak self] in
                     self?.controller?.presentLocationPicker()
                 }
@@ -561,6 +579,13 @@ public class StickerPickerScreen: ViewController {
                 }
                 self.storyStickersContentView?.weatherAction = { [weak self] in
                     self?.controller?.addWeather()
+                }
+                self.storyStickersContentView?.imageAction = { [weak self] in
+                    self?.controller?.addImage()
+                }
+                self.storyStickersContentView?.hasCaptions = controller.hasCaptions
+                self.storyStickersContentView?.captionsAction = { [weak self] in
+                    self?.controller?.addCaptions()
                 }
             }
             
@@ -688,7 +713,7 @@ public class StickerPickerScreen: ViewController {
                             }
                             
                             let defaultSearchState: EmojiPagerContentComponent.SearchState = emojiSearchResult.isPreset ? .active : .empty(hasResults: true)
-                            inputData.emoji = emoji.withUpdatedItemGroups(panelItemGroups: emoji.panelItemGroups, contentItemGroups: emojiSearchResult.groups, itemContentUniqueId: EmojiPagerContentComponent.ContentId(id: emojiSearchResult.id, version: emojiSearchResult.version), emptySearchResults: emptySearchResults, searchState: emojiSearchState.isSearching ? .searching : defaultSearchState)
+                            inputData.emoji = emoji.withUpdatedItemGroups(panelItemGroups: emoji.panelItemGroups, contentItemGroups: emojiSearchResult.groups, itemContentUniqueId: EmojiPagerContentComponent.ContentId(id: emojiSearchResult.id, version: emojiSearchResult.version), emptySearchResults: emptySearchResults, searchState: emojiSearchState.isSearching ? .searching : defaultSearchState, canLoadMore: emojiSearchResult.canLoadMore)
                         } else if emojiSearchState.isSearching {
                             inputData.emoji = emoji.withUpdatedItemGroups(panelItemGroups: emoji.panelItemGroups, contentItemGroups: emoji.contentItemGroups, itemContentUniqueId: emoji.itemContentUniqueId, emptySearchResults: emoji.emptySearchResults, searchState: .searching)
                         }
@@ -824,7 +849,7 @@ public class StickerPickerScreen: ViewController {
                     })))
                 }
                 
-                let contextController = ContextController(presentationData: presentationData, source: .controller(ContextControllerContentSourceImpl(controller: gallery, sourceView: sourceView, sourceRect: sourceRect)), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
+                let contextController = makeContextController(presentationData: presentationData, source: .controller(ContextControllerContentSourceImpl(controller: gallery, sourceView: sourceView, sourceRect: sourceRect)), items: .single(ContextController.Items(content: .list(items))), gesture: gesture)
                 controller.presentInGlobalOverlay(contextController)
             })
         }
@@ -939,14 +964,9 @@ public class StickerPickerScreen: ViewController {
                         return
                     }
                     let context = controller.context
-                    let viewKey = PostboxViewKey.orderedItemList(id: Namespaces.OrderedItemList.CloudFeaturedEmojiPacks)
-                    let _ = (context.account.postbox.combinedView(keys: [viewKey])
-                    |> take(1)
-                    |> deliverOnMainQueue).start(next: { views in
-                        guard let view = views.views[viewKey] as? OrderedItemListView else {
-                            return
-                        }
-                        for featuredStickerPack in view.items.lazy.map({ $0.contents.get(FeaturedStickerPackItem.self)! }) {
+                    let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Collections.FeaturedEmojiPacks())
+                    |> deliverOnMainQueue).start(next: { featuredEmojiPacks in
+                        for featuredStickerPack in featuredEmojiPacks {
                             if featuredStickerPack.info.id == collectionId {
                                 let _ = (context.engine.stickers.loadedStickerPack(reference: .id(id: featuredStickerPack.info.id.id, accessHash: featuredStickerPack.info.accessHash), forceActualized: false)
                                 |> mapToSignal { result -> Signal<Void, NoError> in
@@ -955,7 +975,7 @@ public class StickerPickerScreen: ViewController {
                                         if installed {
                                             return .complete()
                                         } else {
-                                            return context.engine.stickers.addStickerPackInteractively(info: info._parse(), items: items)
+                                            return context.engine.stickers.addStickerPackInteractively(info: info._parse(), items: items) |> map { _ in return Void() }
                                         }
                                     case .fetching:
                                         break
@@ -972,7 +992,7 @@ public class StickerPickerScreen: ViewController {
                         }
                     })
                 },
-                clearGroup: { [weak self] groupId in
+                clearGroup: { [weak self] groupId, sourceView, sourceRect in
                     guard let strongSelf = self, let controller = strongSelf.controller else {
                         return
                     }
@@ -982,37 +1002,20 @@ public class StickerPickerScreen: ViewController {
                     }
                     let context = controller.context
                     if groupId == AnyHashable("recent") {
-                        let actionSheet = ActionSheetController(theme: ActionSheetControllerTheme(presentationTheme: presentationData.theme, fontSize: presentationData.listsFontSize))
-                        var items: [ActionSheetItem] = []
-                        items.append(ActionSheetButtonItem(title: presentationData.strings.Emoji_ClearRecent, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
+                        let contextController = makeEmojiClearGroupContextController(presentationData: presentationData, title: presentationData.strings.Emoji_ClearRecent, sourceView: sourceView, sourceRect: sourceRect, action: {
                             let _ = context.engine.stickers.clearRecentlyUsedEmoji().start()
-                        }))
-                        actionSheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
-                            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                actionSheet?.dismissAnimated()
-                            })
-                        ])])
-                        context.sharedContext.mainWindow?.presentInGlobalOverlay(actionSheet)
+                        })
+                        context.sharedContext.mainWindow?.presentInGlobalOverlay(contextController)
                     } else if groupId == AnyHashable("popular") {
-                        let actionSheet = ActionSheetController(theme: ActionSheetControllerTheme(presentationTheme: presentationData.theme, fontSize: presentationData.listsFontSize))
-                        var items: [ActionSheetItem] = []
-                        items.append(ActionSheetTextItem(title: presentationData.strings.Chat_ClearReactionsAlertText, parseMarkdown: true))
-                        items.append(ActionSheetButtonItem(title: presentationData.strings.Chat_ClearReactionsAlertAction, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
+                        let contextController = makeEmojiClearGroupContextController(presentationData: presentationData, title: presentationData.strings.Chat_ClearReactionsAlertAction, sourceView: sourceView, sourceRect: sourceRect, action: {
                             guard let strongSelf = self else {
                                 return
                             }
                             
                             strongSelf.scheduledEmojiContentAnimationHint = EmojiPagerContentComponent.ContentAnimation(type: .groupRemoved(id: "popular"))
                             let _ = context.engine.stickers.clearRecentlyUsedReactions().start()
-                        }))
-                        actionSheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
-                            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                actionSheet?.dismissAnimated()
-                            })
-                        ])])
-                        context.sharedContext.mainWindow?.presentInGlobalOverlay(actionSheet)
+                        })
+                        context.sharedContext.mainWindow?.presentInGlobalOverlay(contextController)
                     }
                 },
                 editAction: { _ in },
@@ -1041,15 +1044,18 @@ public class StickerPickerScreen: ViewController {
                     
                     switch query {
                     case .none:
+                        self.emojiSearchContext = nil
                         self.emojiSearchDisposable.set(nil)
-                        self.emojiSearchState.set(.single(EmojiSearchState(result: nil, isSearching: false)))
+                        self.emojiSearchStateValue = EmojiSearchState(result: nil, isSearching: false)
                     case let .text(rawQuery, languageCode):
                         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                         
                         if query.isEmpty {
+                            self.emojiSearchContext = nil
                             self.emojiSearchDisposable.set(nil)
-                            self.emojiSearchState.set(.single(EmojiSearchState(result: nil, isSearching: false)))
+                            self.emojiSearchStateValue = EmojiSearchState(result: nil, isSearching: false)
                         } else {
+                            self.emojiSearchContext = nil
                             var signal = context.engine.stickers.searchEmojiKeywords(inputLanguageCode: languageCode, query: query, completeMatch: false)
                             if !languageCode.lowercased().hasPrefix("en") {
                                 signal = signal
@@ -1069,24 +1075,25 @@ public class StickerPickerScreen: ViewController {
                                 signal,
                                 hasPremium
                             )
-                            |> mapToSignal { keywords, hasPremium -> Signal<[EmojiPagerContentComponent.ItemGroup], NoError> in
+                            |> mapToSignal { keywords, hasPremium -> Signal<(groups: [EmojiPagerContentComponent.ItemGroup], canLoadMore: Bool, isSearching: Bool, searchContext: EmojiSearchContext?), NoError> in
                                 var allEmoticons: [String: String] = [:]
                                 for keyword in keywords {
                                     for emoticon in keyword.emoticons {
                                         allEmoticons[emoticon] = keyword.keyword
                                     }
                                 }
-                                let remoteSignal: Signal<(items: [TelegramMediaFile], isFinalResult: Bool), NoError>
+                                let remoteSignal: Signal<EmojiSearchContext.State, NoError>
+                                let emojiSearchContext: EmojiSearchContext?
                                 if hasPremium {
-                                    remoteSignal = context.engine.stickers.searchEmoji(query: query, emoticon: Array(allEmoticons.keys), inputLanguageCode: languageCode)
+                                    let currentEmojiSearchContext = context.engine.stickers.emojiSearchContext(query: query, emoticon: Array(allEmoticons.keys), inputLanguageCode: languageCode)
+                                    emojiSearchContext = currentEmojiSearchContext
+                                    remoteSignal = currentEmojiSearchContext.state
                                 } else {
-                                    remoteSignal = .single(([], true))
+                                    emojiSearchContext = nil
+                                    remoteSignal = .single(EmojiSearchContext.State(items: [], canLoadMore: false, isLoadingMore: false))
                                 }
                                 return remoteSignal
-                                |> mapToSignal { foundEmoji -> Signal<[EmojiPagerContentComponent.ItemGroup], NoError> in
-                                    if foundEmoji.items.isEmpty && !foundEmoji.isFinalResult {
-                                        return .complete()
-                                    }
+                                |> map { foundEmoji -> (groups: [EmojiPagerContentComponent.ItemGroup], canLoadMore: Bool, isSearching: Bool, searchContext: EmojiSearchContext?) in
                                     var items: [EmojiPagerContentComponent.Item] = []
                                     
                                     let appendUnicodeEmoji = {
@@ -1136,7 +1143,7 @@ public class StickerPickerScreen: ViewController {
                                         appendUnicodeEmoji()
                                     }
                                 
-                                    return .single([EmojiPagerContentComponent.ItemGroup(
+                                    return ([EmojiPagerContentComponent.ItemGroup(
                                         supergroupId: "search",
                                         groupId: "search",
                                         title: nil,
@@ -1153,7 +1160,7 @@ public class StickerPickerScreen: ViewController {
                                         headerItem: nil,
                                         fillWithLoadingPlaceholders: false,
                                         items: items
-                                    )])
+                                    )], foundEmoji.canLoadMore, foundEmoji.items.isEmpty && foundEmoji.isLoadingMore, emojiSearchContext)
                                 }
                             }
                             
@@ -1166,11 +1173,13 @@ public class StickerPickerScreen: ViewController {
                                     return
                                 }
                                 
-                                self.emojiSearchStateValue = EmojiSearchState(result: EmojiSearchResult(groups: result, id: AnyHashable(query), version: version, isPreset: false), isSearching: false)
+                                self.emojiSearchContext = result.searchContext
+                                self.emojiSearchStateValue = EmojiSearchState(result: EmojiSearchResult(groups: result.groups, id: AnyHashable(query), version: version, isPreset: false, canLoadMore: result.canLoadMore), isSearching: result.isSearching)
                                 version += 1
                             }))
                         }
                     case let .category(value):
+                        self.emojiSearchContext = nil
                         let resultSignal = context.engine.stickers.searchEmoji(category: value)
                         |> mapToSignal { files, isFinalResult -> Signal<(items: [EmojiPagerContentComponent.ItemGroup], isFinalResult: Bool), NoError> in
                             var items: [EmojiPagerContentComponent.Item] = []
@@ -1243,10 +1252,10 @@ public class StickerPickerScreen: ViewController {
                                         fillWithLoadingPlaceholders: true,
                                         items: []
                                     )
-                                ], id: AnyHashable(value.id), version: version, isPreset: true), isSearching: false)
+                                ], id: AnyHashable(value.id), version: version, isPreset: true, canLoadMore: false), isSearching: false)
                                 return
                             }
-                            self.emojiSearchStateValue = EmojiSearchState(result: EmojiSearchResult(groups: result.items, id: AnyHashable(value.id), version: version, isPreset: true), isSearching: false)
+                            self.emojiSearchStateValue = EmojiSearchState(result: EmojiSearchResult(groups: result.items, id: AnyHashable(value.id), version: version, isPreset: true, canLoadMore: false), isSearching: false)
                             version += 1
                         }))
                     }
@@ -1258,6 +1267,9 @@ public class StickerPickerScreen: ViewController {
                     self?.update(isExpanded: true, transition: .animated(duration: 0.4, curve: .spring))
                 },
                 onScroll: {},
+                loadMore: { [weak self] in
+                    self?.emojiSearchContext?.loadMore()
+                },
                 chatPeerId: nil,
                 peekBehavior: nil,
                 customLayout: nil,
@@ -1296,14 +1308,12 @@ public class StickerPickerScreen: ViewController {
                     }
                     let presentationData = controller.context.sharedContext.currentPresentationData.with { $0 }
                     if groupId == AnyHashable("featuredTop") {
-                        let viewKey = PostboxViewKey.orderedItemList(id: Namespaces.OrderedItemList.CloudFeaturedStickerPacks)
-                        let _ = (controller.context.account.postbox.combinedView(keys: [viewKey])
-                        |> take(1)
-                        |> deliverOnMainQueue).start(next: { [weak self] views in
-                            guard let self, let controller = self.controller, let view = views.views[viewKey] as? OrderedItemListView else {
+                        let _ = (controller.context.engine.data.get(TelegramEngine.EngineData.Item.Collections.FeaturedStickerPacks())
+                        |> deliverOnMainQueue).start(next: { [weak self] featuredStickerPacks in
+                            guard let self, let controller = self.controller else {
                                 return
                             }
-                            for featuredStickerPack in view.items.lazy.map({ $0.contents.get(FeaturedStickerPackItem.self)! }) {
+                            for featuredStickerPack in featuredStickerPacks {
                                 if featuredStickerPack.topItems.contains(where: { $0.file.fileId == file.fileId }) {
                                     controller.pushController(FeaturedStickersScreen(
                                         context: controller.context,
@@ -1354,14 +1364,9 @@ public class StickerPickerScreen: ViewController {
                         return
                     }
                     let context = controller.context
-                    let viewKey = PostboxViewKey.orderedItemList(id: Namespaces.OrderedItemList.CloudFeaturedStickerPacks)
-                    let _ = (context.account.postbox.combinedView(keys: [viewKey])
-                    |> take(1)
-                    |> deliverOnMainQueue).start(next: { views in
-                        guard let view = views.views[viewKey] as? OrderedItemListView else {
-                            return
-                        }
-                        for featuredStickerPack in view.items.lazy.map({ $0.contents.get(FeaturedStickerPackItem.self)! }) {
+                    let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Collections.FeaturedStickerPacks())
+                    |> deliverOnMainQueue).start(next: { featuredStickerPacks in
+                        for featuredStickerPack in featuredStickerPacks {
                             if featuredStickerPack.info.id == collectionId {
                                 let _ = (context.engine.stickers.loadedStickerPack(reference: .id(id: featuredStickerPack.info.id.id, accessHash: featuredStickerPack.info.accessHash), forceActualized: false)
                                 |> mapToSignal { result -> Signal<Void, NoError> in
@@ -1370,7 +1375,7 @@ public class StickerPickerScreen: ViewController {
                                         if installed {
                                             return .complete()
                                         } else {
-                                            return context.engine.stickers.addStickerPackInteractively(info: info._parse(), items: items)
+                                            return context.engine.stickers.addStickerPackInteractively(info: info._parse(), items: items) |> map { _ in return Void() }
                                         }
                                     case .fetching:
                                         break
@@ -1387,7 +1392,7 @@ public class StickerPickerScreen: ViewController {
                         }
                     })
                 },
-                clearGroup: { [weak self] groupId in
+                clearGroup: { [weak self] groupId, sourceView, sourceRect in
                     guard let strongSelf = self, let controller = strongSelf.controller else {
                         return
                     }
@@ -1397,28 +1402,15 @@ public class StickerPickerScreen: ViewController {
                         if controller.forceDark {
                             presentationData = presentationData.withUpdated(theme: defaultDarkColorPresentationTheme)
                         }
-                        let actionSheet = ActionSheetController(theme: ActionSheetControllerTheme(presentationTheme: presentationData.theme, fontSize: presentationData.listsFontSize))
-                        var items: [ActionSheetItem] = []
-                        items.append(ActionSheetButtonItem(title: presentationData.strings.Stickers_ClearRecent, color: .destructive, action: { [weak actionSheet] in
-                            actionSheet?.dismissAnimated()
+                        let contextController = makeEmojiClearGroupContextController(presentationData: presentationData, title: presentationData.strings.Stickers_ClearRecent, sourceView: sourceView, sourceRect: sourceRect, action: {
                             let _ = context.engine.stickers.clearRecentlyUsedStickers().start()
-                        }))
-                        actionSheet.setItemGroups([ActionSheetItemGroup(items: items), ActionSheetItemGroup(items: [
-                            ActionSheetButtonItem(title: presentationData.strings.Common_Cancel, color: .accent, font: .bold, action: { [weak actionSheet] in
-                                actionSheet?.dismissAnimated()
-                            })
-                        ])])
-                        context.sharedContext.mainWindow?.presentInGlobalOverlay(actionSheet)
+                        })
+                        controller.presentInGlobalOverlay(contextController)
                     } else if groupId == AnyHashable("featuredTop") {
-                        let viewKey = PostboxViewKey.orderedItemList(id: Namespaces.OrderedItemList.CloudFeaturedStickerPacks)
-                        let _ = (context.account.postbox.combinedView(keys: [viewKey])
-                        |> take(1)
-                        |> deliverOnMainQueue).start(next: { views in
-                            guard let view = views.views[viewKey] as? OrderedItemListView else {
-                                return
-                            }
+                        let _ = (context.engine.data.get(TelegramEngine.EngineData.Item.Collections.FeaturedStickerPacks())
+                        |> deliverOnMainQueue).start(next: { featuredStickerPacks in
                             var stickerPackIds: [Int64] = []
-                            for featuredStickerPack in view.items.lazy.map({ $0.contents.get(FeaturedStickerPackItem.self)! }) {
+                            for featuredStickerPack in featuredStickerPacks {
                                 stickerPackIds.append(featuredStickerPack.info.id.id)
                             }
                             let _ = ApplicationSpecificNotice.setDismissedTrendingStickerPacks(accountManager: context.sharedContext.accountManager, values: stickerPackIds).start()
@@ -1530,10 +1522,10 @@ public class StickerPickerScreen: ViewController {
                                         fillWithLoadingPlaceholders: true,
                                         items: []
                                     )
-                                ], id: AnyHashable(value.id), version: version, isPreset: true), isSearching: false)
+                                ], id: AnyHashable(value.id), version: version, isPreset: true, canLoadMore: false), isSearching: false)
                                 return
                             }
-                            strongSelf.stickerSearchStateValue = EmojiSearchState(result: EmojiSearchResult(groups: result.items, id: AnyHashable(value.id), version: version, isPreset: true), isSearching: false)
+                            strongSelf.stickerSearchStateValue = EmojiSearchState(result: EmojiSearchResult(groups: result.items, id: AnyHashable(value.id), version: version, isPreset: true, canLoadMore: false), isSearching: false)
                             version += 1
                         }))
                     }
@@ -1581,7 +1573,7 @@ public class StickerPickerScreen: ViewController {
             self.dim.view.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(self.dimTapGesture(_:))))
             
             if let controller = self.controller {
-                controller.navigationBar?.updateBackgroundAlpha(0.0, transition: .immediate)
+                controller.navigationBar?.setBackdropAlpha(0.0, transition: .immediate)
             }
         }
         
@@ -1722,16 +1714,9 @@ public class StickerPickerScreen: ViewController {
                 if isLandscape {
                     self.containerView.layer.cornerRadius = 0.0
                 } else {
-                    self.containerView.layer.cornerRadius = 10.0
+                    self.containerView.layer.cornerRadius = 30.0
                 }
-                
-                if #available(iOS 11.0, *) {
-                    if layout.safeInsets.bottom.isZero {
-                        self.containerView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-                    } else {
-                        self.containerView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
-                    }
-                }
+                self.containerView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
                 
                 if isLandscape {
                     clipFrame = CGRect(origin: CGPoint(), size: layout.size)
@@ -1756,6 +1741,7 @@ public class StickerPickerScreen: ViewController {
             } else {
                 self.dim.backgroundColor = UIColor(rgb: 0x000000, alpha: 0.4)
                 self.containerView.layer.cornerRadius = 10.0
+                self.containerView.layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
                 
                 let verticalInset: CGFloat = 44.0
                 
@@ -1788,6 +1774,9 @@ public class StickerPickerScreen: ViewController {
                             deviceMetrics: layout.deviceMetrics,
                             topInset: controller.isFullscreen ? navigationHeight : 0.0,
                             bottomInset: bottomInset,
+                            // iPhone Duo: the side strip's inset (folded portrait: the sheet rises beside the status
+                            // corner); equal insets keep the full width, as before.
+                            sideInsets: layout.safeInsets.left != layout.safeInsets.right ? UIEdgeInsets(top: 0.0, left: layout.safeInsets.left, bottom: 0.0, right: layout.safeInsets.right) : UIEdgeInsets(),
                             content: content,
                             backgroundColor: self.theme.list.itemBlocksBackgroundColor.withAlphaComponent(0.85),
                             separatorColor: self.theme.rootController.navigationBar.separatorColor,
@@ -2097,6 +2086,10 @@ public class StickerPickerScreen: ViewController {
     public var addReaction: () -> Void = { }
     public var addLink: () -> Void = { }
     public var addWeather: () -> Void = { }
+    public var addImage: () -> Void = { }
+    /// Whether the "Captions" tile is shown: the editor's subject is a video with sound it can transcribe.
+    public var hasCaptions: Bool = false
+    public var addCaptions: () -> Void = { }
     
     public init(context: AccountContext, inputData: Signal<StickerPickerInput, NoError>, forceDark: Bool = false, expanded: Bool = false, defaultToEmoji: Bool = false, hasEmoji: Bool = true, hasGifs: Bool = false, hasInteractiveStickers: Bool = true, weather: Signal<StickerPickerScreen.Weather, NoError> = .single(.none)) {
         self.context = context
@@ -2162,9 +2155,12 @@ public class StickerPickerScreen: ViewController {
     }
         
     public override func containerLayoutUpdated(_ layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
+        // iPhone Duo: the unfolded screen in landscape is regular width but a phone, which shows the phone sheet rather
+        // than the floating panel (every width-class check below then reads compact). Unchanged elsewhere.
+        let layout = layout.forOptionalFloatingPresentation
         self.currentLayout = layout
         super.containerLayoutUpdated(layout, transition: transition)
-        
+
         let navigationHeight: CGFloat = 56.0
         
         self.node.containerLayoutUpdated(layout: layout, navigationHeight: navigationHeight, transition: ComponentTransition(transition))
@@ -2263,6 +2259,8 @@ private final class InteractiveStickerButtonContent: Component {
                         environment: {},
                         containerSize: CGSize(width: 20.0, height: 20.0)
                     )
+                } else if component.iconName == nil {
+                    iconSize = .zero
                 } else {
                     iconSize = self.icon.update(
                         transition: .immediate,
@@ -2286,8 +2284,8 @@ private final class InteractiveStickerButtonContent: Component {
                     containerSize: availableSize
                 )
                 
-                let padding: CGFloat = 7.0
-                let spacing: CGFloat = 4.0
+                let padding: CGFloat = iconSize.width.isZero ? 10.0 : 7.0
+                let spacing: CGFloat = iconSize.width.isZero ? 0.0 : 4.0
                 buttonSize = CGSize(width: padding + iconSize.width + spacing + titleSize.width + padding, height: 34.0)
                 
                 if let view = self.icon.view {
@@ -2378,12 +2376,14 @@ private final class InteractiveReactionButtonContent: Component {
             return PassthroughLayer.self
         }
                 
-        private var icon: ComponentView<Empty>
+        private var outline: ComponentView<Empty>
+        private var heart: ComponentView<Empty>
         
         private var component: InteractiveReactionButtonContent?
     
         override init(frame: CGRect) {
-            self.icon = ComponentView<Empty>()
+            self.outline = ComponentView<Empty>()
+            self.heart = ComponentView<Empty>()
             
             super.init(frame: frame)
             
@@ -2395,23 +2395,41 @@ private final class InteractiveReactionButtonContent: Component {
         }
         
         func update(component: InteractiveReactionButtonContent, availableSize: CGSize, state: EmptyComponentState, environment: Environment<Empty>, transition: ComponentTransition) -> CGSize {
-            let bounds = CGRect(origin: .zero, size: CGSize(width: 54.0, height: 54.0))
-            let iconSize = self.icon.update(
+            let bounds = CGRect(origin: .zero, size: CGSize(width: 52.0, height: 52.0))
+            let outlineSize = self.outline.update(
                 transition: .immediate,
                 component: AnyComponent(BundleIconComponent(
-                    name: "Media Editor/Reaction",
-                    tintColor: nil,
-                    maxSize: CGSize(width: 52.0, height: 52.0)
+                    name: "Stories/ReactionOutline",
+                    tintColor: .white,
+                    maxSize: CGSize(width: 62.0, height: 62.0)
                 )),
                 environment: {},
                 containerSize: availableSize
             )
-            
-            if let view = self.icon.view {
+            let outlineFrame = outlineSize.centered(in: bounds)
+            if let view = self.outline.view {
                 if view.superview == nil {
                     self.addSubview(view)
                 }
-                transition.setFrame(view: view, frame: CGRect(origin: CGPoint(x: 2.0, y: 0.0), size: iconSize))
+                transition.setFrame(view: view, frame: outlineFrame)
+            }
+
+            let heartSize = self.heart.update(
+                transition: .immediate,
+                component: AnyComponent(Text(
+                    text: "❤️",
+                    font: Font.regular(26.0),
+                    color: .white
+                )),
+                environment: {},
+                containerSize: availableSize
+            )
+
+            if let view = self.heart.view {
+                if view.superview == nil {
+                    self.addSubview(view)
+                }
+                transition.setFrame(view: view, frame: heartSize.centered(in: outlineFrame).offsetBy(dx: 1.0 - UIScreenPixel, dy: 1.0))
             }
  
             return bounds.size
@@ -2635,6 +2653,11 @@ final class StoryStickersContentView: UIView, EmojiCustomContentView {
     var reactionAction: () -> Void = {}
     var linkAction: () -> Void = {}
     var weatherAction: () -> Void = {}
+    var imageAction: () -> Void = {}
+    var captionsAction: () -> Void = {}
+    var hasCaptions = false
+    /// Only the Captions tile: the picker of an editor without the story tiles.
+    var isCaptionsOnly = false
         
     private var params: (theme: PresentationTheme, strings: PresentationStrings, useOpaqueTheme: Bool, availableSize: CGSize)?
     
@@ -2813,6 +2836,69 @@ final class StoryStickersContentView: UIView, EmojiCustomContentView {
             )
         )
         
+        if self.hasCaptions {
+            // A fifth tile at two per row makes a third row, and only when there is no weather tile: the block's
+            // height would then change when the weather signal resolves, which the keyboard does not re-lay out
+            // (the reaction button ended up over the first section's header). Three per row keeps two rows either way.
+            maxHorizontalItems = 3
+            items.append(
+                AnyComponentWithIdentity(
+                    id: "captions",
+                    component: AnyComponent(
+                        CameraButton(
+                            content: AnyComponentWithIdentity(
+                                id: "captions",
+                                component: AnyComponent(
+                                    InteractiveStickerButtonContent(
+                                        context: self.context,
+                                        theme: theme,
+                                        title: strings.Story_Editor_Captions_Title,
+                                        iconName: "Media Editor/Captions",
+                                        useOpaqueTheme: useOpaqueTheme,
+                                        tintContainerView: self.tintContainerView
+                                    )
+                                )
+                            ),
+                            action: { [weak self] in
+                                if let self {
+                                    self.captionsAction()
+                                }
+                            })
+                    )
+                )
+            )
+        }
+        
+        if #available(iOS 18.1, *), ImagePlaygroundViewController.isAvailable {
+            maxHorizontalItems = 3
+            items.append(
+                AnyComponentWithIdentity(
+                    id: "image",
+                    component: AnyComponent(
+                        CameraButton(
+                            content: AnyComponentWithIdentity(
+                                id: "image",
+                                component: AnyComponent(
+                                    InteractiveStickerButtonContent(
+                                        context: self.context,
+                                        theme: theme,
+                                        title: strings.MediaEditor_AddGeneratedImage,
+                                        iconName: "Media Editor/AI",
+                                        useOpaqueTheme: useOpaqueTheme,
+                                        tintContainerView: self.tintContainerView
+                                    )
+                                )
+                            ),
+                            action: { [weak self] in
+                                if let self {
+                                    self.imageAction()
+                                }
+                            })
+                    )
+                )
+            )
+        }
+        
         items.append(
             AnyComponentWithIdentity(
                 id: "reaction",
@@ -2832,6 +2918,10 @@ final class StoryStickersContentView: UIView, EmojiCustomContentView {
                 )
             )
         )
+        
+        if self.isCaptionsOnly {
+            items = items.filter { $0.id == AnyHashable("captions") }
+        }
         
         let size = self.container.update(
             transition: transition,
@@ -2855,6 +2945,20 @@ final class StoryStickersContentView: UIView, EmojiCustomContentView {
         }
         
         return CGSize(width: size.width, height: size.height + padding * 2.0 - 12.0)
+    }
+}
+
+private final class StickerPickerClearGroupReferenceContentSource: ContextReferenceContentSource {
+    private let sourceView: UIView
+    private let insets: UIEdgeInsets
+
+    init(sourceView: UIView, insets: UIEdgeInsets) {
+        self.sourceView = sourceView
+        self.insets = insets
+    }
+
+    func transitionInfo() -> ContextControllerReferenceViewInfo? {
+        return ContextControllerReferenceViewInfo(referenceView: self.sourceView, contentAreaInScreenSpace: mainWindowScreenBounds, insets: self.insets)
     }
 }
 

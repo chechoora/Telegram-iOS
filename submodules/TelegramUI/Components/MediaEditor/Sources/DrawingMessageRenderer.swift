@@ -3,7 +3,6 @@ import UIKit
 import AsyncDisplayKit
 import Display
 import SwiftSignalKit
-import Postbox
 import TelegramCore
 import TelegramPresentationData
 import AccountContext
@@ -83,7 +82,7 @@ public final class DrawingWallpaperRenderer {
 public final class DrawingMessageRenderer {
     final class ContainerNode: ASDisplayNode {
         private let context: AccountContext
-        private let messages: [Message]
+        private let messages: [EngineMessage]
         private let isNight: Bool
         private let isOverlay: Bool
         private let isLink: Bool
@@ -96,7 +95,7 @@ public final class DrawingMessageRenderer {
         
         init(
             context: AccountContext,
-            messages: [Message],
+            messages: [EngineMessage],
             isNight: Bool = false,
             isOverlay: Bool = false,
             isLink: Bool = false,
@@ -130,7 +129,7 @@ public final class DrawingMessageRenderer {
                 mockPresentationData = mockPresentationData.withUpdated(theme: darkTheme).withUpdated(chatWallpaper: darkTheme.chat.defaultWallpaper)
             }
             
-            let layout = ContainerViewLayout(size: CGSize(width: 360.0, height: 640.0), metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: .portrait), deviceMetrics: .iPhoneX, intrinsicInsets: .zero, safeInsets: .zero, additionalInsets: .zero, statusBarHeight: 0.0, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false)
+            let layout = ContainerViewLayout(size: CGSize(width: 360.0, height: 640.0), metrics: LayoutMetrics(widthClass: .compact, heightClass: .compact, orientation: .portrait), deviceMetrics: .iPhoneX, intrinsicInsets: .zero, safeInsets: .zero, reservedCorners: .none, division: nil, additionalInsets: .zero, statusBarHeight: 0.0, inputHeight: nil, inputHeightIsInteractivellyChanging: false, inVoiceOver: false, presentedInFormSheet: false)
             let size = self.updateMessagesLayout(layout: layout, presentationData: mockPresentationData)
             let _ = self.updateMessagesLayout(layout: layout, presentationData: mockPresentationData)
             
@@ -218,13 +217,14 @@ public final class DrawingMessageRenderer {
                 mainRadius: presentationData.chatBubbleCorners.mainRadius,
                 auxiliaryRadius: presentationData.chatBubbleCorners.auxiliaryRadius,
                 mergeBubbleCorners: presentationData.chatBubbleCorners.mergeBubbleCorners,
-                hasTails: !self.isLink
+                hasTails: !self.isLink,
+                serifMessageText: presentationData.chatBubbleCorners.serifMessageText
             )
             
             let avatarHeaderItem: ListViewItemHeader?
             if let author = self.messages.first?.author {
-                let avatarPeer: Peer
-                if let peer = self.messages.first!.peers[author.id] {
+                let avatarPeer: EnginePeer
+                if let peer = self.messages.first!.enginePeers[author.id] {
                     avatarPeer = peer
                 } else {
                     avatarPeer = author
@@ -233,7 +233,7 @@ public final class DrawingMessageRenderer {
             } else {
                 avatarHeaderItem = nil
             }
-            let items: [ListViewItem] = [self.context.sharedContext.makeChatMessagePreviewItem(context: self.context, messages: self.messages, theme: theme, strings: presentationData.strings, wallpaper: presentationData.theme.chat.defaultWallpaper, fontSize: presentationData.chatFontSize, chatBubbleCorners: chatBubbleCorners, dateTimeFormat: presentationData.dateTimeFormat, nameOrder: presentationData.nameDisplayOrder, forcedResourceStatus: nil, tapMessage: nil, clickThroughMessage: nil, backgroundNode: nil, availableReactions: nil, accountPeer: nil, isCentered: false, isPreview: true, isStandalone: false)]
+            let items: [ListViewItem] = [self.context.sharedContext.makeChatMessagePreviewItem(context: self.context, messages: self.messages, theme: theme, strings: presentationData.strings, wallpaper: presentationData.theme.chat.defaultWallpaper, fontSize: presentationData.chatFontSize, chatBubbleCorners: chatBubbleCorners, dateTimeFormat: presentationData.dateTimeFormat, nameOrder: presentationData.nameDisplayOrder, forcedResourceStatus: nil, tapMessage: nil, clickThroughMessage: nil, backgroundNode: nil, availableReactions: nil, accountPeer: nil, isCentered: false, isPreview: true, isStandalone: false, rank: nil, rankRole: nil, isGiftMessageComposerPreview: false, activateGiftMessageInput: nil)]
         
             let inset: CGFloat = 16.0
             var leftInset: CGFloat = 37.0
@@ -252,7 +252,7 @@ public final class DrawingMessageRenderer {
                     let itemNode = messageNodes[i]
                     items[i].updateNode(async: { $0() }, node: {
                         return itemNode
-                    }, params: params, previousItem: i == 0 ? nil : items[i - 1], nextItem: i == (items.count - 1) ? nil : items[i + 1], animation: .None, completion: { (layout, apply) in
+                    }, params: params, neighbors: ListViewItemNeighbors(previous: i == 0 ? nil : items[i - 1].neighborDescriptor, next: i == (items.count - 1) ? nil : items[i + 1].neighborDescriptor), animation: .None, completion: { (layout, apply) in
                         let nodeFrame = CGRect(origin: CGPoint(x: 0.0, y: 0.0), size: CGSize(width: containerWidth, height: layout.size.height))
                         
                         itemNode.contentSize = layout.contentSize
@@ -260,16 +260,16 @@ public final class DrawingMessageRenderer {
                         itemNode.frame = nodeFrame
                         itemNode.isUserInteractionEnabled = false
                         
-                        apply(ListViewItemApply(isOnScreen: true))
+                        apply(ListViewItemApply())
                     })
                 }
             } else {
                 var messageNodes: [ListViewItemNode] = []
                 for i in 0 ..< items.count {
                     var itemNode: ListViewItemNode?
-                    items[i].nodeConfiguredForParams(async: { $0() }, params: params, synchronousLoads: true, previousItem: i == 0 ? nil : items[i - 1], nextItem: i == (items.count - 1) ? nil : items[i + 1], completion: { node, apply in
+                    items[i].nodeConfiguredForParams(async: { $0() }, params: params, synchronousLoads: true, neighbors: ListViewItemNeighbors(previous: i == 0 ? nil : items[i - 1].neighborDescriptor, next: i == (items.count - 1) ? nil : items[i + 1].neighborDescriptor), completion: { node, apply in
                         itemNode = node
-                        apply().1(ListViewItemApply(isOnScreen: true))
+                        apply().1(ListViewItemApply())
                     })
                     itemNode!.subnodeTransform = CATransform3DMakeScale(-1.0, 1.0, 1.0)
                     itemNode!.isUserInteractionEnabled = false
@@ -356,15 +356,15 @@ public final class DrawingMessageRenderer {
     }
     
     private let context: AccountContext
-    private let messages: [Message]
-    
+    private let messages: [EngineMessage]
+
     private let dayContainerNode: ContainerNode
     private let nightContainerNode: ContainerNode
     private let overlayContainerNode: ContainerNode
-    
+
     public init(
         context: AccountContext,
-        messages: [Message],
+        messages: [EngineMessage],
         parentView: UIView,
         isLink: Bool = false,
         isGift: Bool = false,

@@ -1,7 +1,7 @@
 import Foundation
 import Postbox
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 import MtProtoKit
 
 
@@ -65,7 +65,17 @@ private func withTakenOperation(postbox: Postbox, peerId: PeerId, tag: PeerOpera
         } |> switchToLatest
 }
 
-func managedLocalizationUpdatesOperations(accountManager: AccountManager<TelegramAccountManagerTypes>, postbox: Postbox, network: Network) -> Signal<Void, NoError> {
+/// On the core path (`stateManager` with the Lean sync core on) the entries go to the outbox's machine, a background pull
+/// (M6b); otherwise each runs here.
+func managedLocalizationUpdatesOperations(accountManager: AccountManager<TelegramAccountManagerTypes>, postbox: Postbox, network: Network, stateManager: AccountStateManager? = nil) -> Signal<Void, NoError> {
+    if let stateManager, stateManager.usesLeanSyncCore {
+        return syncCoreOutboxLoop(postbox: postbox, stateManager: stateManager, tag: .localization, runner: SyncCoreOutboxRunner(pick: .oldest, run: { _, entries, _, attempt in
+            guard let _ = entries.first?.contents as? SynchronizeLocalizationUpdatesOperation else {
+                return .complete()
+            }
+            return synchronizeLocalizationUpdates(accountManager: accountManager, postbox: postbox, network: network, once: attempt)
+        }))
+    }
     return Signal { _ in
         let tag: PeerOperationLogTag = OperationLogTags.SynchronizeLocalizationUpdates
         
@@ -132,15 +142,19 @@ func getLocalization(_ transaction: AccountManagerModifier<TelegramAccountManage
 
 private func parseLangPackDifference(_ difference: Api.LangPackDifference) -> (code: String, fromVersion: Int32, version: Int32, entries: [LocalizationEntry]) {
     switch difference {
-        case let .langPackDifference(code, fromVersion, version, strings):
+        case let .langPackDifference(langPackDifferenceData):
+            let (code, fromVersion, version, strings) = (langPackDifferenceData.langCode, langPackDifferenceData.fromVersion, langPackDifferenceData.version, langPackDifferenceData.strings)
             var entries: [LocalizationEntry] = []
             for string in strings {
                 switch string {
-                    case let .langPackString(key, value):
+                    case let .langPackString(langPackStringData):
+                        let (key, value) = (langPackStringData.key, langPackStringData.value)
                         entries.append(.string(key: key, value: value))
-                    case let .langPackStringPluralized(_, key, zeroValue, oneValue, twoValue, fewValue, manyValue, otherValue):
+                    case let .langPackStringPluralized(langPackStringPluralizedData):
+                        let (key, zeroValue, oneValue, twoValue, fewValue, manyValue, otherValue) = (langPackStringPluralizedData.key, langPackStringPluralizedData.zeroValue, langPackStringPluralizedData.oneValue, langPackStringPluralizedData.twoValue, langPackStringPluralizedData.fewValue, langPackStringPluralizedData.manyValue, langPackStringPluralizedData.otherValue)
                         entries.append(.pluralizedString(key: key, zero: zeroValue, one: oneValue, two: twoValue, few: fewValue, many: manyValue, other: otherValue))
-                    case let .langPackStringDeleted(key):
+                    case let .langPackStringDeleted(langPackStringDeletedData):
+                        let key = langPackStringDeletedData.key
                         entries.append(.string(key: key, value: ""))
                 }
             }
@@ -148,7 +162,7 @@ private func parseLangPackDifference(_ difference: Api.LangPackDifference) -> (c
     }
 }
 
-private func synchronizeLocalizationUpdates(accountManager: AccountManager<TelegramAccountManagerTypes>, postbox: Postbox, network: Network) -> Signal<Void, NoError> {
+private func synchronizeLocalizationUpdates(accountManager: AccountManager<TelegramAccountManagerTypes>, postbox: Postbox, network: Network, once: SyncCoreOutboxAttempt? = nil) -> Signal<Void, NoError> {
     let currentLanguageAndVersion = accountManager.transaction { transaction -> (primary: (code: String, version: Int32), secondary: (code: String, version: Int32)?) in
         let (primary, secondary) = getLocalization(transaction)
         return ((primary.code, primary.version), secondary.flatMap({ ($0.code, $0.version) }))
@@ -158,13 +172,15 @@ private func synchronizeLocalizationUpdates(accountManager: AccountManager<Teleg
     |> castError(SynchronizeLocalizationUpdatesError.self)
     |> mapToSignal { (primary, secondary) -> Signal<Void, SynchronizeLocalizationUpdatesError> in
         var differences: [Signal<Api.LangPackDifference, MTRpcError>] = []
-        differences.append(network.request(Api.functions.langpack.getDifference(langPack: "", langCode: primary.code, fromVersion: primary.version)))
+        // A transient error is asked again with the backoff; a definite answer ends the operation, logged (M6's O-6:
+        // any error, a transient one too, went to `.reset`, which downloads the whole localization and polls again).
+        differences.append(requestRetryingTransientErrors(network.request(Api.functions.langpack.getDifference(langPack: "", langCode: primary.code, fromVersion: primary.version)), once: once, logTag: "SynchronizeLocalizationUpdates", describe: { "langpack.getDifference \(primary.code)" }))
         if let secondary = secondary {
-            differences.append(network.request(Api.functions.langpack.getDifference(langPack: "", langCode: secondary.code, fromVersion: secondary.version)))
+            differences.append(requestRetryingTransientErrors(network.request(Api.functions.langpack.getDifference(langPack: "", langCode: secondary.code, fromVersion: secondary.version)), once: once, logTag: "SynchronizeLocalizationUpdates", describe: { "langpack.getDifference \(secondary.code)" }))
         }
         
         return combineLatest(differences)
-        |> mapError { _ -> SynchronizeLocalizationUpdatesError in return .reset }
+        |> mapError { _ -> SynchronizeLocalizationUpdatesError in return .done }
         |> mapToSignal { differences -> Signal<Void, SynchronizeLocalizationUpdatesError> in
             let parsedDifferences = differences.map(parseLangPackDifference)
             return accountManager.transaction { transaction -> Signal<Void, SynchronizeLocalizationUpdatesError> in
@@ -242,7 +258,8 @@ private func synchronizeLocalizationUpdates(accountManager: AccountManager<Teleg
 func tryApplyingLanguageDifference(transaction: AccountManagerModifier<TelegramAccountManagerTypes>, langCode: String, difference: Api.LangPackDifference) -> Bool {
     let (primary, secondary) = getLocalization(transaction)
     switch difference {
-        case let .langPackDifference(updatedCode, fromVersion, updatedVersion, strings):
+        case let .langPackDifference(langPackDifferenceData):
+            let (updatedCode, fromVersion, updatedVersion, strings) = (langPackDifferenceData.langCode, langPackDifferenceData.fromVersion, langPackDifferenceData.version, langPackDifferenceData.strings)
             var current: (isPrimary: Bool, version: Int32, entries: [LocalizationEntry])?
             if updatedCode == primary.code {
                 current = (true, primary.version, primary.entries)
@@ -259,11 +276,14 @@ func tryApplyingLanguageDifference(transaction: AccountManagerModifier<TelegramA
             
             for string in strings {
                 switch string {
-                    case let .langPackString(key, value):
+                    case let .langPackString(langPackStringData):
+                        let (key, value) = (langPackStringData.key, langPackStringData.value)
                         updatedEntries.append(.string(key: key, value: value))
-                    case let .langPackStringPluralized(_, key, zeroValue, oneValue, twoValue, fewValue, manyValue, otherValue):
+                    case let .langPackStringPluralized(langPackStringPluralizedData):
+                        let (key, zeroValue, oneValue, twoValue, fewValue, manyValue, otherValue) = (langPackStringPluralizedData.key, langPackStringPluralizedData.zeroValue, langPackStringPluralizedData.oneValue, langPackStringPluralizedData.twoValue, langPackStringPluralizedData.fewValue, langPackStringPluralizedData.manyValue, langPackStringPluralizedData.otherValue)
                         updatedEntries.append(.pluralizedString(key: key, zero: zeroValue, one: oneValue, two: twoValue, few: fewValue, many: manyValue, other: otherValue))
-                    case let .langPackStringDeleted(key):
+                    case let .langPackStringDeleted(langPackStringDeletedData):
+                        let key = langPackStringDeletedData.key
                         updatedEntries.append(.string(key: key, value: ""))
                 }
             }

@@ -14,6 +14,7 @@
 "PUSH_MESSAGE_GIF" = "%1$@|sent you a GIF";
 "PUSH_ENCRYPTED_MESSAGE" = "You have a new message%1$@";
 "PUSH_LOCKED_MESSAGE" = "You have a new message%1$@";
+"PUSH_LOCKED_STORY" = "You have a new story%1$@";
 "PUSH_MESSAGE_SCREENSHOT" = "%1$@|took a screenshot!";
 "PUSH_ENCRYPTION_REQUEST" = "New encryption request%1$@";
 "PUSH_ENCRYPTION_ACCEPT" = "Your encryption request was accepted%1$@";
@@ -451,19 +452,7 @@
 "Login.PhoneGenericEmailSubject" = "Telegram iOS error: %@";
 "Login.PhoneGenericEmailBody" = "I'm trying to use my mobile phone number: %1$@\nBut Telegram shows an error. Please help.\n\nError: %2$@\nApp version: %3$@\nOS version: %4$@\nLocale: %5$@\nMNC: %6$@";
 
-
-"Login.PhoneTitle" = "Your Phone";
-"Login.PhonePlaceholder" = "Your phone number";
-"Login.CountryCode" = "Country Code";
-"Login.InvalidCountryCode" = "Invalid Country Code";
-
-"Login.InfoTitle" = "Your Info";
-"Login.InfoAvatarAdd" = "add";
-"Login.InfoAvatarPhoto" = "photo";
-"Login.InfoFirstNamePlaceholder" = "First Name";
-"Login.InfoLastNamePlaceholder" = "Last Name";
-"Login.InfoDeletePhoto" = "Remove Photo";
-"Login.InfoHelp" = "Enter your name and add a profile photo.";
+"Login.PhonePaidEmailSubject" = "Payment Issue";
 
 // Login.SelectCountry
 "Login.SelectCountry.Title" = "Country";
@@ -849,6 +838,7 @@
 
 "Settings.LogoutConfirmationTitle" = "Log out?";
 "Settings.LogoutConfirmationText" = "\nNote that you can seamlessly use Telegram on all your devices at once.\n\nRemember, logging out kills all your Secret Chats.";
+"Settings.LogoutConfirmationTextWithWallets" = "This will cancel all your Secret Chats and **delete wallet backups holding %@**. You will lose access to these funds if you haven't saved their recovery phrases.\n\nYou can use Telegram on all your devices at once and use several accounts in the same app.";
 
 "Login.PadPhoneHelp" = "\nYou can use your main mobile number to log in to Telegram on all devices.\nDon't use your iPad's SIM number here — we'll need to send you an SMS.\n\nIs this number correct?\n{number}";
 "Login.PadPhoneHelpTitle" = "Your Number";
@@ -1664,6 +1654,9 @@
 "Channel.Setup.PublicNoLink" = "Please choose a link for your public channel, so that people can find it in search and share with others.\n\nIf you're not interested, we suggest creating a private channel instead.";
 
 "Channel.Edit.PrivatePublicLinkAlert" = "Please note that if you choose a public link for your channel, anyone will be able to find it in search and join.\n\nDo not create this link if you want your channel to stay private.";
+"Channel.Edit.PrivateConfirmation.Title" = "Make Channel Private?";
+"Channel.Edit.PrivateConfirmation.Text" = "Your channel's public link t.me/%@ will be removed, and this username will become available to anyone. Continue?";
+"Channel.Edit.PrivateConfirmation.Continue" = "Continue";
 
 "Channel.Info.Description" = "description";
 
@@ -2079,6 +2072,7 @@
 "StickerPack.Share" = "Share";
 "StickerPack.Send" = "Send Sticker";
 "StickerPack.AddSticker" = "Add Sticker";
+"StickerPack.RemoveStickerSet" = "Remove Sticker Set";
 
 "StickerPack.RemoveStickerCount_1" = "Remove 1 Sticker";
 "StickerPack.RemoveStickerCount_2" = "Remove 2 Stickers";
@@ -2541,6 +2535,8 @@ Unused sets are archived when you add more.";
 "Call.StatusIncoming" = "Telegram Audio...";
 "Call.IncomingVoiceCall" = "Incoming Voice Call";
 "Call.IncomingVideoCall" = "Incoming Video Call";
+"Call.UnlockToSeeVideoNotification" = "Unlock your phone to see and share video";
+"Call.UnlockToSeeVideoNotificationPad" = "Unlock your iPad to see and share video";
 "Call.StatusRequesting" = "Contacting...";
 "Call.StatusWaiting" = "Waiting...";
 "Call.StatusRinging" = "Ringing...";
@@ -2587,6 +2583,7 @@ Unused sets are archived when you add more.";
 "Call.CallInProgressVoiceChatMessage" = "Finish call with %1$@ and start a voice chat with %2$@?";
 "Call.CallInProgressLiveStreamMessage" = "Finish call with %1$@ and start a live stream with %2$@?";
 "Call.ExternalCallInProgressMessage" = "Please finish the current call first.";
+"Call.SystemStartErrorMessage" = "An error occurred";
 
 "Call.VoiceChatInProgressTitle" = "Voice Chat in Progress";
 "Call.LiveStreamInProgressTitle" = "Live Stream in Progress";
@@ -2603,6 +2600,7 @@ Unused sets are archived when you add more.";
 "NetworkUsageSettings.CallDataSection" = "CALLS";
 
 "Call.PrivacyErrorMessage" = "Sorry, %@ doesn't accept calls.";
+"Call.PrivacyErrorMessageMultiple" = "Sorry, %@ don't accept calls.";
 
 "Notification.CallBack" = "Call Back";
 
@@ -2612,6 +2610,7 @@ Unused sets are archived when you add more.";
 
 "Call.PhoneCallInProgressMessage" = "You can’t place a Telegram call if you’re already on a phone call.";
 "Call.RecordingDisabledMessage" = "Please end your call before recording a voice message.";
+"Call.VideoMessageRecordingDisabledMessage" = "Please end your call before recording a video message.";
 
 "Call.EmojiDescription" = "If these emoji are the same on %@'s screen, this call is 100%% secure.";
 
@@ -2672,6 +2671,8 @@ Unused sets are archived when you add more.";
 "Channel.EditAdmin.PermissionInviteViaLink" = "Invite Users via Link";
 "Channel.EditAdmin.PermissionPinMessages" = "Pin Messages";
 "Channel.EditAdmin.PermissionAddAdmins" = "Add New Admins";
+"Channel.EditAdmin.PermissionProcessJoinRequests" = "Process Join Requests";
+"Channel.EditAdmin.PermissionProcessJoinRequestsInfo" = "Allow this bot to approve new members using its own interfaces, such as captchas.";
 
 "Channel.EditAdmin.PermissinAddAdminOn" = "This Admin will be able to add new admins with the same (or more limited) permissions.";
 "Channel.EditAdmin.PermissinAddAdminOff" = "This Admin will not be able to add new admins.";
@@ -2718,6 +2719,7 @@ Unused sets are archived when you add more.";
 "Channel.AdminLog.AddMembers" = "Add Members";
 "Channel.AdminLog.SendPolls" = "Send Polls";
 "Channel.AdminLog.ManageTopics" = "Manage Topics";
+"Channel.AdminLog.SendReactions" = "Send Reactions";
 
 "Channel.AdminLog.CanChangeInfo" = "Change Info";
 "Channel.AdminLog.CanSendMessages" = "Post Messages";
@@ -2884,6 +2886,13 @@ Unused sets are archived when you add more.";
 "Call.ReportSend" = "Send";
 
 "Channel.EditAdmin.CannotEdit" = "You cannot edit the rights of this admin.";
+"Channel.EditAdmin.GuardBotEnableMembersText" = "New members will now need approval from **%@** before they can send messages in this group";
+"Channel.EditAdmin.GuardBotEnableSubscribersText" = "New subscribers will now need approval from **%@** before they can join this channel";
+"Channel.EditAdmin.GuardBotEnable" = "Enable";
+"Channel.EditAdmin.GuardBotReplaceTitle" = "Replace Bot";
+"Channel.EditAdmin.GuardBotReplaceText" = "**%@** is currently processing join requests. Switch to **%@** instead?";
+"Channel.EditAdmin.GuardBotReplaceKeep" = "Keep %@";
+"Channel.EditAdmin.GuardBotReplaceUse" = "Use %@";
 "Call.RateCall" = "Rate This Call";
 "Call.ShareStats" = "Share Statistics";
 
@@ -3259,6 +3268,7 @@ Unused sets are archived when you add more.";
 "AuthSessions.LoggedIn" = "Websites";
 "AuthSessions.LogOutApplications" = "Disconnect All Websites";
 "AuthSessions.LogOutApplicationsHelp" = "You can log in on websites that support signing in with Telegram.";
+"AuthSessions.LogOutApplicationsText" = "Are you sure you want to disconnect all websites where you logged in with Telegram?";
 "AuthSessions.LoggedInWithTelegram" = "CONNECTED WEBSITES";
 "AuthSessions.LogOut" = "Disconnect";
 "AuthSessions.Message" = "You allowed this bot to message you when you logged in on %@.";
@@ -3292,10 +3302,12 @@ Unused sets are archived when you add more.";
 "SocksProxySetup.ProxyStatusUnavailable" = "unavailable";
 "SocksProxySetup.ProxyStatusConnecting" = "connecting";
 "SocksProxySetup.ProxyStatusConnected" = "connected";
+"SocksProxySetup.ProxyStatusNotTested" = "not tested";
 
 "SocksProxySetup.ProxyType" = "TYPE";
 "SocksProxySetup.ProxySocks5" = "SOCKS5";
 "SocksProxySetup.ProxyTelegram" = "MTProto";
+"SocksProxySetup.ProxyWeb" = "WEB";
 "SocksProxySetup.HostnamePlaceholder" = "Server";
 "SocksProxySetup.PortPlaceholder" = "Port";
 "SocksProxySetup.UsernamePlaceholder" = "Username";
@@ -3998,6 +4010,9 @@ Unused sets are archived when you add more.";
 
 "Conversation.UnsupportedMediaPlaceholder" = "This message is not supported on your version of Telegram. Please update to the latest version.";
 "Conversation.UpdateTelegram" = "UPDATE TELEGRAM";
+"Conversation.UnsupportedMedia.Title" = "Unsupported message";
+"Conversation.UnsupportedMedia.Text" = "Update Telegram to view this message";
+"Conversation.UnsupportedMedia.Action" = "Update";
 
 "Cache.LowDiskSpaceText" = "Your phone has run out of available storage. Please free some space to download or upload media.";
 
@@ -4595,6 +4610,7 @@ Sorry for the inconvenience.";
 "Conversation.BlockUser" = "Block User";
 "Conversation.ShareMyPhoneNumber" = "Share My Phone Number";
 "Conversation.ShareMyPhoneNumberConfirmation" = "Are you sure you want to share your phone number %1$@ with %2$@?";
+"Conversation.ShareMyPhoneNumberConfirmation.Action" = "Share";
 "Conversation.AddToContacts" = "Add to Contacts";
 "Conversation.AddNameToContacts" = "Add %@ to Contacts";
 
@@ -4733,6 +4749,8 @@ Sorry for the inconvenience.";
 "Conversation.SendMessage.ScheduleMessage" = "Schedule Message";
 
 "Appearance.ThemeCarouselTintedNight" = "Tinted Night";
+"Appearance.ThemeCarouselNeutral" = "Neutral";
+"Appearance.ThemeCarouselNeutralNight" = "Neutral Night";
 "Appearance.ThemeCarouselNewNight" = "Night";
 
 "Channel.AdminLog.MessageRankName" = "changed custom title for %1$@:\n%2$@";
@@ -4741,6 +4759,7 @@ Sorry for the inconvenience.";
 
 "VoiceOver.Editing.ClearText" = "Clear text";
 "VoiceOver.Recording.StopAndPreview" = "Stop and preview";
+"VoiceOver.Recording.RecordMore" = "Record More";
 "VoiceOver.Media.PlaybackRate" = "Playback rate";
 "VoiceOver.Media.PlaybackRateNormal" = "Normal";
 "VoiceOver.Media.PlaybackRateFast" = "Fast";
@@ -4748,6 +4767,24 @@ Sorry for the inconvenience.";
 "VoiceOver.Media.PlaybackStop" = "Stop playback";
 "VoiceOver.Media.PlaybackPlay" = "Play";
 "VoiceOver.Media.PlaybackPause" = "Pause";
+"VoiceOver.Media.PreviousTrack" = "Previous Track";
+"VoiceOver.Media.NextTrack" = "Next Track";
+"VoiceOver.Media.PlaybackOrder" = "Order";
+"VoiceOver.Media.PlaybackOrderRegular" = "In Order";
+"VoiceOver.Media.PlaybackOrderReversed" = "Reverse Order";
+"VoiceOver.Media.PlaybackOrderShuffle" = "Shuffle";
+"VoiceOver.Media.Repeat" = "Repeat";
+"VoiceOver.Media.RepeatAll" = "All";
+"VoiceOver.Media.RepeatOne" = "One";
+"VoiceOver.Map.MapType" = "Map Type";
+"VoiceOver.Map.ShowMyLocation" = "Show My Location";
+"VoiceOver.DatePicker.Date" = "Date";
+"VoiceOver.DatePicker.PreviousMonth" = "Previous Month";
+"VoiceOver.DatePicker.NextMonth" = "Next Month";
+"VoiceOver.Call.Rating_1" = "%@ Star";
+"VoiceOver.Call.Rating_any" = "%@ Stars";
+"VoiceOver.Wallpaper.PatternNumber" = "Pattern %@";
+"VoiceOver.Wallpaper.WallpaperNumber" = "Wallpaper %@";
 "VoiceOver.Navigation.Compose" = "Compose";
 "VoiceOver.Navigation.Search" = "Search";
 "VoiceOver.Navigation.ProxySettings" = "Proxy settings";
@@ -4868,12 +4905,9 @@ Sorry for the inconvenience.";
 
 "Conversation.SendMessage.SetReminder" = "Set a Reminder";
 
-"Conversation.SelectedMessages_1" = "%@ Selected";
-"Conversation.SelectedMessages_2" = "%@ Selected";
-"Conversation.SelectedMessages_3_10" = "%@ Selected";
-"Conversation.SelectedMessages_any" = "%@ Selected";
-"Conversation.SelectedMessages_many" = "%@ Selected";
-"Conversation.SelectedMessages_0" = "%@ Selected";
+"Conversation.SelectedMessagesFormat_1" = "{} Selected";
+"Conversation.SelectedMessagesFormat_any" = "{} Selected";
+
 
 "AccentColor.Title" = "Accent Color";
 
@@ -5120,6 +5154,8 @@ Sorry for the inconvenience.";
 "Appearance.TextSize.Title" = "Text Size";
 "Appearance.TextSize.UseSystem" = "User System Text Size";
 "Appearance.TextSize.Apply" = "Set";
+"Appearance.TextSize.FontDefault" = "Default";
+"Appearance.TextSize.FontSerif" = "New York";
 
 "Shortcut.SwitchAccount" = "Switch Account";
 
@@ -5306,6 +5342,18 @@ Sorry for the inconvenience.";
 "PeerInfo.AddToContacts" = "Add to Contacts";
 
 "PeerInfo.BioExpand" = "more";
+"PeerInfo.HiddenCommunityStatus" = "Hidden • %@";
+"PeerInfo.Community_1" = "Community with %@ chat";
+"PeerInfo.Community_any" = "Community with %@ chats";
+"PeerInfo.Community.RemoveBot" = "Remove Bot from Community";
+"PeerInfo.Community.AddBot" = "Add Bot to a Community";
+"PeerInfo.Community.BotInfo" = "Make your bot part of a community with multiple related chats";
+"PeerInfo.Community.RemoveChannel" = "Remove Channel from Community";
+"PeerInfo.Community.AddChannel" = "Add Channel to a Community";
+"PeerInfo.Community.ChannelInfo" = "Make your channel part of a community with multiple related chats";
+"PeerInfo.Community.RemoveGroup" = "Remove Group from Community";
+"PeerInfo.Community.AddGroup" = "Add Group to a Community";
+"PeerInfo.Community.GroupInfo" = "Make your group part of a community with multiple related chats";
 
 "External.OpenIn" = "Open in %@";
 
@@ -5955,6 +6003,18 @@ Sorry for the inconvenience.";
 "VoiceOver.Common.SwitchHint" = "Double Tap To Toggle";
 "VoiceOver.Common.On" = "On";
 "VoiceOver.Common.Off" = "Off";
+"VoiceOver.Common.SectionIndex" = "Section Index";
+"VoiceOver.QrCodeScan.Flashlight" = "Flashlight";
+"VoiceOver.Common.ColorNumber" = "Color %@";
+"VoiceOver.Common.NoColor" = "No Color";
+"VoiceOver.Common.Page" = "Page";
+"VoiceOver.Common.Expand" = "Expand";
+"VoiceOver.Common.Collapse" = "Collapse";
+"VoiceOver.Common.Add" = "Add";
+"VoiceOver.Common.MoveUp" = "Move Up";
+"VoiceOver.Common.MoveDown" = "Move Down";
+
+"VoiceOver.TabBar.AttentionRequired" = "Attention required";
 
 "VoiceOver.Chat.MessagesSelected_0" = "%@ messages selected";
 "VoiceOver.Chat.MessagesSelected_1" = "%@ message selected";
@@ -5976,6 +6036,8 @@ Sorry for the inconvenience.";
 
 "Conversation.VoiceChatMediaRecordingRestricted" = "You can't record voice and video messages during a voice chat.";
 "Conversation.LiveStreamMediaRecordingRestricted" = "You can't record voice and video messages during a live stream.";
+"Conversation.VoiceChatVideoMessageRecordingRestricted" = "You can't record video messages during a voice chat.";
+"Conversation.LiveStreamVideoMessageRecordingRestricted" = "You can't record video messages during a live stream.";
 
 "CallList.ActiveVoiceChatsHeader" = "ACTIVE VOICE CHATS";
 "CallList.RecentCallsHeader" = "RECENT CALLS";
@@ -6209,6 +6271,17 @@ Sorry for the inconvenience.";
 "VoiceOver.ChatList.MessageFrom" = "From: %@";
 "VoiceOver.ChatList.MessageRead" = "Read";
 "VoiceOver.ChatList.MessageEmpty" = "Empty";
+"VoiceOver.ChatList.Pinned" = "Pinned";
+"VoiceOver.ChatList.Muted" = "Muted";
+"VoiceOver.ChatList.UnreadMentions" = "Unread mentions";
+"VoiceOver.ChatList.UnreadReactions" = "Unread reactions";
+"VoiceOver.Chat.GoToBottom" = "Go to bottom";
+"VoiceOver.Chat.NextResult" = "Next result";
+"VoiceOver.Chat.PreviousResult" = "Previous result";
+"VoiceOver.Chat.NextMention" = "Next mention";
+"VoiceOver.Chat.NextReaction" = "Next reaction";
+"VoiceOver.Chat.NextPollVote" = "Next poll vote";
+"VoiceOver.ChatList.ShowStoriesHint" = "Double tap to show stories";
 
 "VoiceOver.Chat.Profile" = "Profile";
 "VoiceOver.Chat.GroupInfo" = "Group Info";
@@ -7033,6 +7106,9 @@ Sorry for the inconvenience.";
 "InviteLink.Create.RequestApprovalOffInfoChannel" = "New users will be able to join the channel without being approved by the admins.";
 "InviteLink.Create.RequestApprovalOnInfoGroup" = "New users will be able to join the group only after having been approved by the admins.";
 "InviteLink.Create.RequestApprovalOnInfoChannel" = "New users will be able to join the channel only after having been approved by the admins.";
+"InviteLink.Create.RequestApprovalInfo" = "Request admin approval for people joining through this link.";
+"InviteLink.Create.RequestApprovalPublicGroupUnavailable" = "This option is unavailable because anyone can join and send messages through the public group link.";
+"InviteLink.ApprovalRequired" = "approval required";
 
 "InviteLink.Create.LinkNameTitle" = "Link Name";
 "InviteLink.Create.LinkName" = "Link Name (Optional)";
@@ -7099,6 +7175,7 @@ Sorry for the inconvenience.";
 "Channel.AdminLog.JoinedViaRequest" = "%1$@ joined via invite link %2$@, approved by %3$@";
 
 "Appearance.NightTheme" = "Night Mode";
+"Appearance.BubbleMode" = "Bubble Mode";
 
 "Map.ETADays_0" = "%@ days";
 "Map.ETADays_1" = "%@ day";
@@ -7202,6 +7279,9 @@ Sorry for the inconvenience.";
 "VoiceChat.DiscussionGroup" = "discussion group";
 
 "Group.Edit.PrivatePublicLinkAlert" = "Please note that if you choose a public link for your group, anyone will be able to find it in search and join.\n\nDo not create this link if you want your group to stay private.";
+"Group.Edit.PrivateConfirmation.Title" = "Make Group Private?";
+"Group.Edit.PrivateConfirmation.Text" = "Your group's public link t.me/%@ will be removed, and this username will become available to anyone. Continue?";
+"Group.Edit.PrivateConfirmation.Continue" = "Continue";
 
 "Conversation.CopyProtectionInfoGroup" = "Admins restricted members to copy or forward content from this group.";
 "Conversation.CopyProtectionInfoChannel" = "Copying and forwarding is not allowed in this channel.";
@@ -7619,6 +7699,18 @@ Sorry for the inconvenience.";
 
 "Group.Setup.ApproveNewMembers" = "Approve New Members";
 "Group.Setup.ApproveNewMembersInfo" = "Turn this on if you want users to be able to send messages only after they are approved by an admin.";
+"Group.Setup.ApproveNewMembersManagedBy" = "Managed by %@";
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksTitle" = "Apply to existing invite links?";
+
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksText.Links_1" = "%@ existing invite link";
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksText.Links_any" = "%@ existing invite links";
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksText.EnableGroup" = "Also enable **Approve New Members** for **%@** in this group?";
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksText.DisableGroup" = "Also disable **Approve New Members** for **%@** in this group?";
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksText.EnableChannel" = "Also enable **Approve New Subscribers** for **%@** in this group?";
+"Group.Setup.ApproveNewMembersApplyToExistingInviteLinksText.DisableChannel" = "Also disable **Approve New Subscribers** for **%@** in this group?";
+
+"Channel.Setup.ApproveNewSubscribers" = "Approve New Subscribers";
+"Channel.Setup.ApproveNewSubscribersInfo" = "Turn this on if you want users to be able to join only after they are approved by an admin.";
 
 "Gallery.GifSaved" = "GIF Saved";
 
@@ -7632,6 +7724,7 @@ Sorry for the inconvenience.";
 
 "Share.UploadProgress" = "Uploading • %d%";
 "Share.UploadDone" = "Done";
+"Share.Sending" = "Sending";
 
 "StickerPack.Share" = "Share Stickers";
 "StickerPack.CopyLink" = "Copy Link";
@@ -7814,6 +7907,9 @@ Sorry for the inconvenience.";
 "Chat.AudioTranscriptionFeedbackTip" = "Thank you for your feedback.";
 "Message.AudioTranscription.ErrorEmpty" = "No speech detected";
 "Message.AudioTranscription.ErrorTooLong" = "This voice message is too long to transcribe";
+"Message.AudioTranscription.ErrorLanguage" = "%@ can't be transcribed on this phone yet.";
+"Message.AudioTranscription.ErrorLanguageUnknown" = "This language can't be transcribed on this phone yet.";
+"Message.AudioTranscription.ErrorOnDevice" = "Couldn't transcribe this on your phone.";
 
 "WebApp.SelectChat" = "Select Chat";
 
@@ -7822,6 +7918,8 @@ Sorry for the inconvenience.";
 "Premium.Purchase.ErrorNotAllowed" = "The device is not not allowed to make the payment.";
 "Premium.Purchase.ErrorCantMakePayments" = "In-app purchases are not allowed on this device.";
 "Premium.Purchase.ErrorTryLater" = "An error occurred. Please try again.";
+"Premium.Purchase.Pending" = "Purchase Pending";
+"Premium.Purchase.PendingInfo" = "Your purchase is awaiting confirmation. You can leave this screen. Premium will activate when the purchase is confirmed.";
 
 "Premium.Restore.Success" = "Done";
 "Premium.Restore.ErrorUnknown" = "An error occurred. Please try again.";
@@ -8289,6 +8387,7 @@ Sorry for the inconvenience.";
 "Chat.EmptyTopicPlaceholder.Text" = "Send the first message to\nstart this topic.";
 
 "Chat.Message.TopicAuthorBadge" = "Topic Author";
+"Chat.RichText.ShowMore" = "Show more";
 
 "Chat.PanelRestartTopic" = "Restart Topic";
 "Chat.PanelTopicClosedText" = "The topic is closed by admin";
@@ -8652,6 +8751,7 @@ Sorry for the inconvenience.";
 
 "StorageManagement.AutoremoveSpaceDescription" = "If your cache size exceeds this limit, the oldest media will be deleted.";
 
+"StorageManagement.ClearConfirmationTitle" = "Clear Cache";
 "StorageManagement.ClearConfirmationText" = "Media and documents will stay in the cloud and can be re-downloaded if you need them again.";
 
 "StorageManagement.TabChats" = "Chats";
@@ -8786,6 +8886,7 @@ Sorry for the inconvenience.";
 "Premium.CurrentPlan" = "your current plan";
 "Premium.UpgradeFor" = "Upgrade for %@ / month";
 "Premium.UpgradeForAnnual" = "Upgrade for %@ / year";
+"Premium.UpgradeForBiannual" = "Upgrade for %@ / 2 years";
 
 "ChatList.PremiumAnnualDiscountTitle" = "Telegram Premium with a discount of %@";
 "ChatList.PremiumAnnualDiscountText" = "Sign up for the annual payment plan for Telegram Premium now to get the discount.";
@@ -8962,6 +9063,15 @@ Sorry for the inconvenience.";
 "Gallery.VoiceOver.Edit" = "Edit";
 "Gallery.VoiceOver.Stickers" = "Stickers";
 "Gallery.VoiceOver.PictureInPicture" = "Picture-in-Picture";
+"VoiceOver.Gallery.VideoSettings" = "Video Settings";
+"VoiceOver.Gallery.TextRecognition" = "Recognize Text";
+"VoiceOver.Gallery.SeekBackward" = "Back 15 Seconds";
+"VoiceOver.Gallery.SeekForward" = "Forward 15 Seconds";
+"VoiceOver.Gallery.PlaybackPosition" = "Playback position";
+"VoiceOver.Browser.Forward" = "Forward";
+"VoiceOver.Browser.PreviousResult" = "Previous Result";
+"VoiceOver.Browser.NextResult" = "Next Result";
+"VoiceOver.EmojiPicker.None" = "None";
 
 "Appearance.VoiceOver.Theme" = "%@ Theme";
 
@@ -9649,6 +9759,18 @@ Sorry for the inconvenience.";
 
 "Story.Editor.Next" = "Next";
 "Story.Editor.Done" = "Done";
+
+"Story.Editor.MediaUnavailable" = "This media isn't stored on your device and couldn't be downloaded from iCloud. Check your connection and try again.";
+"Story.Editor.MediaUnavailableSomeSkipped" = "Some media isn't stored on your device and couldn't be downloaded from iCloud. Only the available items will be posted.";
+"Story.Editor.DownloadingMedia" = "Downloading from iCloud...";
+
+"Story.Editor.Captions.Title" = "Captions";
+"Story.Editor.Captions.Transcribing" = "Transcribing audio…";
+"Story.Editor.Captions.Downloading" = "Downloading…";
+"Story.Editor.Captions.NoSpeech" = "No speech detected";
+"Story.Editor.Captions.UnsupportedLanguage" = "Captions aren't available for this language";
+"Story.Editor.Captions.EditHint" = "Tap a word to edit";
+"Story.Editor.Captions.Clear" = "Clear";
 
 "Story.Editor.DraftDiscardMedia" = "Discard Media?";
 "Story.Editor.DraftDiscardDraft" = "Discard Draft?";
@@ -11770,10 +11892,10 @@ Sorry for the inconvenience.";
 "Monetization.Intro.Bot.Ads.Text" = "Telegram can display ads in your bot.";
 
 "Monetization.Intro.Split.Title" = "50:50 Revenue Split";
-"Monetization.Intro.Split.Text" = "You receive 50% of the ad revenue in TON.";
+"Monetization.Intro.Split.Text" = "You receive 50% of the ad revenue in GRAM.";
 
 "Monetization.Intro.Withdrawal.Title" = "Flexible Withdrawals";
-"Monetization.Intro.Withdrawal.Text" = "You can withdraw your TON any time.";
+"Monetization.Intro.Withdrawal.Text" = "You can withdraw your GRAM any time.";
 
 "Monetization.Intro.Info.Title" = "What's #TON?";
 "Monetization.Intro.Info.Text" = "TON is a blockchain platform and cryptocurrency that Telegram uses for its high speed and commissions on transactions. [Learn More >]()";
@@ -11806,6 +11928,15 @@ Sorry for the inconvenience.";
 "AdsInfo.Launch.Text_URL" = "https://promote.telegram.org";
 
 "AdsInfo.Understood" = "Understood";
+
+"AdsInfo.Feed.Title" = "Telegram Ads";
+"AdsInfo.Feed.Private.Title" = "Private";
+"AdsInfo.Feed.Private.Text" = "Your messages and contact lists are never used for ads. More in our [Privacy Policy]().";
+"AdsInfo.Feed.Powerful.Title" = "Powerful";
+"AdsInfo.Feed.Powerful.Text" = "Reach relevant audiences based on channel topics and public search terms.";
+"AdsInfo.Feed.Launch.Title" = "Easy to Launch";
+"AdsInfo.Feed.Launch.Text" = "Anyone can launch ads — even with minimal budgets.";
+"AdsInfo.Feed.LaunchButton" = "Launch Your Ad";
 
 "Chat.ContextMenu.AboutAd" = "About This Ad";
 "Chat.ContextMenu.ReportAd" = "Report Ad";
@@ -12485,10 +12616,10 @@ Sorry for the inconvenience.";
 
 "Monetization.StarsRevenueTitle" = "REVENUE";
 
-"Monetization.TonBalanceTitle" = "TON BALANCE";
+"Monetization.TonBalanceTitle" = "GRAM BALANCE";
 "Monetization.StarsBalanceTitle" = "STARS BALANCE";
 
-"Monetization.TonTransactions" = "TON Transactions";
+"Monetization.TonTransactions" = "GRAM Transactions";
 "Monetization.StarsTransactions" = "Stars Transactions";
 
 "Monetization.BalanceStarsWithdraw" = "Withdraw via Fragment";
@@ -12574,9 +12705,9 @@ Sorry for the inconvenience.";
 
 "WebBrowser.Telegram" = "Telegram";
 
-"Monetization.Proceeds.Ton.Info" = "TON from your total balance can be used for ads or withdrawn as rewards 3 days after they are earned.";
+"Monetization.Proceeds.Ton.Info" = "GRAM from your total balance can be used for ads or withdrawn as rewards 3 days after they are earned.";
 "Monetization.Proceeds.Stars.Info" = "Stars from your total balance can be used for ads or withdrawn as rewards 21 days after they are earned.";
-"Monetization.Proceeds.TonAndStars.Info" = "Stars and TON from your total balance can be used for ads or withdrawn as rewards 21 and 3 days respectively after they are earned.";
+"Monetization.Proceeds.TonAndStars.Info" = "Stars and GRAM from your total balance can be used for ads or withdrawn as rewards 21 and 3 days respectively after they are earned.";
 
 "Stars.Transaction.FragmentUnknown_URL" = "https://fragment.com/stars";
 "Conversation.StatusBotSubscribers_1" = "1 user";
@@ -12848,7 +12979,7 @@ Sorry for the inconvenience.";
 "SendStarReactions.TermsOfServiceFooter" = "By sending Stars you agree to the [Terms of Service](https://telegram.org/tos/stars)";
 
 "PeerInfo.AllowedReactions.StarReactions" = "Enable Paid Reactions";
-"PeerInfo.AllowedReactions.StarReactionsFooter" = "Switch this on to let your subscribers set paid reactions with Telegram Stars, which you will be able to withdraw later as TON. [Learn More >](https://telegram.org/privacy)";
+"PeerInfo.AllowedReactions.StarReactionsFooter" = "Switch this on to let your subscribers set paid reactions with Telegram Stars, which you will be able to withdraw later as GRAM. [Learn More >](https://telegram.org/privacy)";
 
 "Chat.ToastStarsSent.Title_1" = "Star sent!";
 "Chat.ToastStarsSent.Title_any" = "Stars sent!";
@@ -12899,7 +13030,7 @@ Sorry for the inconvenience.";
 "Stars.Transaction.Giveaway.Stars_1" = "%@ Star";
 "Stars.Transaction.Giveaway.Stars_any" = "%@ Stars";
 
-"Stats.RevenueInTon" = "Revenue in TON";
+"Stats.RevenueInTon" = "Revenue in GRAM";
 "Stats.RevenueInStars" = "Revenue in Stars";
 "Stats.RevenueInUsd" = "Revenue in USD";
 
@@ -13180,7 +13311,7 @@ Sorry for the inconvenience.";
 
 "Resolve.ChannelErrorNotFound" = "Sorry, this channel doesn't seem to exist.";
 
-"Stats.TonBotRevenue.Title" = "TON Balance";
+"Stats.TonBotRevenue.Title" = "GRAM Balance";
 
 "PeerInfo.BotBalance.Title" = "BALANCE";
 "PeerInfo.BotBalance.Ton" = "Ton";
@@ -13268,6 +13399,8 @@ Sorry for the inconvenience.";
 "PeerInfo.Permissions.EmojiStatus" = "Emoji Status";
 "PeerInfo.Permissions.Geolocation" = "Geolocation";
 "PeerInfo.Permissions.Biometry" = "Biometry";
+"PeerInfo.Permissions.Camera" = "Camera";
+"PeerInfo.Permissions.Microphone" = "Microphone";
 
 "Stars.Transaction.Subscription" = "Subscription";
 "Stars.Transaction.Subscription.Bot" = "Bot";
@@ -13301,6 +13434,13 @@ Sorry for the inconvenience.";
 "WebApp.LocationPermission.Succeed" = "**%@** can now have access to your location.";
 "WebApp.LocationPermission.Undo" = "Undo";
 
+"WebApp.CameraPermission.Text" = "**%1$@** requests access to your **camera**. You will be able to revoke this access in the profile page of **%2$@**.";
+"WebApp.CameraPermission.Succeed" = "**%@** can now have access to your camera.";
+"WebApp.MicrophonePermission.Text" = "**%1$@** requests access to your **microphone**. You will be able to revoke this access in the profile page of **%2$@**.";
+"WebApp.MicrophonePermission.Succeed" = "**%@** can now have access to your microphone.";
+"WebApp.CameraMicrophonePermission.Text" = "**%1$@** requests access to your **camera** and **microphone**. You will be able to revoke this access in the profile page of **%2$@**.";
+"WebApp.CameraMicrophonePermission.Succeed" = "**%@** can now have access to your camera and microphone.";
+
 "WebApp.Download.Photo" = "Download Photo";
 "WebApp.Download.Video" = "Download Video";
 "WebApp.Download.Document" = "Download Document";
@@ -13332,6 +13472,8 @@ Sorry for the inconvenience.";
 "Camera.CollageDelete" = "Delete";
 "Camera.CollageManagementTooltip" = "Tap a tile to delete or reorder it.";
 "Camera.CollageReorderingInfo" = "Hold and drag tiles to reorder them.";
+"Camera.CollageReorderHint" = "Hold and drag tiles to reorder them";
+"Camera.CollageRemoveHint" = "Tap to remove grid";
 
 "MediaPicker.InvertCaptionTooltip" = "Tap here to move caption up.";
 "MediaPicker.InvertCaption.Updated.Up.Title" = "Caption moved up";
@@ -13780,6 +13922,7 @@ Sorry for the inconvenience.";
 "PeerInfo.Gifts.Unlimited" = "Unlimited";
 "PeerInfo.Gifts.Limited" = "Limited";
 "PeerInfo.Gifts.Unique" = "Unique";
+"PeerInfo.Gifts.OnSale" = "On Sale";
 "PeerInfo.Gifts.Displayed" = "Displayed";
 "PeerInfo.Gifts.Hidden" = "Hidden";
 
@@ -14077,6 +14220,7 @@ Sorry for the inconvenience.";
 "Privacy.Gifts.AcceptedTypes.Unlimited" = "Unlimited";
 "Privacy.Gifts.AcceptedTypes.Limited" = "Limited-Edition";
 "Privacy.Gifts.AcceptedTypes.Unique" = "Unique";
+"Privacy.Gifts.AcceptedTypes.Channel" = "From Channels";
 "Privacy.Gifts.AcceptedTypes.Premium" = "Premium Subscriptions";
 "Privacy.Gifts.AcceptedTypes.Info" = "Choose the types of gifts that you allow others to send you.";
 
@@ -14154,6 +14298,7 @@ Sorry for the inconvenience.";
 "NewCall.VideoOption" = "Call with video enabled";
 "NewCall.ActionCallSingle" = "Call %@";
 "NewCall.ActionCallMultiple" = "Call";
+"NewCall.ParticipantLimitAlert" = "A call can have up to %@ participants.";
 
 "Chat.ToastCallLinkExpired.Text" = "This link is no longer active";
 
@@ -14372,6 +14517,7 @@ Sorry for the inconvenience.";
 "PeerInfo.Topics.DisplayAsInfo" = "Choose how topics appear for all members.";
 "PeerInfo.Topics.Tabs" = "Tabs";
 "PeerInfo.Topics.List" = "List";
+"PeerInfo.Topics.Sidebar" = "Sidebar";
 
 "PeerInfo.OptionTopics.Enabled" = "Enabled";
 "PeerInfo.OptionTopics.Disabled" = "Disabled";
@@ -14526,8 +14672,8 @@ Sorry for the inconvenience.";
 
 "Chat.PostApproval.DetailStatus.StarsAmount_1" = "# Star";
 "Chat.PostApproval.DetailStatus.StarsAmount_any" = "# Stars";
-"Chat.PostApproval.DetailStatus.TonAmount_1" = "# TON";
-"Chat.PostApproval.DetailStatus.TonAmount_any" = "# TON";
+"Chat.PostApproval.DetailStatus.TonAmount_1" = "# GRAM";
+"Chat.PostApproval.DetailStatus.TonAmount_any" = "# GRAM";
 
 "Chat.PostApproval.DetailStatus.PostedPaid" = "**%1$@** received **%2$@** for publishing this post";
 "Chat.PostApproval.DetailStatus.UserFailedRefunded" = "Suggested post was refunded because you didn't have enough funds";
@@ -14551,9 +14697,9 @@ Sorry for the inconvenience.";
 "Chat.PostApproval.Message.BuyStars" = "Buy Stars";
 
 "Chat.PostApproval.Message.UserAgreementPriceStars" = "💰 You have been charged %1$@.\n\n⌛ **%2$@** will receive the Stars once the post has been live for 24 hours.\n\n🔄 If admins remove the post before it has been live for 24 hours, the your Stars will be refunded.";
-"Chat.PostApproval.Message.UserAgreementPriceTon" = "💰 You have been charged %1$@.\n\n⌛ **%2$@** will receive the TON once the post has been live for 24 hours.\n\n🔄 If admins the post before it has been live for 24 hours, your TON will be refunded.";
+"Chat.PostApproval.Message.UserAgreementPriceTon" = "💰 You have been charged %1$@.\n\n⌛ **%2$@** will receive GRAM once the post has been live for 24 hours.\n\n🔄 If admins the post before it has been live for 24 hours, your GRAM will be refunded.";
 "Chat.PostApproval.Message.AdminAgreementPriceStars" = "💰 The user have been charged %1$@.\n\n⌛ **%2$@** will receive the Stars once the post has been live for 24 hours.\n\n🔄 If you remove the post before it has been live for 24 hours, the user's Stars will be refunded.";
-"Chat.PostApproval.Message.AdminAgreementPriceTon" = "💰 The user have been charged %1$@.\n\n⌛ **%2$@** will receive the TON once the post has been live for 24 hours.\n\n🔄 If you remove the post before it has been live for 24 hours, the user's TON will be refunded.";
+"Chat.PostApproval.Message.AdminAgreementPriceTon" = "💰 The user have been charged %1$@.\n\n⌛ **%2$@** will receive GRAM once the post has been live for 24 hours.\n\n🔄 If you remove the post before it has been live for 24 hours, the user's GRAM will be refunded.";
 "Chat.PostApproval.Message.AdminDeclined" = "";
 "Chat.PostApproval.Message.AdminDeclinedComment" = "%@";
 
@@ -14593,19 +14739,19 @@ Sorry for the inconvenience.";
 "Chat.PostSuggestion.Suggest.InputSubtitleEmpty" = "Tap to offer a price for publishing";
 "Chat.PostSuggestion.Suggest.InputSubtitleAnytime" = "%@ for publishing anytime";
 
-"BalanceNeeded.FragmentTitle" = "%@ TON Needed";
+"BalanceNeeded.FragmentTitle" = "%@ GRAM Needed";
 "BalanceNeeded.FragmentSubtitle" = "You can add funds to your balance via the third-party platform Fragment.";
 "BalanceNeeded.FragmentAction" = "Add Funds via Fragment";
 
-"Settings.Ton.Description" = "Use TON to submit post suggestions to channels on Telegram.";
+"Settings.Ton.Description" = "Use GRAM to submit post suggestions to channels on Telegram.";
 
-"Settings.TransactionsTon.Title" = "TON";
-"Settings.TransactionsTon.Subtitle" = "Use TON to submit post suggestions to channels on Telegram.";
+"Settings.TransactionsTon.Title" = "GRAM";
+"Settings.TransactionsTon.Subtitle" = "Use GRAM to submit post suggestions to channels on Telegram.";
 
 "Chat.DeletePaidMessageStars.Title" = "Stars Will Be Lost";
 "Chat.DeletePaidMessageStars.Text" = "You won't receive **Stars** for this post if you delete it now. The post must remain visible for at least **24 hours** after publication.";
-"Chat.DeletePaidMessageTon.Title" = "TON Will Be Lost";
-"Chat.DeletePaidMessageTon.Text" = "You won't receive **TON** for this post if you delete it now. The post must remain visible for at least **24 hours** after publication.";
+"Chat.DeletePaidMessageTon.Title" = "GRAM Will Be Lost";
+"Chat.DeletePaidMessageTon.Text" = "You won't receive **GRAM** for this post if you delete it now. The post must remain visible for at least **24 hours** after publication.";
 "Chat.DeletePaidMessage.Action" = "Delete Anyway";
 
 "Chat.PostSuggestion.Reject.Title" = "Comment";
@@ -14613,7 +14759,7 @@ Sorry for the inconvenience.";
 
 "Chat.PostSuggestion.Approve.AdminConfirmationText" = "Do you really want to publish this post from **%@**?";
 "Chat.PostSuggestion.Approve.AdminConfirmationPriceStars" = "You will receive %1$@ Stars (%2$@%)\nfor publishing this post. It must remain visible for **24** hours after publication.";
-"Chat.PostSuggestion.Approve.AdminConfirmationPriceTon" = "You will receive %1$@ TON (%2$@%)\nfor publishing this post. It must remain visible for **24** hours after publication.";
+"Chat.PostSuggestion.Approve.AdminConfirmationPriceTon" = "You will receive %1$@ GRAM (%2$@%)\nfor publishing this post. It must remain visible for **24** hours after publication.";
 
 "Chat.PostSuggestion.Approve.UserConfirmationText" = "Do you really want to publish this post?";
 
@@ -14628,7 +14774,7 @@ Sorry for the inconvenience.";
 "Chat.PostSuggestion.SetTime.NoTimeAction" = "Send Anytime";
 
 "Chat.PostSuggestion.ApproveTime.AdminConfirmationPriceStars" = "You will receive %1$@ Stars (%2$@%)\nfor publishing this post.";
-"Chat.PostSuggestion.ApproveTime.AdminConfirmationPriceTon" = "You will receive %1$@ TON (%2$@%)\nfor publishing this post.";
+"Chat.PostSuggestion.ApproveTime.AdminConfirmationPriceTon" = "You will receive %1$@ GRAM (%2$@%)\nfor publishing this post.";
 
 "Chat.PostSuggestion.StarsDisclaimer" = "Transactions in **Stars** may be reversed by the payment provider within **21** days. Only accept Stars from people you trust.";
 
@@ -14642,16 +14788,16 @@ Sorry for the inconvenience.";
 "Chat.PostSuggestion.Suggest.TitleCreate" = "Suggest Terms";
 "Chat.PostSuggestion.Suggest.TitleEdit" = "Suggest Changes";
 "Chat.PostSuggestion.Suggest.PriceSectionStars" = "ENTER A PRICE IN STARS";
-"Chat.PostSuggestion.Suggest.PriceSectionTon" = "ENTER A PRICE IN TON";
+"Chat.PostSuggestion.Suggest.PriceSectionTon" = "ENTER A PRICE IN GRAM";
 "Chat.PostSuggestion.Suggest.PricePlaceholder" = "Price";
 "Chat.PostSuggestion.Suggest.OfferStars" = "Offer Stars";
-"Chat.PostSuggestion.Suggest.OfferTon" = "Offer TON";
+"Chat.PostSuggestion.Suggest.OfferTon" = "Offer GRAM";
 "Chat.PostSuggestion.Suggest.RequestStars" = "Request Stars";
-"Chat.PostSuggestion.Suggest.RequestTon" = "Request TON";
+"Chat.PostSuggestion.Suggest.RequestTon" = "Request GRAM";
 "Chat.PostSuggestion.Suggest.RequestDescriptionStars" = "Choose how many Stars you charge for the message.";
-"Chat.PostSuggestion.Suggest.RequestDescriptionTon" = "Choose how many TON you charge for the message.";
+"Chat.PostSuggestion.Suggest.RequestDescriptionTon" = "Choose how many GRAM you charge for the message.";
 "Chat.PostSuggestion.Suggest.OfferDescriptionStars" = "Choose how many Stars you want to offer %@ to publish this message.";
-"Chat.PostSuggestion.Suggest.OfferDescriptionTon" = "Choose how many TON you want to offer %@ to publish this message.";
+"Chat.PostSuggestion.Suggest.OfferDescriptionTon" = "Choose how many GRAM you want to offer %@ to publish this message.";
 "Chat.PostSuggestion.Suggest.OfferDateDescription" = "Select the date and time you want your message to be published.";
 "Chat.PostSuggestion.Suggest.EditDateDescription" = "Select the date and time you want to publish the message.";
 "Chat.PostSuggestion.Suggest.OfferButtonPrice" = "Offer  %@";
@@ -14666,14 +14812,14 @@ Sorry for the inconvenience.";
 "Premium.Week.SignUp" = "Sign up for %@";
 "Premium.Week.SignUpInfo" = "Get Telegram Premium for 1 week";
 
-"Settings.MyTon" = "My TON";
+"Settings.MyTon" = "My GRAM";
 
-"Stars.Gift.Ton.Text" = "Use TON to submit post suggestions to channels on Telegram.";
-"Stars.Ton.Title" = "TON";
-"Stars.Ton.Description" = "Use TON to submit post suggestions to channels on Telegram.";
+"Stars.Gift.Ton.Text" = "Use GRAM to submit post suggestions to channels on Telegram.";
+"Stars.Ton.Title" = "GRAM";
+"Stars.Ton.Description" = "Use GRAM to submit post suggestions to channels on Telegram.";
 
-"Notification.Ton.Subtitle" = "Use TON to submit post suggestions to channels.";
-"Notification.Ton.SubtitleYou" = "With TON, %@ will be able to submit post suggestions to channels.";
+"Notification.Ton.Subtitle" = "Use GRAM to submit post suggestions to channels.";
+"Notification.Ton.SubtitleYou" = "With GRAM, %@ will be able to submit post suggestions to channels.";
 
 "Chat.Todo.Message.Completed_1" = "%@ of {count} completed";
 "Chat.Todo.Message.Completed_any" = "%@ of {count} completed";
@@ -14761,7 +14907,7 @@ Sorry for the inconvenience.";
 "FaceScan.Instruction.Position" = "Position your face\nwithin the frame";
 "FaceScan.Instruction.Rotate" = "Move your head slowly to\ncomplete the circle";
 
-"Gift.Buy.Confirm.BuyForTon" = "Buy for %@ TON";
+"Gift.Buy.Confirm.BuyForTon" = "Buy for %@ GRAM";
 
 "Gift.View.DisplayedInfoNew" = "This gift is visible. [Hide from Profile >]()";
 "Gift.View.HiddenInfoNew" = "This gift is hidden. [Show on Profile >]()";
@@ -14776,17 +14922,17 @@ Sorry for the inconvenience.";
 
 "Gift.View.EqualsTo" = "Equals to %@";
 
-"Gift.Buy.AcceptsTonOnly" = "The seller only accepts\nTON as payment.";
+"Gift.Buy.AcceptsTonOnly" = "The seller only accepts\nGRAM as payment.";
 "Gift.Buy.PayInStars" = "Pay in Stars";
-"Gift.Buy.PayInTon" = "Pay in TON";
-"Gift.Buy.PayInTon.Tooltip" = "Pay with TON to skip the 21-day wait before transferring the gift again.";
+"Gift.Buy.PayInTon" = "Pay in GRAM";
+"Gift.Buy.PayInTon.Tooltip" = "Pay with GRAM to skip the 21-day wait before transferring the gift again.";
 
 "Premium.PremiumGift.Title" = "Premium Gift";
 "Premium.PremiumGift.Description" = "Subscribe to **Telegram Premium** to send up to **5** of these gifts and unlock access to multiple additional features.";
 
-"Stars.SellGift.TonAmountTitle" = "PRICE IN TON";
-"Stars.SellGift.OnlyTon" = "Only Accept TON";
-"Stars.SellGift.OnlyTonInfo" = "If the buyer pays you in TON, there's no risk of refunds, unlike with Stars payments.";
+"Stars.SellGift.TonAmountTitle" = "PRICE IN GRAM";
+"Stars.SellGift.OnlyTon" = "Only Accept GRAM";
+"Stars.SellGift.OnlyTonInfo" = "If the buyer pays you in GRAM, there's no risk of refunds, unlike with Stars payments.";
 
 "Chat.ViewCollection" = "VIEW COLLECTION";
 
@@ -14845,7 +14991,16 @@ Sorry for the inconvenience.";
 "ProfileLevelInfo.MyDescriptionDays_any" = "%@ days";
 "ProfileLevelInfo.MyDescriptionPoints_1" = "%@ point is";
 "ProfileLevelInfo.MyDescriptionPoints_any" = "%@ points are";
-"ProfileLevelInfo.MyDescription" = "The rating updates in %@ after purchases.\n\%@ pending.";
+"ProfileLevelInfo.MyDescriptionPreview" = "The rating will update in %@.\n\%@ pending. [Preview >]()";
+
+"ProfileLevelInfo.MyDescriptionInPreviewDays_1" = "%@ day";
+"ProfileLevelInfo.MyDescriptionInPreviewDays_any" = "%@ days";
+"ProfileLevelInfo.MyDescriptionInPreviewPoints_1" = "%@ point is";
+"ProfileLevelInfo.MyDescriptionInPreviewPoints_any" = "%@ points are";
+"ProfileLevelInfo.MyDescriptionInPreview" = "The rating will update in %1$@,\n after %2$@ added. [Back >]()";
+"ProfileLevelInfo.MyDescriptionInPreviewToday_1" = "This will be your rating today,\n after %@ is added. [Back >]()";
+"ProfileLevelInfo.MyDescriptionInPreviewToday_any" = "This will be your rating today,\n after %@ added. [Back >]()";
+
 "ProfileLevelInfo.OtherDescription" = "The rating reflects **%@'s** activity on Telegram. What affects it:";
 "ProfileLevelInfo.LevelIndex_1" = "Level %@";
 "ProfileLevelInfo.LevelIndex_any" = "Level %@";
@@ -14868,3 +15023,2756 @@ Sorry for the inconvenience.";
 "Stories.Post.AlbumAll" = "All Stories";
 "Stories.Post.AlbumCount_1" = "%@ Album";
 "Stories.Post.AlbumCount_any" = "%@ Albums";
+
+"Stories.ToastAddedToFolder_1" = "Story added to folder.";
+"Stories.ToastAddedToFolder_any" = "%@ stories added to folder.";
+"Stories.ToastAlbumNotAvailable" = "The album is no longer available.";
+
+"Gift.Options.Gift.Premium" = "premium";
+
+"Stars.Transaction.FragmentTopUpTon.Title" = "GRAM Top-Up";
+"Stars.Transaction.FragmentWithdrawalTon.Title" = "GRAM Withdrawal";
+
+"Stars.Transaction.SearchFee.Title" = "Extra Search Fee";
+"Stars.Intro.Transaction.SearchFee" = "Extra Search Fee";
+
+"PeerInfo.Gifts.Upgradable" = "Upgradable";
+
+"Gift.Upgrade.GiftTitle" = "Make Unique";
+"Gift.Upgrade.GiftDescription" = "Let %@ turn this gift into a unique collectible.";
+"Gift.Upgrade.Unique.GiftDescription" = "%@ will get a unique number, model, backdrop, and symbol for the gift.";
+"Gift.Upgrade.Transferable.GiftDescription" = "%@ will be able to send the gift to anyone Telegram.";
+"Gift.Upgrade.Tradable.GiftDescription" = "%@ will be able to auction the gift on third-party NFT marketplaces.";
+
+"Notification.StarGift.Subtitle.Upgrade.Prepaid" = "%@ can now turn this gift to a unique collectible";
+
+"Notification.StarsGift.SentUpgradeYou" = "You sent an upgrade worth %1$@ for your gift to %2$@";
+"Notification.StarsGift.SentUpgradeYouOther" = "You sent an upgrade worth %1$@ for the gift %2$@ received from %3$@";
+"Notification.StarsGift.SentUpgradeYouUnknown" = "You sent an upgrade worth %1$@ for the gift to %2$@";
+
+"Notification.StarsGift.SentUpgrade" = "%1$@ sent an upgrade worth %2$@ for your gift";
+"Notification.StarsGift.SentUpgradeOther" = "%1$@ sent an upgrade worth %2$@ for the gift you received from %3$@";
+
+"Notification.StarsGift.UpgradePrepaidYou" = "You unpacked the gift that %@ helped upgrade";
+"Notification.StarsGift.UpgradePrepaid" = "%@ unpacked the gift that you helped upgrade";
+
+"Gift.View.Unknown.Title" = "Gift";
+
+"Conversation.StopVoiceMessageTitle" = "Audio Recording";
+"Conversation.StopVoiceMessageDescription" = "Are you sure you want to pause recording?";
+"Conversation.StopVoiceMessageDiscardAction" = "Discard";
+"Conversation.StopVoiceMessagePauseAction" = "Pause";
+
+"Gift.Options.GiftLocked.Title" = "Gift Locked";
+
+"Gift.Unique.Value" = "Value";
+"Gift.Unique.LearnMore" = "learn more";
+
+"Gift.Upgrade.GiftUpgrade" = "Pay %@ for Upgrade";
+"Gift.View.GiftUpgrade" = "Gift an Upgrade";
+
+"Gift.View.OpenChatTheme" = "This gift is the chat's theme. [Change Theme >]()";
+
+"Notification.ChatTheme.Text" = "%1$@ set **%2$@** as a new theme for this chat.";
+"Notification.ChatTheme.TextYou" = "You set **%@** as a new theme for this chat.";
+
+"Notification.ChangedThemeGift" = "%1$@ changed chat theme to %2$@";
+"Notification.YouChangedThemeGift" = "You changed chat theme to %@";
+
+"Conversation.Theme.GiftTransfer.Text" = "This gift is already your theme in the chat with **%@**. Remove it there and use it here instead?";
+"Conversation.Theme.GiftTransfer.Proceed" = "Yes";
+
+"PeerInfo.Tabs.SetMainTab" = "Set as Main Tab";
+"PeerInfo.Tabs.SetMainTab.Succeed" = "Tab order changed.";
+
+"MediaPlayer.SavedMusic.AddToProfile" = "Add to Profile";
+"MediaPlayer.SavedMusic.RemoveFromProfile" = "This audio is visible on your profile. [Remove >]()";
+
+"MediaPlayer.SavedMusic.AddedToProfile.View" = "View";
+"MediaPlayer.SavedMusic.AddedToProfile" = "Audio added to your profile.";
+"MediaPlayer.SavedMusic.RemovedFromProfile" = "Audio removed from your profile.";
+
+"MediaPlayer.ContextMenu.SaveToFiles" = "Save to Files";
+"MediaPlayer.ContextMenu.SaveTo" = "Save to...";
+"MediaPlayer.ContextMenu.SaveTo.Profile" = "Profile";
+"MediaPlayer.ContextMenu.SaveTo.SavedMessages" = "Saved Messages";
+"MediaPlayer.ContextMenu.SaveTo.Files" = "Files";
+"MediaPlayer.ContextMenu.SaveTo.Info" = "Choose where you want this audio to be saved.";
+"MediaPlayer.ContextMenu.ShowInChat" = "Show in Chat";
+"MediaPlayer.ContextMenu.Forward" = "Forward";
+"MediaPlayer.ContextMenu.Delete" = "Delete";
+"MediaPlayer.ContextMenu.Remove" = "Remove";
+
+"MediaPlayer.Playlist.ThisChat" = "AUDIO IN THIS CHAT";
+"MediaPlayer.Playlist.SavedMusic" = "%@'S PLAYLIST";
+"MediaPlayer.Playlist.SavedMusicYou" = "YOUR PLAYLIST";
+
+"Notification.PremiumGift.Stars_1" = "%@ Star";
+"Notification.PremiumGift.Stars_any" = "%@ Stars";
+
+"Ton.ProceedsOverview" = "PROCEEDS OVERVIEW";
+"Ton.AvailableBalance" = "Balance Available to Withdraw";
+"Ton.LifetimeProceeds" = "Total Lifetime Proceeds";
+
+"Ton.WithdrawViaFragment" = "Withdraw via Fragment";
+"Ton.WithdrawViaFragment.Info" = "Collect your GRAM using Fragment. [Learn More >]()";
+"Ton.WithdrawViaFragment.Info_URL" = "https://telegram.org/tos/bot-developers#6-2-2-tpa-balance";
+"Ton.Withdraw" = "Withdraw";
+"Ton.WithdrawToWallet.Title" = "Withdraw %@";
+"Ton.WithdrawToWallet.Text" = "The Grams will go to your self-custodial wallet (%@).";
+"Ton.WithdrawToWallet.WalletCreating" = "Your wallet is being set up. Please try again in a minute.";
+"Ton.WithdrawToWallet.WalletUnavailable" = "Your wallet is unavailable right now. Please try again later.";
+"Ton.WithdrawToWallet.AmountTooLarge" = "This amount exceeds the withdrawal limit.";
+"Ton.WithdrawToWallet.OutcomeUnknown" = "Couldn't confirm the withdrawal. Check your transaction history before trying again.";
+
+"MESSAGE_GIFT_THEME" = "%1$@ changed theme to %2$@";
+
+"Gift.Upgrade.Skip" = "Skip";
+"Gift.Upgrade.UpgradeNext" = "Upgrade Next Gift";
+
+"Gift.Value.DescriptionAveragePrice" = "This is the average sale price of **%@** on Telegram and Fragment over the past month.";
+"Gift.Value.DescriptionLastPriceFragment" = "This is the last price at which **%@** was last sold on Fragment.";
+"Gift.Value.DescriptionLastPriceTelegram" = "This is the last price at which **%@** was last sold on Telegram.";
+
+"Gift.Value.LastPriceInfo" = "**%1$@** is the last price for %2$@ gifts listed on Telegram and Fragment.";
+"Gift.Value.MinimumPriceInfo" = "**%1$@** is the floor price for %2$@ gifts listed on Telegram and Fragment.";
+"Gift.Value.AveragePriceInfo" = "**%1$@** is the average sale price for %2$@ gifts listed on Telegram and Fragment over the past month.";
+
+"Gift.Value.InitialSale" = "Initial Sale";
+"Gift.Value.InitialPrice" = "Initial Price";
+"Gift.Value.LastSale" = "Last Sale";
+"Gift.Value.LastPrice" = "Last Price";
+"Gift.Value.MinimumPrice" = "Minimum Price";
+"Gift.Value.AveragePrice" = "Average Price";
+"Gift.Value.ForSaleOnTelegram" = "for sale on Telegram";
+"Gift.Value.ForSaleOnFragment" = "for sale on Fragment";
+
+"Gift.View.Context.SetAsTheme" = "Set as Theme in...";
+
+"Notification.GiftStars" = "Gift for %@";
+"Notification.GiftStars.Stars_1" = "%@ Star";
+"Notification.GiftStars.Stars_any" = "%@ Stars";
+
+"Notification.PrepaidGiftUpgrade" = "Gift Upgrade for %@";
+"Notification.PrepaidGiftUpgrade.Stars_1" = "%@ Star";
+"Notification.PrepaidGiftUpgrade.Stars_any" = "%@ Stars";
+
+"ProfileLevelInfo.RatingTitle" = "Rating";
+"ProfileLevelInfo.FutureRatingTitle" = "Future Rating";
+
+"Gift.Options.Gift.Filter.Collectibles" = "Collectibles";
+
+"Gift.Options.Collectibles.Text" = "Collectible gifts are unique digital items you can exchange or sell.";
+
+"Gift.Upgrade.UpgradeFor" = "Upgrade for %@";
+
+"Login.PhonePaidEmailText" = "1. NAME OF YOUR PHONE CARRIER:
+
+2. (OPTIONAL) WRITE YOUR COMMENT HERE:
+
+=================================================
+Device: %1$@
+OS version: %2$@
+Locale: %3$@
+
+Target phone: %4$@
+
+App: %5$@
+App version: %6$@          
+
+Issue: %7$@
+Error: %8$@";
+
+"Login.PhoneTitle" = "Your Phone";
+"Login.PhonePlaceholder" = "Your phone number";
+"Login.CountryCode" = "Country Code";
+"Login.InvalidCountryCode" = "Invalid Country Code";
+
+"Login.InfoTitle" = "Your Info";
+"Login.InfoAvatarAdd" = "add";
+"Login.InfoAvatarPhoto" = "photo";
+"Login.InfoFirstNamePlaceholder" = "First Name";
+"Login.InfoLastNamePlaceholder" = "Last Name";
+"Login.InfoDeletePhoto" = "Remove Photo";
+"Login.InfoHelp" = "Enter your name and add a profile photo.";
+"Gift.Upgrade.PriceWillDecrease" = "Price will decrease in {m}:{s}";
+
+"Stars.Purchase.RemoveOriginalDetailsStarGiftInfo" = "Buy Stars to remove original details of your gift.";
+
+"Notification.StarGift.TitleTo" = "Gift for %@";
+
+"Gift.Upgrade.Gift.Sent.Text" = "Upgrade sent!";
+"Gift.Upgrade.Gift.Sent.GiftMore" = "Gift More";
+
+"Gift.Options.Gift.Limited.Left_1" = "%@ left";
+"Gift.Options.Gift.Limited.Left_any" = "%@ left";
+
+"Gift.Options.Gift.Premium.Left_1" = "%@ left";
+"Gift.Options.Gift.Premium.Left_any" = "%@ left";
+
+"Gift.Send.Limited.Success.Title" = "Gift Sent!";
+"Gift.Send.Limited.Success.Text_1" = "You can send **%@** more.";
+"Gift.Send.Limited.Success.Text_any" = "You can send **%@** more.";
+"Gift.Send.Limited.Success.Text.None" = "You've reached your limit on this gift.";
+
+"Gift.UpgradeCost.Title" = "Upgrade Cost";
+"Gift.UpgradeCost.Stars_1" = "%@ Star";
+"Gift.UpgradeCost.Stars_any" = "%@ Stars";
+"Gift.UpgradeCost.Description" = "Users who upgrade their gifts first get collectibles with shorter numbers.";
+"Gift.UpgradeCost.AdditionalDescription" = "Upgrade cost drops every minute.";
+"Gift.UpgradeCost.Done" = "Understood";
+
+"Gift.RemoveDetails.Title" = "Remove Description";
+"Gift.RemoveDetails.Text" = "Do you want to permanently remove this description from your gift?";
+"Gift.RemoveDetails.Action" = "Remove for %@";
+"Gift.RemoveDetails.Success" = "Removed %@'s description!";
+
+"UserInfo.SuggestBirthdate" = "Suggest Date of Birth";
+
+"SuggestBirthdate.Suggest.Title" = "%@'s Date of Birth";
+"SuggestBirthdate.Suggest.Action" = "Suggest Date of Birth";
+"SuggestBirthdate.Accept.Title" = "Date of Birth";
+"SuggestBirthdate.Accept.HideYear" = "Hide the Year";
+"SuggestBirthdate.Accept.Action" = "Add to My Profile";
+"SuggestBirthdate.Accept.Added" = "Date of birth added. You can change it in **Settings**.";
+
+"Notification.SuggestBirthdate" = "Suggested Date of Birth";
+
+"Conversation.SuggestedBirthdateText" = "**%@** suggests you to add you date of birth:.";
+"Conversation.SuggestedBirthdateTextYou" = "You suggested **%@** to add a date of birth:";
+"Conversation.SuggestedBirthdate.Day" = "Day";
+"Conversation.SuggestedBirthdate.Month" = "Month";
+"Conversation.SuggestedBirthdate.Year" = "Year";
+"Conversation.SuggestedBirthdate.View" = "View";
+
+"PeerInfo.ChangeProfileColor" = "Change Profile Color";
+
+"PUSH_MESSAGE_TODO" = "%1$@|sent you a todo-list %2$@";
+"PUSH_CHANNEL_MESSAGE_TODO" = "%1$@|posted a todo-list %2$@";
+"PUSH_CHANNEL_MESSAGE_TODO_DONE" = "%1$@|toggled %2$@ tasks";
+"PUSH_CHANNEL_MESSAGE_TODO_APPEND" = "%1$@|added %2$@ tasks";
+"PUSH_CHAT_MESSAGE_TODO" = "%2$@|%1$@ sent a todo-list %3$@";
+"PUSH_CHAT_MESSAGE_TODO_DONE" = "%2$@|%1$@ toggled %3$@ tasks";
+"PUSH_CHAT_MESSAGE_TODO_APPEND" = "%2$@|%1$@ added %3$@ tasks";
+"PUSH_PINNED_TODO" = "%1$@|pinned a todo-list %2$@";
+"PUSH_REACT_TODO" = "%1$@|reacted %2$@ to your todo %3$@";
+"PUSH_CHAT_REACT_TODO" = "%2$@|%1$@ reacted %3$@ to your todo %4$@";
+
+"PeerInfo.Notes" = "notes";
+"PeerInfo.NotesInfo" = "only visible to you";
+"PeerInfo.AddNotesPlaceholder" = "Add Notes";
+"PeerInfo.AddNotesInfo" = "Notes are only visible to you.";
+"PeerInfo.NoteActionCopy" = "Copy Note";
+"PeerInfo.NoteActionEdit" = "Edit Note";
+"PeerInfo.ToastNoteCopied" = "Note copied to clipboard.";
+
+"PeerInfo.ViewDiscussion" = "View Discussion";
+
+"MESSAGE_SUGGEST_BIRTHDAY" = "%@ suggested you your birthday";
+
+"Gift.UnavailableAction.Title" = "Action Locked";
+"Gift.UnavailableAction.Text" = "Transfer this gift to your Telegram account on Fragment to unlock this action.";
+"Gift.UnavailableAction.OpenFragment" = "Open Fragment";
+"Gift.UnavailableAction.MoveToProfileText" = "Move this gift from your wallet to your profile to unlock this action.";
+"Gift.UnavailableAction.UnlistText" = "Unlist this gift from sale to unlock this action.";
+
+"Gift.Unique.Telegram" = "Telegram";
+
+"VoiceChat.ContextEnableMessages" = "Enable Messages";
+"VoiceChat.ContextDisableMessages" = "Disable Messages";
+
+"VoiceChat.ToastMessagesEnabled" = "Messages enabled";
+"VoiceChat.ToastMessagesDisabled" = "Messages disabled";
+
+"VoiceChat.Rotate" = "rotate";
+"VoiceChat.Message" = "message";
+"VoiceChat.ShareButton" = "share";
+"VoiceChat.MessagePlaceholder" = "Message";
+"VoiceChat.SubtitleParticipants_1" = " participant";
+"VoiceChat.SubtitleParticipants_any" = " participants";
+"VoiceChat.SubtitleInvited_1" = " invited";
+"VoiceChat.SubtitleInvited_any" = " invited";
+
+"ProfileLevelInfo.NegativeRating" = "Negative rating";
+
+"Notification.StarsGift.Assigned" = "You started displaying %@ on your Telegram profile page.";
+
+"Gift.View.SenderInfo" = "**%@** sent you this gift on **%@**.";
+
+"VideoChat.EncryptionKeyLabelShort" = "Encrypted";
+"VoiceChat.MuteShort" = "mute";
+
+"Stars.Intro.Transaction.GiftDropOriginalDetails" = "Gift Description Removal";
+"Stars.Intro.Transaction.PrepaidGiftUpgrade" = "Gift Upgrade";
+
+"Gift.Upgrade.SeePriceDecrease" = "See how price will decrease >";
+
+"ProfileColorSetup.ProfileColorPreviewInfo" = "You can also change color of your name and customize replies to you. [Change >]()";
+"ProfileColorSetup.ApplyStyle" = "Apply Style";
+
+"ProfileColorSetup.MyGifts" = "My Gifts";
+"ProfileColorSetup.NoProfileGiftsPlaceholder" = "You don't have any gifts you can use as styles for your profile.";
+"ProfileColorSetup.NoNameGiftsPlaceholder" = "You don't have any gifts you can use as styles for your name.";
+"ProfileColorSetup.BrowseGiftsForPurchase" = "Browse gifts available for purchase >";
+
+"VoiceChat.RemovedConferencePeerText" = "You removed %@ from this call. They will no longer be able to join using the invite link.";
+
+"Chat.MessageHeaderBotNewThread" = "New Thread";
+"Chat.MessageContinueLastThread" = "Continue Last Thread";
+"Chat.NewThreadInfo.Title" = "New Thread";
+"Chat.NewThreadInfo.Text" = "Type any message to\ncreate a new thread.";
+"Chat.InlineTopicMenu.NewForumThreadTab" = "New Chat";
+"Chat.GenericForuThreadStatus" = "thread";
+
+"Privacy.SavedMusic" = "Saved Music";
+"Privacy.SavedMusic.WhoCanSeeMyMusic" = "WHO CAN SEE MY SAVED MUSIC";
+"Privacy.SavedMusic.CustomHelp" = "You can restrict who can see your saved music with granular precision.";
+"Privacy.SavedMusic.AlwaysShareWith.Title" = "Always Share With";
+"Privacy.SavedMusic.NeverShareWith.Title" = "Never Share With";
+
+"ScheduledMessages.Reminder.Delete" = "Delete Reminder";
+"ScheduledMessages.Reminder.DeleteMany" = "Delete Reminders";
+
+"Gift.Setup.PlaceBid" = "Place a Bid";
+"Gift.Setup.AuctionInfo" = "%@ are dropped to the top %@ by bid amount. [Learn more >]()";
+"Gift.Setup.AuctionInfo.Gifts_1" = "%@ gift";
+"Gift.Setup.AuctionInfo.Gifts_any" = "%@ gifts";
+"Gift.Setup.AuctionInfo.Bidders_1" = "%@ bidder";
+"Gift.Setup.AuctionInfo.Bidders_any" = "%@ bidders";
+
+"PrivacySettings.LoginEmailSetupInfo" = "Setup your email address for Telegram login codes.";
+
+"LoginEmail.Title" = "Add Email";
+"LoginEmail.Description" = "Please add your email address to keep access to your account.";
+
+"LoginEmail.Success.Title" = "Email added";
+"LoginEmail.Success.Text" = "Your account is now protected!";
+
+"Notification.GiftAuction.Acquired" = "You've successfully bought a gift in the auction for %@.";
+
+"Gift.Auction.Auction" = "auction";
+"Gift.Auction.Description" = "Top %@ bidders will get **%@** gifts this round. [Learn More >]()";
+"Gift.Auction.Ended" = "Auction ended";
+"Gift.Auction.FirstSale" = "First Sale";
+"Gift.Auction.LastSale" = "Last Sale";
+"Gift.Auction.Started" = "Started";
+"Gift.Auction.Ends" = "Ends";
+"Gift.Auction.AveragePrice" = "Average Price";
+"Gift.Auction.CurrentRound" = "Current Round";
+"Gift.Auction.Round" = "%@ of %@";
+"Gift.Auction.Availability" = "Availability";
+"Gift.Auction.AvailabilityOf" = "%@ of %@ left";
+"Gift.Auction.Join" = "Join Auction";
+"Gift.Auction.TimeLeftHours" = "{h}h {m}m left";
+"Gift.Auction.TimeLeftMinutes" = "{m}:{s} left";
+"Gift.Auction.ItemsBought_1" = "item bought";
+"Gift.Auction.ItemsBought_any" = "items bought";
+"Gift.Auction.ForSaleOnTelegram" = "for sale on Telegram";
+"Gift.Auction.ForSaleOnFragment" = "for sale on Fragment";
+"Gift.Auction.AveragePriceInfo" = "**%1$@** is the average sale price for %2$@ gifts.";
+"Gift.Auction.Stars_1" = "%@ Star";
+"Gift.Auction.Stars_any" = "%@ Stars";
+
+"Gift.AuctionBid.Title" = "Place a Bid";
+"Gift.AuctionBid.Subtitle" = "Top %@ bidders will win";
+"Gift.AuctionBid.MinimumBid" = "minimum bid";
+"Gift.AuctionBid.UntilNext" = "until next round";
+"Gift.AuctionBid.Left" = "left";
+"Gift.AuctionBid.YourBid" = "your bid";
+"Gift.AuctionBid.Winning" = "You're winning";
+"Gift.AuctionBid.Outbid" = "You've been outbid";
+"Gift.AuctionBid.BidPreview" = "Your bid will be";
+"Gift.AuctionBid.TopWinners" = "Top 3 Winners";
+"Gift.AuctionBid.PlaceBid" = "Place a %@ Bid";
+"Gift.AuctionBid.AddToBid" = "Add %@ to Your Bid";
+"Gift.AuctionBid.Placed.Title" = "Your bid has been placed";
+"Gift.AuctionBid.Placed.Text" = "If you fall below the top %@, your bid will roll over to the next drop.";
+"Gift.AuctionBid.Increased.Title" = "Your bid has been increased";
+"Gift.AuctionBid.Increased.Text" = "If you fall below the top %@, your bid will roll over to the next drop.";
+"Gift.AuctionBid.AddMoreStars" = "Add at least %@ to increase your bid.";
+"Gift.AuctionBid.AddMoreStars.Stars_1" = "%@ Star";
+"Gift.AuctionBid.AddMoreStars.Stars_any" = "%@ Stars";
+"Gift.AuctionBid.AddMoreStars.Set" = "Set";
+"Gift.AuctionBid.Top" = "TOP %@";
+"Gift.AuctionBid.Custom" = "Custom";
+"Gift.AuctionBid.MinimumBidIncreased" = "The minimum bid increased to **%@**.";
+
+"Gift.AuctionBid.CustomBid.Title" = "Place a Custom Bid";
+"Gift.AuctionBid.CustomBid.Text" = "If you fall below the top %@, your bid will roll over to the next drop.";
+"Gift.AuctionBid.CustomBid.Placeholder" = "Amount";
+"Gift.AuctionBid.CustomBid.Done" = "Place a Bid";
+
+"Gift.Auction.Context.About" = "About";
+"Gift.Auction.Context.CopyLink" = "Copy Link";
+"Gift.Auction.Context.Share" = "Share";
+
+"Gift.ActiveAuctions.Title_1" = "%@ Active Auction";
+"Gift.ActiveAuctions.Title_any" = "%@ Active Auctions";
+"Gift.ActiveAuctions.Round" = "Round %@ of %@";
+"Gift.ActiveAuctions.Winning" = "Your bid **%@** is ranked **#%@**";
+"Gift.ActiveAuctions.Outbid" = "Your bid **%@** is outbid";
+"Gift.ActiveAuctions.RaiseBid" = "Raise Bid";
+
+"Gift.Acquired.Title_1" = "%@ Item Bought";
+"Gift.Acquired.Title_any" = "%@ Items Bought";
+"Gift.Acquired.Round" = "Round #%@";
+"Gift.Acquired.Recipient" = "Recipient";
+"Gift.Acquired.Date" = "Date";
+"Gift.Acquired.AcceptedBid" = "Accepted Bid";
+"Gift.Acquired.Top" = "TOP %@";
+
+"Gift.Options.Gift.Auction" = "auction";
+
+"Story.Camera.Live" = "Live";
+
+"Chat.Auction" = "Gift Auction";
+"Chat.Auction.ViewResults" = "VIEW RESULTS";
+"Chat.Auction.Join" = "JOIN";
+"Chat.Auction.Finished" = "finished";
+"Chat.Auction.Gifts_1" = "%@ gift";
+"Chat.Auction.Gifts_any" = "%@ gifts";
+
+"Story.Privacy.StartLiveAs" = "Start Live As";
+
+"ChatList.Auctions.ActiveAuction_1" = "Active Auction";
+"ChatList.Auctions.ActiveAuction_any" = "%@ Active Auctions";
+"ChatList.Auctions.Status.Single.Winning" = "You're winning (%@ place).";
+"ChatList.Auctions.Status.Single.PlaceFirst" = "%@st";
+"ChatList.Auctions.Status.Single.PlaceSecond" = "%@nd";
+"ChatList.Auctions.Status.Single.PlaceThird" = "%@rd";
+"ChatList.Auctions.Status.Single.PlaceNTh" = "%@th";
+"ChatList.Auctions.Status.Single.Outbid" = "You've been outbid.";
+"ChatList.Auctions.Status.Many.WinningAll" = "You're winning all of them.";
+"ChatList.Auctions.Status.Many.Outbid_1" = "You've been outbid in %@ of them.";
+"ChatList.Auctions.Status.Many.Outbid_any" = "You've been outbid in %@ of them.";
+"ChatList.Auctions.Status.Many.OutbidAll" = "You've been outbid in all of them.";
+"ChatList.Auctions.View" = "View";
+
+"Gift.Auction.Info.Title" = "Auction";
+"Gift.Auction.Info.Description" = "Join the battle for exclusive gifts.";
+
+"Gift.Auction.Info.TopBidders.Title_1" = "Top %@ Bidder";
+"Gift.Auction.Info.TopBidders.Title_any" = "Top %@ Bidders";
+"Gift.Auction.Info.TopBidders.Text" = "%@ are dropped in %@ to the top %@ by bid amount.";
+"Gift.Auction.Info.TopBidders.Gifts_1" = "%@ gift";
+"Gift.Auction.Info.TopBidders.Gifts_any" = "%@ gifts";
+"Gift.Auction.Info.TopBidders.Rounds_1" = "%@ round";
+"Gift.Auction.Info.TopBidders.Rounds_any" = "%@ rounds";
+"Gift.Auction.Info.TopBidders.Bidders_1" = "%@ bidder";
+"Gift.Auction.Info.TopBidders.Bidders_any" = "%@ bidders";
+
+"Gift.Auction.Info.Carryover.Title" = "Bid Carryover";
+"Gift.Auction.Info.Carryover.Text" = "If your bid leaves the top %@, it will automatically join the next drop.";
+
+"Gift.Auction.Info.Missed.Title" = "Missed Bidders";
+"Gift.Auction.Info.Missed.Text" = "If your bid doesn't win after the final drop, your Stars will be fully refunded.";
+
+"Gift.Auction.Info.Understood" = "Understood";
+
+"Location.SendLocation" = "Send Location";
+
+"Camera.LiveStream.Change" = "change";
+"Camera.LiveStream.StartLiveStream" = "Start Live Stream";
+
+"Camera.LiveStream.End" = "End";
+"Camera.LiveStream.End.Title" = "End Live Stream";
+"Camera.LiveStream.End.Text" = "Are you sure you want to end this live stream?";
+"Camera.LiveStream.End.End" = "End";
+"Camera.LiveStream.End.Leave" = "Leave";
+
+"Message.RepeatAt" = "%1$@ at %2$@";
+"Message.RepeatPeriod.Daily" = "daily";
+"Message.RepeatPeriod.Weekly" = "weekly";
+"Message.RepeatPeriod.Biweekly" = "biweekly";
+"Message.RepeatPeriod.Monthly" = "monthly";
+"Message.RepeatPeriod.3Months" = "every 3 months";
+"Message.RepeatPeriod.6Months" = "every 6 months";
+"Message.RepeatPeriod.Yearly" = "yearly";
+"Message.Approximate" = "appx. %@";
+
+"LiveStreamSettings.Title" = "Live Settings";
+"LiveStreamSettings.TitleEdit" = "Live Stream";
+"LiveStreamSettings.StartLiveAs" = "START LIVE AS";
+"LiveStreamSettings.WhoCanView" = "WHO CAN VIEW THIS LIVE";
+"LiveStreamSettings.WhoCanViewInfo" = "[Select people]() who won't see your live.";
+"LiveStreamSettings.ConnectStream" = "Connect Stream";
+"LiveStreamSettings.ConnectStreamInfo" = "Stream with a different app.";
+"LiveStreamSettings.AllowComments" = "Allow Comments";
+"LiveStreamSettings.AllowScreenshots" = "Allow Screenshots";
+"LiveStreamSettings.PricePerComment" = "PRICE PER COMMENT";
+"LiveStreamSettings.PricePerCommentInfo" = "The price a viewer must pay to send a comment.";
+"LiveStreamSettings.PricePerComment.Free" = "Free";
+"LiveStreamSettings.PricePerComment.Stars_1" = "%@ Star";
+"LiveStreamSettings.PricePerComment.Stars_any" = "%@ Stars";
+"LiveStreamSettings.SaveSettings" = "Save Settings";
+
+"AddContact.Title" = "New Contact";
+"AddContact.PhoneNumber.IsContact"= "This phone number is already in your contacts. [View >]()";
+"AddContact.PhoneNumber.Registered"= "This phone number is on Telegram.";
+"AddContact.PhoneNumber.NotRegistered"= "This phone number is not on Telegram. [Invite >]()";
+"AddContact.SyncToPhone" = "Sync Contact to Phone";
+"AddContact.NotePlaceholder" = "Add notes only visible to you";
+"AddContact.AddQR" = "Add via QR Code";
+
+"ScheduleMessage.Time" = "Time";
+"ScheduleMessage.Repeat" = "Repeat";
+"ScheduleMessage.RepeatPeriod.Never" = "Never";
+"ScheduleMessage.RepeatPeriod.Daily" = "Daily";
+"ScheduleMessage.RepeatPeriod.Weekly" = "Weekly";
+"ScheduleMessage.RepeatPeriod.Biweekly" = "Biweekly";
+"ScheduleMessage.RepeatPeriod.Monthly" = "Monthly";
+"ScheduleMessage.RepeatPeriod.3Months" = "Every 3 Months";
+"ScheduleMessage.RepeatPeriod.6Months" = "Every 6 Months";
+"ScheduleMessage.RepeatPeriod.Yearly" = "Yearly";
+
+"ScheduleMessage.PremiumRequired.Title" = "Premium Required";
+"ScheduleMessage.PremiumRequired.Text" = "Subscribe to **Telegram Premium** to schedule repeating messages.";
+"ScheduleMessage.PremiumRequired.Add" = "Add";
+
+"Stars.Transaction.GiftAuctionBid" = "Gift Auction Bid";
+"Stars.Intro.Transaction.GiftAuctionBid" = "Gift Auction Bid";
+
+"Stars.Intro.Transaction.LiveStreamReaction" = "Live Stream Reaction";
+"Stars.Transaction.LiveStreamReaction" = "Live Stream Reaction";
+"Stars.Transaction.LiveStreamReaction.Text" = "You receive **%@%** of the amount of each reaction.";
+
+"Stars.Intro.Transaction.LiveStreamPaidMessage_1" = "Fee for %@ Live Stream Message";
+"Stars.Intro.Transaction.LiveStreamPaidMessage_any" = "Fee for %@ Live Stream Messages";
+"Stars.Transaction.LiveStreamPaidMessage_1" = "Fee for %@ Live Stream Message";
+"Stars.Transaction.LiveStreamPaidMessage_any" = "Fee for %@ Live Stream Messages";
+"Stars.Transaction.LiveStreamPaidMessage.Text" = "You receive **%@%** of the price that you charge for each incoming message.";
+
+"Notification.StarGift.Subtitle.NoConvert" = "Display this gift on your page and turn it into a collectible.";
+"Notification.StarGift.Subtitle.OtherNoConvert" = "Display this gift on your page and turn it into a collectible.";
+"Gift.View.NoConvertDescription" = "We will notify you once it becomes eligible for unique upgrades.";
+"Gift.View.OtherNoConvertDescription" = "We will notify %1$@ once it becomes eligible for unique upgrades.";
+
+"Gift.AuctionTransfer.Title" = "Change Recipient";
+"Gift.AuctionTransfer.Text" = "The current recipient of this gift is **%@**. Change to **%@**?";
+"Gift.AuctionTransfer.TextFromYourself" = "The current recipient of this gift is you. Change to **%@**?";
+"Gift.AuctionTransfer.TextToYourself" = "The current recipient of this gift is **%@**. Change to yourself?";
+"Gift.AuctionTransfer.Change" = "Change";
+
+"Story.LiveBadge" = "LIVE";
+"SendStarReactions.LiveStreamPerk1Title" = "pin in chat";
+"SendStarReactions.LiveStreamPerk2Title" = "characters";
+"SendStarReactions.LiveStreamPerk3Title" = "emoji";
+"SendStarReactions.LiveStreamMessageTitle" = "Highlight and Pin";
+"SendStarReactions.LiveStreamReactionText" = "Highlight and pin a message\nby adding Stars for **%@**";
+"SendStarReactions.LiveStreamMessageText" = "Highlight and pin a message\nby adding Stars for **%@**";
+"SendStarReactions.OwnLiveStreamCloseButton" = "Close";
+"SendStarReactions.OwnLiveStreamInfoText" = "You can't send star reactions to own story.";
+"SendStarReactions.LiveStreamActionButton" = "Add  # %@";
+
+"LiveStream.CommentsDisabledPlaceholder" = "Comments disabled";
+"LiveStream.LoadingStatus" = "loading...";
+"LiveStream.StoryViewerEmpty" = "no viewers";
+"LiveStream.StoryViewerCount_1" = "1 watching";
+"LiveStream.StoryViewerCount_any" = "%@ watching";
+
+"LiveStream.InputPlaceholder" = "Comment";
+
+"Story.ContextMenuPip" = "Minimize";
+"Story.ContextMenuLiveSettings" = "Live Settings";
+
+"LiveStream.InputContextMenuAddStars" = "Add Stars";
+"LiveStream.InputContextMenuEditStars" = "Edit Stars";
+"LiveStream.InputContextMenuRemoveStars" = "Remove Stars";
+
+"Reminders.DeleteRepeatingTitle" = "Delete Repeating Reminder";
+"Reminders.DeleteRepeatingText" = "Are you sure you want to delete this reminder? This is a repeating reminder.";
+"Reminders.DeleteRepeatingActionSingle" = "Delete This Reminder Only";
+"Reminders.DeleteRepeatingActionMultiple" = "Delete All Future Reminders";
+
+"ScheduledMessages.DeleteRepeatingTitle" = "Delete Repeating Message";
+"ScheduledMessages.DeleteRepeatingText" = "Are you sure you want to delete this scheduled message? This is a repeating message.";
+"ScheduledMessages.DeleteRepeatingActionSingle" = "Delete This Message Only";
+"ScheduledMessages.DeleteRepeatingActionMultiple" = "Delete All Future Messages";
+
+"ChatList.AlertResumeLiveStreamTitle" = "Resume Live Stream";
+"ChatList.AlertResumeLiveStreamText" = "Do you want to resume an existing Live Stream?";
+"ChatList.AlertResumeLiveStreamAction" = "Resume";
+
+"Gift.Options.Gift.JoinAuction" = "Join";
+"Gift.Options.Gift.ViewAuction" = "View";
+
+"LiveStream.ErrorMaxAllowedEmoji.Text_1" = "You can send up to %d emoji.";
+"LiveStream.ErrorMaxAllowedEmoji.Text_any" = "You can send up to %d emoji.";
+
+"Stars.Purchase.StarGiftOfferInfo" = "Buy Stars to make a gift buy offer.";
+
+"Notification.StarsGiftOffer.Offer" = "%1$@ offered you %2$@ for your gift %3$@";
+"Notification.StarsGiftOffer.Offer.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.Offer.Stars_any" = "%@ Stars";
+"Notification.StarsGiftOffer.OfferYou" = "You offered %1$@ %2$@ for their gift %3$@";
+"Notification.StarsGiftOffer.OfferYou.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.OfferYou.Stars_any" = "%@ Stars";
+
+"Notification.StarsGiftOffer.Accepted" = "%1$@ accepted your offer and sold you %2$@ for %3$@";
+"Notification.StarsGiftOffer.Accepted.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.Accepted.Stars_any" = "%@ Stars";
+"Notification.StarsGiftOffer.AcceptedYou" = "You sold %1$@ to %2$@ for %3$@";
+"Notification.StarsGiftOffer.AcceptedYou.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.AcceptedYou.Stars_any" = "%@ Stars";
+
+"Notification.StarsGiftOffer.Rejected" = "%1$@ rejected your offer for %2$@ – your %3$@ have been refunded";
+"Notification.StarsGiftOffer.Rejected.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.Rejected.Stars_any" = "%@ Stars";
+"Notification.StarsGiftOffer.RejectedYou" = "You rejected %1$@'s offer";
+"Notification.StarsGiftOffer.RejectedYou.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.RejectedYou.Stars_any" = "%@ Stars";
+
+"Notification.StarsGiftOffer.Expired" = "%1$@ didn't respond to your offer for %2$@ within %3$@ – your %4$@ have been refunded";
+"Notification.StarsGiftOffer.Expired.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.Expired.Stars_any" = "%@ Stars";
+"Notification.StarsGiftOffer.Expired.Hours_1" = "%@ hours";
+"Notification.StarsGiftOffer.Expired.Hours_any" = "%@ hours";
+"Notification.StarsGiftOffer.ExpiredYou" = "The offer from %1$@ to buy your %2$@ for %3$@ has expired";
+"Notification.StarsGiftOffer.ExpiredYou.Stars_1" = "%@ Star";
+"Notification.StarsGiftOffer.ExpiredYou.Stars_any" = "%@ Stars";
+
+"CreateExternalStream.RevokeStreamKey" = "Revoke Stream Key";
+"CreateExternalStream.Revoke.Text" = "Do you want to revoke the stream key?";
+"CreateExternalStream.Revoke.Revoke" = "Revoke";
+
+"Gift.AuctionBid.UntilEnd" = "until the end";
+"Gift.AuctionBid.BeforeStart" = "before start";
+"Gift.AuctionBid.RoundSubtitle" = "Round %@ of %@";
+"Gift.AuctionBid.TopWinnersTotal" = "Top 3 of %@ Winners";
+
+"Gift.Acquired.GiftRound" = "%1$@ in round %2$@";
+
+"Gift.Options.Gift.Soon" = "soon";
+
+"Chat.Auction.StartsIn" = "starts in ";
+"Chat.Auction.View" = "VIEW";
+"Chat.Auction.Upcoming" = "Upcoming Auction";
+
+"Gift.Auction.Start" = "Start";
+"Gift.Auction.End" = "End";
+"Gift.Auction.Quantity" = "Quantity";
+"Gift.Auction.TotalRounds" = "Rounds";
+"Gift.Auction.TimeRound" = "Round %@";
+"Gift.Auction.TimeRounds" = "Rounds %@";
+"Gift.Auction.StartsInHours" = "auction starts in {h}:{m}:{s}";
+"Gift.Auction.StartsInMinutes" = "auction starts in {m}:{s}";
+"Gift.Auction.EarlyBid" = "Place an Early Bid";
+"Gift.Auction.ViewVariants" = "View";
+"Gift.Auction.Variants_1" = "%@ Variant";
+"Gift.Auction.Variants_any" = "%@ Variants";
+
+"Gift.Auction.Hours_1" = "%@ hour";
+"Gift.Auction.Hours_any" = "%@ hours";
+"Gift.Auction.Minutes_1" = "%@ minute";
+"Gift.Auction.Minutes_any" = "%@ minutes";
+"Gift.Auction.Seconds_1" = "%@ second";
+"Gift.Auction.Seconds_any" = "%@ seconds";
+"Gift.Auction.HoursEach_1" = "%@ hour each";
+"Gift.Auction.HoursEach_any" = "%@ hours each";
+"Gift.Auction.MinutesEach_1" = "%@ minute each";
+"Gift.Auction.MinutesEach_any" = "%@ minutes each";
+"Gift.Auction.Extension" = "+ %1$@ for late bids in top %2$@";
+
+"ChatList.Auctions.UpcomingAuction" = "Upcoming Auction";
+
+"Gift.AuctionBid.UpcomingBid" = "You've placed an early bid";
+"ChatList.Auctions.Status.UpcomingBid" = "You've placed an early bid.";
+"Gift.ActiveAuctions.UpcomingBid" = "You've placed an early bid";
+
+"Login.PhoneWithPasskeySubtitle" = "Enter your phone number\nor [log in using Passkey >](passkey)";
+"PrivacySettings.Passkey" = "Passkey";
+"Attachment.SharedAudio" = "SHARED AUDIO";
+"Attachment.FilesSearchPlaceholder" = "Search shared audio";
+"Chat.GiftPurchaseOffer.Reject" = "Reject";
+"Chat.GiftPurchaseOffer.Accept" = "Accept";
+"Chat.GiftPurchaseOffer.RejectConfirmation.Title" = "Reject Offer";
+"Chat.GiftPurchaseOffer.RejectConfirmation.Text" = "Are you sure you want to reject the offer from **%@**?";
+"Chat.GiftPurchaseOffer.RejectConfirmation.Reject" = "Reject";
+
+"Passkeys.DeleteAlert.Title" = "Delete Passkey?";
+"Passkeys.DeleteAlert.Text" = "Once deleted, this passkey can't be used to log in.\n\nDon't forget to remove it from your password manager too.";
+"Passkeys.DeleteAlert.Action" = "Delete";
+"Passkeys.Into.Title" = "Protect your account";
+"Passkeys.Subtitle" = "Log in safely and keep your account secure.";
+"Passkeys.Into.Title0" = "Create a Passkey";
+"Passkeys.Into.Text0" = "Make a passkey to sign in easily and safely.";
+"Passkeys.Into.Title1" = "Log in with Face ID";
+"Passkeys.Into.Text1" = "Use Face ID, Touch ID, or your passcode to sign in.";
+"Passkeys.Into.Title2" = "Store Passkey Securely";
+"Passkeys.Into.Text2" = "Your passkey is safely kept in your iCloud Keychain.";
+"Passkeys.ButtonCreate" = "Create Passkey";
+"Passkeys.ButtonSkip" = "Skip";
+"Passkeys.Title" = "Passkeys";
+"Passkeys.Subtitle" = "Log in safely and keep your account secure.";
+"Passkeys.EmptyName" = "Passkey";
+"Passkeys.PasskeyCreatedPattern" = "created %@";
+"Passkeys.PasskeyCreatedAndUsedPattern" = "created %1$@ • used %2$@";
+"Passkeys.AddPasskey" = "Create Passkey";
+"Passkeys.ListFooter" = "Your passkeys are stored securely in your password manager.";
+
+"Gift.Demo.Title" = "Unique Collectibles";
+"Gift.Demo.Description" = "Telegram Gifts are collectible items you can trade or showcase on your profile.";
+"Gift.Demo.Unique.Title" = "Unique";
+"Gift.Demo.Unique.Text" = "Upgrade your gifts to get a unique number, model, backdrop and symbol.";
+"Gift.Demo.Tradable.Title" = "Tradable";
+"Gift.Demo.Tradable.Text" = "Sell your gift on Telegram or on third-party NFT marketplaces.";
+"Gift.Demo.Wearable.Title" = "Wearable";
+"Gift.Demo.Wearable.Text" = "Display gifts on your page and set them as profile covers or statuses.";
+"Gift.Demo.Understood" = "Understood";
+
+"Gift.Variants.RandomTraits" = "Random Traits";
+"Gift.Variants.SelectedTraits" = "Selected Traits";
+"Gift.Variants.Randomize" = "Randomize Traits";
+"Gift.Variants.Model" = "model";
+"Gift.Variants.Backdrop" = "backdrop";
+"Gift.Variants.Symbol" = "symbol";
+"Gift.Variants.Models" = "Models";
+"Gift.Variants.Backdrops" = "Backdrops";
+"Gift.Variants.Symbols" = "Symbols";
+
+"Gift.Variants.CollectionInfo" = "This collection features %@";
+"Gift.Variants.CollectionInfo.Model_1" = "**%@** unique model";
+"Gift.Variants.CollectionInfo.Model_any" = "**%@** unique models";
+"Gift.Variants.CollectionInfo.Backdrop_1" = "**%@** unique backdrop";
+"Gift.Variants.CollectionInfo.Backdrop_any" = "**%@** unique backdrops";
+"Gift.Variants.CollectionInfo.Symbol_1" = "**%@** unique symbol";
+"Gift.Variants.CollectionInfo.Symbol_any" = "**%@** unique symbols";
+
+"Gift.Auction.GiftAuction" = "Gift Auction";
+"Gift.Auction.UpcomingAuction" = "Upcoming Auction";
+"Gift.Auction.LearnMore" = "Learn more about Telegram Gifts >";
+
+"Gift.AuctionBid.UpcomingTitle" = "Place an Early Bid";
+
+"Gift.View.Context.BuyOffer" = "Offer to Buy";
+
+"Gift.Offer.Title" = "Offer to Buy";
+"Gift.Offer.OfferStars" = "Offer Stars";
+"Gift.Offer.OfferTon" = "Offer GRAM";
+"Gift.Offer.PriceSectionStars" = "STARS TO OFFER";
+"Gift.Offer.PriceSectionTon" = "GRAM TO OFFER";
+"Gift.Offer.PricePlaceholder" = "Price";
+"Gift.Offer.PriceDescriptionStars" = "Enter the number of Stars you'd like to offer for **%@**.";
+"Gift.Offer.PriceDescriptionTon" = "Enter the number of GRAM you'd like to offer for **%@**.";
+"Gift.Offer.Duration" = "Offer Duration";
+"Gift.Offer.DurationDescriptionStars" = "Choose how long **%@** can accept your offer. When the time expires, your Stars will be automatically refunded.";
+"Gift.Offer.DurationDescriptionTon" = "Choose how long **%@** can accept your offer. When the time expires, your GRAM will be automatically refunded.";
+"Gift.Offer.Duration.Hours_1" = "%@ Hour";
+"Gift.Offer.Duration.Hours_any" = "%@ Hours";
+"Gift.Offer.Offer" = "Offer";
+"Gift.Offer.GiftMinAmountToast.Text" = "You cannot offer less than %@ for this gift";
+
+"Gift.WearPreview.Limited" = "limited";
+"Gift.WearPreview.Upgraded" = "upgraded";
+"Gift.WearPreview.FreeUpgrade" = "Free\nUpgrade";
+"Gift.WearPreview.LearnMore" = "Learn more about wearing Telegram Gifts >";
+
+"Notification.StarGift.Sold" = "sold";
+"Notification.StarGift.Bought" = "bought";
+"Notification.StarGiftOffer.Offer" = "**%1$@** offered you **%2$@** for your gift **%3$@**.";
+"Notification.StarGiftOffer.OfferYou" = "You offered **%1$@** **%2$@** for their gift **%3$@**.";
+"Notification.StarGiftOffer.Offer.Stars_1" = "%@ Star";
+"Notification.StarGiftOffer.Offer.Stars_any" = "%@ Stars";
+
+"Notification.StarGiftOffer.Status.Accepted" = "This offer was accepted.";
+"Notification.StarGiftOffer.Status.Expired" = "This offer has expired.";
+"Notification.StarGiftOffer.Status.Expires" = "This offer expires in %@";
+"Notification.StarGiftOffer.Status.Rejected" = "This offer was rejected.";
+
+"Notification.StarGiftOffer.Expiration.Hours_1" = "%@ h";
+"Notification.StarGiftOffer.Expiration.Hours_any" = "%@ h";
+"Notification.StarGiftOffer.Expiration.Minutes_1" = "%@ m";
+"Notification.StarGiftOffer.Expiration.Minutes_any" = "%@ m";
+"Notification.StarGiftOffer.Expiration.Delimiter" = " ";
+
+"Chat.GiftPurchaseOffer.AcceptConfirmation.Title" = "Confirm Sale";
+"Chat.GiftPurchaseOffer.AcceptConfirmation.Text" = "Do you want to sell **%1$@** to %2$@ for **%3$@**? You'll receive **%4$@** after fees.";
+"Chat.GiftPurchaseOffer.AcceptConfirmation.Text.Stars_1" = "%@ Star";
+"Chat.GiftPurchaseOffer.AcceptConfirmation.Text.Stars_any" = "%@ Stars";
+"Chat.GiftPurchaseOffer.AcceptConfirmation.BadValue" = "The value of this gift is **%@** higher than the offer.";
+"Chat.GiftPurchaseOffer.AcceptConfirmation.Confirm" = "Confirm Sale";
+
+"Notification.PremiumGift.DaysTitle_1" = "%@ Day Premium";
+"Notification.PremiumGift.DaysTitle_any" = "%@ Days Premium";
+
+"MediaEditor.Audio.Title" = "Audio";
+"MediaEditor.Audio.SavedMusic" = "SAVED MUSIC";
+"MediaEditor.Audio.ShowMore" = "Show More";
+
+"WebApp.AddToAttachmentTitle" = "Add to Attachment Menu";
+
+"Gift.Upgrade.Wearable.Title" = "Wearable";
+"Gift.Upgrade.Wearable.Text" = "Display gifts on your page and set them as profile covers or statuses.";
+"Gift.Upgrade.ViewAllVariants" = "View all variants";
+
+"CocoonInfo.Title" = "COCOON";
+"CocoonInfo.Description" = "**Cocoon** (**Co**nfidential **Co**mpute **O**pen **N**etwork) handles AI tasks **safely** and **efficiently**.";
+"CocoonInfo.Private.Title" = "Private";
+"CocoonInfo.Private.Text" = "No third party can access any data, such as translations, inside Cocoon.";
+"CocoonInfo.Efficient.Title" = "Efficient";
+"CocoonInfo.Efficient.Text" = "Cocoon has allowed Telegram to reduce translation costs by 6x.";
+"CocoonInfo.ForEveryone.Title" = "For Everyone";
+"CocoonInfo.ForEveryone.Text" = "Any developer can use Cocoon for AI features. Learn more at [@cocoon](telegram) or [cocoon.org](web).";
+"CocoonInfo.IntergrateInfo" = "Want to integrate Cocoon into your projects?\nReach out at [t.me/cocoon?direct]()";
+"CocoonInfo.Understood" = "Understood";
+
+"Conversation.Translation.CocoonInfo" = "Translations are powered by\n**#Cocoon**. [How does it work?]()";
+
+"Conversation.EmojiStake.Won" = "%1$@ won %2$@";
+"Conversation.EmojiStake.WonYou" = "You won %@";
+"Conversation.EmojiStake.Lost" = "%1$@ lost %2$@";
+"Conversation.EmojiStake.LostYou" = "You lost %@";
+
+"Conversation.Dice.Stake" = "Stake:";
+"Conversation.Dice.Change" = "change";
+
+"EmojiStake.Title" = "Emoji Stake";
+"EmojiStake.Description" = "An experimental feature for Telegram Premium users.";
+"EmojiStake.ResultsTitle" = "RESULTS AND RETURNS";
+"EmojiStake.StreakInfo" = "A streak resets after 3 # or a stake change.";
+"EmojiStake.StakeTitle" = "STAKE";
+"EmojiStake.StakePlaceholder" = "Amount";
+"EmojiStake.Roll" = "Save and Roll";
+
+"Conversation.Summary.Title" = "AI Summary";
+"Conversation.Summary.Text" = "Tap to see original text";
+
+"Conversation.Summary.Limit.Title" = "AI Summary";
+"Conversation.Summary.Limit.Text" = "Summarize large messages with AI – unlimited with Telegram Premium.";
+
+"Appearance.SendWithCmdEnter" = "Send Messages with ⌘+Enter";
+
+"Notification.StarsGift.Crafted" = "You crafted a new gift";
+
+"Gift.Craft.Title" = "Craft Gift";
+"Gift.Craft.Description" = "Add up to **4 gifts** to craft new\n**$ %@**.\n\nIf crafting fails, all used gifts\nwill be lost.";
+"Gift.Craft.ViewVariants" = "View all craftable models";
+"Gift.Craft.BackdropTooltip" = "**%1$@%** chance the crafted gift will have **%2$@** backdrop.";
+"Gift.Craft.SymbolTooltip" = "**%1$@%** chance the crafted gift will have **%2$@** symbol.";
+"Gift.Craft.Craft" = "Craft %@";
+"Gift.Craft.Crafting.Title" = "Crafting";
+"Gift.Craft.Crafting.Description" = "If crafting fails, all used gifts\nwill be lost.";
+"Gift.Craft.Crafting.SuccessChance" = "%@% Success Chance";
+"Gift.Craft.CraftingFailed.Title" = "Crafting Failed";
+"Gift.Craft.CraftingFailed.Text_1" = "This crafting attempt was unsuccessful.\n**%@ gift** was lost.";
+"Gift.Craft.CraftingFailed.Text_any" = "This crafting attempt was unsuccessful.\n**%@ gifts** were lost.";
+"Gift.Craft.CraftingFailed.CraftAnotherGift" = "Craft Another Gift";
+"Gift.Craft.Info.Title" = "Gift Crafting";
+"Gift.Craft.Info.Description" = "Turn your gifts intro rare, epic,\nuncommon and legendary versions.";
+"Gift.Craft.Info.Paragraph1.Title" = "Get Rare Models";
+"Gift.Craft.Info.Paragraph1.Text" = "Select up to 4 gifts to craft a new exclusive model.";
+"Gift.Craft.Info.Paragraph2.Title" = "Maximize Chances";
+"Gift.Craft.Info.Paragraph2.Text" = "Combine more gifts to increase your odds of success.";
+"Gift.Craft.Info.Paragraph3.Title" = "Affect the Result";
+"Gift.Craft.Info.Paragraph3.Text" = "Use gifts with the same attribute to boost it's chance.";
+"Gift.Craft.Info.Understood" = "Understood";
+"Gift.Craft.Unavailable.Title" = "Crafting Unavailable";
+"Gift.Craft.Unavailable.Text" = "This gift will become available for crafting on **%@**.";
+"Gift.Craft.Error.NotAvailable" = "One of the gifts is not available for crafting.";
+
+"Gift.Craft.Select.Title" = "Select Gifts";
+"Gift.Craft.Select.YourGifts" = "Your Gifts";
+"Gift.Craft.Select.SaleGiftsCount_1" = "%@ Suitable Gift On Sale";
+"Gift.Craft.Select.SaleGiftsCount_any" = "%@ Suitable Gifts On Sale";
+"Gift.Craft.Select.NoGiftsFromCollection" = "You don't have other gifts\nfrom this collection";
+
+"Gift.Attribute.Rare" = "rare";
+"Gift.Attribute.Legendary" = "legendary";
+"Gift.Attribute.Epic" = "epic";
+"Gift.Attribute.Uncommon" = "uncommon";
+
+"SocksProxySetup.CheckStatus" = "Check Status";
+"SocksProxySetup.Warning.Title" = "Warning";
+"SocksProxySetup.Warning.Text" = "This action will expose your IP address to the admin of the proxy server.";
+"SocksProxySetup.Warning.Proceed" = "Proceed";
+
+"Gift.Variants.CollectionInfo.CraftableModel_1" = "**%@** craftable model";
+"Gift.Variants.CollectionInfo.CraftableModel_any" = "**%@** craftable models";
+"Gift.Variants.ViewCraftableModels" = "View Craftable Models";
+"Gift.Variants.ViewPrimaryModels" = "View Primary Models";
+
+"Gift.View.OnSale" = "On sale for %@";
+
+"Gift.Store.Balance.MyStars" = "My Stars";
+"Gift.Store.Balance.MyTon" = "My GRAM";
+
+"Resolve.GiftErrorNotFound" = "Sorry, this gift doesn't seem to exist.";
+"Resolve.GiftErrorBurned" = "Sorry, this gift has already been burned.";
+
+"Notification.StarGift.Burned" = "burned";
+
+"AuthConfirmation.Title" = "Log in to **%@**";
+"AuthConfirmation.Description" = "This site will receive your **name**,\n**username** and **profile photo**.";
+"AuthConfirmation.DescriptionApp" = "This app will receive your **name**,\n**username** and **profile photo**.";
+"AuthConfirmation.Device" = "Device";
+"AuthConfirmation.IpAddress" ="IP Address";
+"AuthConfirmation.Info" ="This login attempt came from the device above.";
+"AuthConfirmation.AllowMessages" = "Allow Messages";
+"AuthConfirmation.AllowMessagesInfo" = "This will allow %@ to message you.";
+"AuthConfirmation.Cancel" = "Cancel";
+"AuthConfirmation.LogIn" = "Log In";
+
+"AuthConfirmation.PhoneNumberConfirmation.Title" = "Phone Number";
+"AuthConfirmation.PhoneNumberConfirmation.Text" = "**%1$@** wants to access your phone number **%2$@**.\n\nAllow access?";
+"AuthConfirmation.PhoneNumberConfirmation.Deny" = "Deny";
+"AuthConfirmation.PhoneNumberConfirmation.Allow" = "Allow";
+
+"AuthConfirmation.LoginSuccess.Title" = "Login Successful";
+"AuthConfirmation.LoginSuccess.Text" = "You are now logged in to [%@]().";
+"AuthConfirmation.LoginSuccess.TextNoNumber" = "You are logged in to [%@](), but you didn't grant access to your phone number.";
+
+"AuthConfirmation.LoginFail.Title" = "Login Failed";
+"AuthConfirmation.LoginFail.Text" = "Please try logging in to [%@]() again.";
+"AuthConfirmation.LoginFail.TextUnknown" = "Please try logging in again.";
+
+"Notification.GroupCreatorChangePending" = "%2$@ will become the new main admin in 7 days if %1$@ does not return.";
+"Notification.GroupCreatorChangeApplied" = "%1$@ has transferred ownership of the group to %2$@.";
+
+"Notification.StarGift.Crafted.Title" = "Crafted Gift";
+"Notification.StarGift.Upgraded.Title" = "Upgraded Gift";
+"Notification.StarGift.Purchased.Title" = "Purchased Gift";
+
+"LeaveGroup.Title" = "Leave %@";
+"LeaveGroup.Text" = "If you leave, **%1$@** will become the owner of **%2$@** in **1 week**.";
+"LeaveGroup.LegacyGroupText" = "If you leave, **%1$@** will immediately become the owner of **%2$@**.";
+"LeaveGroup.AppointAnotherOwner" = "Appoint Another Owner";
+"LeaveGroup.Proceed" = "Leave Group";
+"AppointAnotherOwner.Title" = "Choose New Owner";
+
+"Gift.View.Context.Craft" = "Craft";
+
+"Group.OwnershipTransfer.DescriptionShortInfo" = "This will transfer the full **owner rights** for **%1$@** to **%2$@**.";
+
+"FormattedDate.InSeconds_1" = "in %@ second";
+"FormattedDate.InSeconds_any" = "in %@ seconds";
+"FormattedDate.InMinutes_1" = "in %@ minute";
+"FormattedDate.InMinutes_any" = "in %@ minutes";
+"FormattedDate.InHours_1" = "in %@ hour";
+"FormattedDate.InHours_any" = "in %@ hours";
+"FormattedDate.InDays_1" = "in %@ day";
+"FormattedDate.InDays_any" = "in %@ days";
+
+"FormattedDate.SecondsAgo_1" = "%@ second ago";
+"FormattedDate.SecondsAgo_any" = "%@ seconds ago";
+"FormattedDate.MinutesAgo_1" = "%@ minute ago";
+"FormattedDate.MinutesAgo_any" = "%@ minutes ago";
+"FormattedDate.HoursAgo_1" = "%@ hour ago";
+"FormattedDate.HoursAgo_any" = "%@ hours ago";
+"FormattedDate.DaysAgo_1" = "%@ day ago";
+"FormattedDate.DaysAgo_any" = "%@ days ago";
+
+"FormattedDate.LongDate_m1" = "January %1$@, %2$@";
+"FormattedDate.LongDate_m2" = "February %1$@, %2$@";
+"FormattedDate.LongDate_m3" = "March %1$@, %2$@";
+"FormattedDate.LongDate_m4" = "April %1$@, %2$@";
+"FormattedDate.LongDate_m5" = "May %1$@, %2$@";
+"FormattedDate.LongDate_m6" = "June %1$@, %2$@";
+"FormattedDate.LongDate_m7" = "July %1$@, %2$@";
+"FormattedDate.LongDate_m8" = "August %1$@, %2$@";
+"FormattedDate.LongDate_m9" = "September %1$@, %2$@";
+"FormattedDate.LongDate_m10" = "October %1$@, %2$@";
+"FormattedDate.LongDate_m11" = "November %1$@, %2$@";
+"FormattedDate.LongDate_m12" = "December %1$@, %2$@";
+
+"Gift.Sell.Confirm.Title" = "Confirm Sale";
+"Gift.Sell.Confirm.Text" = "Do you want to list **%1$@** for sale at %2$@?";
+"Gift.Sell.Confirm.ListFor_1" = "List for %@ Star";
+"Gift.Sell.Confirm.ListFor_any" = "List for %@ Stars";
+"Gift.Sell.Confirm.ListForTon" = "List for %@ GRAM";
+
+"Notification.CopyProtection.Enabled" = "%1$@ disabled sharing in this chat";
+"Notification.CopyProtection.EnabledYou" = "You disabled sharing in this chat";
+"Notification.CopyProtection.Disabled" = "%1$@ enabled sharing in this chat";
+"Notification.CopyProtection.DisabledYou" = "You enabled sharing in this chat";
+"Notification.CopyProtection.StillEnabled" = "Sharing in this chat is still disabled";
+"Notification.CopyProtection.Request" = "%@ would like to enable sharing in this chat";
+"Notification.CopyProtection.RequestYou" = "You suggested enabling sharing in this chat";
+"Notification.CopyProtection.RequestChat" = "%@ would like to enable sharing in this chat, which includes:";
+"Notification.CopyProtection.RequestChatYou" = "You suggested enabling sharing in this chat, which includes:";
+"Notification.CopyProtection.RequestChatInfo" = "forwarding messages\nsaving photos and videos\ncopying messages\ntaking screenshots";
+
+"Gallery.CreateSticker" = "Create Sticker";
+
+"Premium.CopyProtection" = "Disable Sharing";
+"Premium.CopyProtectionInfo" = "Prevent forwarding, saving and copying content in private chats.";
+
+"Channel.EditAdmin.PermissionManageRanks" = "Edit Member Tags";
+
+"Group.EditAdmin.MemberTagTitle" = "Member Tag";
+"Group.EditAdmin.MemberTagInfo" = "Add short tag next to %@'s name.";
+
+"Channel.Owner.Title" = "Owner";
+
+"Channel.AdminLog.EditRankOwn" = "Edit Member Tag";
+"Channel.AdminLog.EditRank" = "Edit Member Tags";
+
+"Channel.AdminLog.MessageRankNameNew" = "changed member tag for %1$@:\n%2$@";
+"Channel.AdminLog.MessageRankUsernameNew" = "changed member tag for %1$@ (%2$@):\n%3$@";
+"Channel.AdminLog.MessageRankNew" = "changed member tag:\n%1$@";
+
+"TextFormat.Date" = "Date";
+
+"Gift.Craft.UnavailableBlockchain.Title" = "Crafting Unavailable";
+"Gift.Craft.UnavailableBlockchain.Text" = "This gift can't be used as the first one in crafting because it has been recorded on the blockchain.";
+
+"AuthConfirmation.Emoji.Title" = "Tap the emoji shown\non your other device";
+"AuthConfirmation.Emoji.Description" = "Telegram wants to make sure it's really you.";
+"AuthConfirmation.Emoji.DescriptionFirst" = "Telegram wants to make sure it's really you trying to log in to **%@**.";
+
+"Chat.TagPlaceholder" = "Tag";
+
+"Chat.EnableSharingOffer.Reject" = "Reject";
+"Chat.EnableSharingOffer.Accept" = "Accept";
+
+"Chat.EnableSharingOffer.AcceptConfirmation.Title" = "Enable Sharing";
+"Chat.EnableSharingOffer.AcceptConfirmation.Text" = "Are you sure you want to enable sharing?";
+"Chat.EnableSharingOffer.AcceptConfirmation.Accept" = "Enable";
+
+"Chat.EnableSharingOffer.RejectConfirmation.Title" = "Disable Sharing";
+"Chat.EnableSharingOffer.RejectConfirmation.Text" = "Are you sure you want to keep sharing disabled?";
+"Chat.EnableSharingOffer.RejectConfirmation.Reject" = "Keep Disabled";
+
+"Chat.TagUpdated.Added" = "Tag added";
+"Chat.TagUpdated.Edited" = "Tag edited";
+"Chat.TagUpdated.Removed" = "Tag removed";
+
+"Conversation.FormatDate.Title" = "Date";
+"Conversation.FormatDate.AddDate" = "Add Date";
+"Conversation.FormatDate.EditDate" = "Edit Date";
+"Conversation.FormatDate.RemoveDate" = "Remove Date";
+
+"Conversation.CopyProtectionInfoPrivate" = "**%@** disabled copying and forwarding in this chat.";
+"Conversation.CopyProtectionInfoPrivateYou" = "You disabled copying and forwarding in this chat.";
+
+"Chat.JoinedGroup.Text" = "You joined the group";
+"Chat.JoinedGroup.AddTag" = "Add Tag";
+
+"GroupPermission.NoEditRank" = "no tag";
+
+"Channel.BanUser.PermissionEditRank" = "Edit Member Tag";
+"Channel.BanUser.PermissionEditOwnRank" = "Edit Own Tags";
+
+"Channel.Management.AddAdmin" = "Add Admin";
+"Channel.Management.SaveChanges" = "Save Changes";
+
+"Preview.Gif.AddCaption" = "Add Caption";
+"Preview.Gif.Edit" = "Edit";
+
+"GroupPermission.Member" = "Member";
+"GroupPermission.SaveChanges" = "Save Changes";
+"GroupPermission.AddException" = "Add Exception";
+
+"GroupInfo.ActionSend" = "Send Message";
+"GroupInfo.ActionAddRank" = "Add Member Tag";
+"GroupInfo.ActionEditRank" = "Edit Member Tag";
+"GroupInfo.ActionEditAdminRank" = "Edit Admin Tag";
+"GroupInfo.ActionEditAdmin" = "Edit Admin Rights";
+"GroupInfo.ActionRemove" = "Remove";
+
+"PeerInfo.EnableSharing" = "Enable Sharing";
+"PeerInfo.DisableSharing" = "Disable Sharing";
+
+"Chat.Context.Date.Copy" = "Copy Date";
+"Chat.Context.Date.AddToCalendar" = "Add to Calendar";
+"Chat.Context.Date.SetReminder" = "Set a Reminder";
+
+"Conversation.DateCopied" = "Date copied to clipboard";
+"Conversation.DateReminderSet" = "You have set a reminder in [Saved Messages]().";
+
+"RankInfo.Member.Title" = "Member Tag";
+"RankInfo.Member.Text" = "This gray tag %1$@ is **%2$@'s** member tag. **%3$@** is a member of **%4$@**.";
+"RankInfo.Admin.Title" = "Admin Tag";
+"RankInfo.Admin.Text" = "This green tag %1$@ is **%2$@'s** admin tag. **%3$@** is an administrator of **%4$@**.";
+"RankInfo.Owner.Title" = "Owner Tag";
+"RankInfo.Owner.Text" = "This purple tag %1$@ is **%2$@'s** owner tag. **%3$@** is the owner of **%4$@**.";
+"RankInfo.ChangeInfo" = "Only admins can assign member tags in this group.";
+"RankInfo.MemberTag" = "Member Tag";
+"RankInfo.AdminTag" = "Admin Tag";
+"RankInfo.OwnerTag" = "Owner Tag";
+"RankInfo.SetMyTag" = "Set My Tag";
+
+"EditRank.Title" = "Member Tag";
+"EditRank.Placeholder" = "Add Tag";
+"EditRank.Info" = "Add short tag next to %@'s name.";
+"EditRank.InfoYou" = "Share your role, title, or how you're known in this group. Your tag is visible to all members.";
+"EditRank.AddLater" = "Add Later";
+"EditRank.AddTag" = "Add Tag";
+"EditRank.EditTag" = "Edit Tag";
+"EditRank.RemoveTag" = "Remove Tag";
+
+"BackgroundTasks.UploadingStories_1" = "Uploading Story";
+"BackgroundTasks.UploadingStories_any" = "Uploading %d Stories";
+"BackgroundTasks.StoryOpenAppToContinue" = "Open app to continue";
+"BackgroundTasks.StorySubtitle" = "Running...";
+"BackgroundTasks.StoryFinished" = "Finished";
+
+"BackgroundTasks.UploadingMedia_1" = "Sending Message";
+"BackgroundTasks.UploadingMedia_any" = "Sending %d Messages";
+"BackgroundTasks.MediaSubtitle" = "Running...";
+"BackgroundTasks.MediaFinished" = "Finished";
+
+"DisableSharing.Title" = "Disable Sharing";
+"DisableSharing.Screenshot.Title" = "No Screenshots";
+"DisableSharing.Screenshot.Text" = "Disable screenshots and screen recordings in this chat.";
+"DisableSharing.Forwarding.Title" = "No Forwarding";
+"DisableSharing.Forwarding.Text" = "Disable message forwarding to other chats.";
+"DisableSharing.Saving.Title" = "No Saving";
+"DisableSharing.Saving.Text" = "Disable copying text and saving photos and videos to Photos.";
+"DisableSharing.Confirm" = "Disable Sharing";
+
+"EnableSharing.Title" = "Enable Sharing";
+"EnableSharing.Text" = "You need **%@'s** approval to enable sharing. Send a request?";
+"EnableSharing.SendRequest" = "Send Request";
+
+"OAUTH_REQUEST" = "Login request for %1$@, location: %2$@";
+
+"GroupInfo.AddRank" = "Add Tag";
+
+"Channel.Management.DismissAdmin" = "Dismiss";
+
+"Attachment.ScanDocument" = "Scan Document";
+
+"Month.NomJanuary" = "January";
+"Month.NomFebruary" = "February";
+"Month.NomMarch" = "March";
+"Month.NomApril" = "April";
+"Month.NomMay" = "May";
+"Month.NomJune" = "June";
+"Month.NomJuly" = "July";
+"Month.NomAugust" = "August";
+"Month.NomSeptember" = "September";
+"Month.NomOctober" = "October";
+"Month.NomNovember" = "November";
+"Month.NomDecember" = "December";
+
+"ChannelMessages.LinkTitle" = "LINK TO DIRECT MESSAGES";
+"Chat.ContactChannel" = "CONTACT CHANNEL";
+
+"TextProcessingStyle.Neutral" = "Neutral";
+
+"Notification.PollAddedOption" = "%1$@ added the option \"%2$@\" to the poll";
+"Notification.PollAddedOptionYou" = "You added the option \"%1$@\" to the poll";
+
+"Notification.PollDeletedOption" = "%1$@ deleted the option \"%2$@\" from the poll";
+"Notification.PollDeletedOptionYou" = "You deleted the option \"%1$@\" from the poll";
+
+"Notification.ManagedBotCreated" = "%@ bot created";
+
+"Chat.PollOptionAddedTimestamp.Date" = "Added by %1$@ %2$@";
+"Chat.PollOptionAddedTimestamp.TodayAt" = "Added by %1$@ today at %2$@";
+"Chat.PollOptionAddedTimestamp.YesterdayAt" = "Added by %1$@ yesterday at %2$@";
+
+"Chat.PollOptionAddedTimestampYou.Date" = "Added by you %1$@";
+"Chat.PollOptionAddedTimestampYou.TodayAt" = "Added by you today at %1$@";
+"Chat.PollOptionAddedTimestampYou.YesterdayAt" = "Added by you yesterday at %1$@";
+
+"MessagePoll.EndsIn" = "ends in %@";
+"MessagePoll.EndsInDays_1" = "ends in %@ day";
+"MessagePoll.EndsInDays_any" = "ends in %@ days";
+
+"MessagePoll.ResultsIn" = "results in %@";
+"MessagePoll.ResultsInDays_1" = "results in %@ day";
+"MessagePoll.ResultsInDays_any" = "results in %@ days";
+
+"Premium.AiTools" = "AI Tools";
+"Premium.AiToolsInfo" = "Transform your messages and entire chats in your preferred style and language.";
+
+"Message.LivePhoto" = "Live Photo";
+
+"Attachment.Sticker" = "Sticker";
+"Attachment.Audio" = "Audio";
+
+"Chat.ReplyPanel.ReplyToPollOption" = "Reply to Poll Option";
+
+"SharedMedia.PollCount_1" = "1 poll";
+"SharedMedia.PollCount_any" = "%@ polls";
+
+"PeerInfo.PanePolls" = "Polls";
+
+"MediaPlayer.SavedMusic.RemoveFromProfileShort" = "Remove from Profile";
+
+"Gift.Store.ShowStarsListings" = "Show listings for stars only";
+"Gift.Store.AllListings" = "All Listings";
+"Gift.Store.StarsOnlyListings" = "For Stars Only";
+"Gift.Store.Filter.Stars" = "For Stars";
+"Gift.Store.Filter.Ton" = "For Grams";
+"Gift.Store.Filter.Fragment" = "From Fragment";
+
+"Gift.Onchain.Buy.Sent" = "Purchase sent. **%@** will appear in your wallet shortly.";
+"Gift.Onchain.Buy.SentGift" = "Gift sent. **%1$@** will be delivered to **%2$@** shortly.";
+"Gift.Onchain.Buy.SentGiftNoName" = "Gift sent. **%@** will be delivered to the recipient shortly.";
+"Gift.Onchain.List.Sent" = "**%@** was listed for sale.";
+"Gift.Onchain.Unlist.Sent" = "**%@** was removed from sale.";
+"Gift.Onchain.Reprice.Sent" = "**%1$@** was repriced to **%2$@**.";
+ 
+"Gift.Onchain.WalletRequired.Text" = "You need a Telegram wallet to buy and sell gifts on the blockchain.";
+"Gift.Onchain.WalletCreating.Text" = "Your wallet is still being created. Please try again in a moment.";
+"Gift.Onchain.OpenWallet" = "Open Wallet";
+"Gift.Onchain.InsufficientBalance.Text" = "Not enough Grams in your wallet. This requires **%@** including network fees.";
+"Gift.Onchain.Error.SaleDisabled" = "Fragment listings are unavailable right now.";
+"Gift.Onchain.Error.NotForSale" = "This gift is no longer for sale.";
+"Gift.Onchain.Error.SelfPurchase" = "You can't buy your own listing.";
+"Gift.Onchain.Error.PriceInvalid" = "This price is outside the allowed range.";
+"Gift.Onchain.Error.NotMinted" = "This gift isn't on the blockchain yet.";
+"Gift.Onchain.Error.NotOwner" = "This gift isn't in your wallet.";
+"Gift.Onchain.Error.SaleActive" = "This gift is still listed. Wait for the previous transaction to complete and try again.";
+"Gift.Onchain.Error.SaleInactive" = "This gift isn't listed for sale.";
+"Gift.Onchain.Error.OnlyForSelf" = "Fragment listings can only be bought for yourself.";
+"Gift.Onchain.Error.CancellationPending" = "Your gift was removed from sale, but the network hasn't confirmed it yet. Set the new price once it's confirmed.";
+"Gift.Onchain.Error.RelistFailed" = "Your gift was removed from sale, but listing it at the new price failed: %@";
+"Gift.Onchain.WalletCannotSign.Text" = "Your wallet can't sign transactions on this device. Open the wallet to restore access.";
+"Gift.Onchain.UseEarnings.Title" = "Use Gram Earnings?";
+"Gift.Onchain.UseEarnings.Text" = "**%@** will be moved from Gram Earnings to your balance and used to buy this gift.";
+"Gift.Onchain.UseEarnings.Proceed" = "Proceed";
+"Gift.Onchain.UseEarnings.Pending" = "Your Gram Earnings are on their way to your wallet. Buy the gift once they arrive.";
+
+"MessagePoll.ViewVotes" = "View Votes (%@)";
+"MessagePoll.ViewVote_1" = "%@ vote >";
+"MessagePoll.ViewVote_any" = "%@ votes >";
+"MessagePoll.BackToVote" = "< Vote";
+"MessagePoll.Explanation" = "Explanation";
+
+"Chat.Poll.ReplyToOption" = "Reply to Option";
+"Chat.Poll.VoteOption" = "Vote";
+"Chat.Poll.RetractOptionVote" = "Retract Vote";
+"Chat.Poll.RemoveOption" = "Remove";
+
+"Chat.Poll.ContextMenu.SectionOption" = "Option";
+"Chat.Poll.ContextMenu.SectionPoll" = "Poll";
+"Chat.Poll.ContextMenu.SectionsInfo" = "You're viewing actions for one option.\nYou can switch to actions for the list.";
+
+"CreatePoll.Deadline.Title" = "Deadline";
+"CreatePoll.Deadline.SetDeadline" = "Set Deadline";
+
+"Attachment.File.PollSubtitle.Description" = "Add file to the poll description";
+"Attachment.File.PollSubtitle.Explanation" = "Add file to the quiz explanation";
+
+"Location.PollSubtitle.Description" = "Add location to the poll description";
+"Location.PollSubtitle.Explanation" = "Add location to the quiz explanation";
+"Location.PollSubtitle.PollOption" = "Add location to this option";
+
+"MediaPicker.PollSubtitle.Description" = "Add media to the poll description";
+"MediaPicker.PollSubtitle.Explanation" = "Add media to the quiz explanation";
+"MediaPicker.PollSubtitle.PollOption" = "Add media to this option";
+
+"StickerPicker.Title" = "Sticker";
+"StickerPicker.PollSubtitle.PollOption" = "Add sticker to this option";
+
+"Chat.Poll.HiddenResultsTooltip" = "Results will appear after the poll ends";
+
+"CreatePoll.DescriptionPlaceholder" = "Add Description (optional)";
+"CreatePoll.OptionsTitle" = "OPTIONS";
+
+"CreatePoll.SettingsTitle" = "SETTINGS";
+"CreatePoll.ShowWhoVoted" = "Show Who Voted";
+"CreatePoll.ShowWhoVotedInfo" = "Display voter names on each option";
+"CreatePoll.MultiAnswer" = "Allow Multiple Answers";
+"CreatePoll.MultiAnswerInfo" = "Voters can select more than one option";
+"CreatePoll.AddingOptions" = "Allow Adding Options";
+"CreatePoll.AddingOptionsInfo" = "Participants can suggest new options";
+"CreatePoll.Revoting" = "Allow Revoting";
+"CreatePoll.RevotingInfo" = "Voters can change their vote";
+"CreatePoll.ShuffleOptions" = "Shuffle Options";
+"CreatePoll.ShuffleOptionsInfo" = "Answers appear in random order for each voter";
+"CreatePoll.EnableQuiz" = "Set Correct Answer";
+"CreatePoll.EnableQuizInfo" = "Mark one option as the right answer";
+"CreatePoll.EnableQuizMultiInfo" = "Mark one or more options as the right answer";
+"CreatePoll.LimitDuration" = "Limit Duration";
+"CreatePoll.LimitDurationInfo" = "Automatically close the poll at set time";
+"CreatePoll.LimitDuration.Duration" = "Duration";
+"CreatePoll.LimitDuration.PollEnds" = "Poll Ends";
+"CreatePoll.LimitDuration.HideResults" = "Hide Results";
+"CreatePoll.LimitDuration.HideResultsInfo" = "If you switch this on, results will be visible only after the poll closes.";
+"CreatePoll.MediaUploading.Title" = "Please Wait";
+"CreatePoll.MediaUploading.Text" = "Poll media is still uploading...";
+"CreatePoll.DiscardPoll" = "Discard Poll?";
+
+"CreatePoll.Media.Replace" = "Replace";
+"CreatePoll.Media.Delete" = "Delete";
+"CreatePoll.TimeLimit.Custom" = "Custom";
+
+"MediaPicker.LivePhoto.Live" = "Live";
+"MediaPicker.LivePhoto.Loop" = "Loop";
+"MediaPicker.LivePhoto.Bounce" = "Bounce";
+"MediaPicker.LivePhoto.LiveOff" = "Live Off";
+
+"MediaPicker.LivePhoto.Tooltip.Live" = "Live Photo turned on";
+"MediaPicker.LivePhoto.Tooltip.Loop" = "Live Photo with Loop effect turned on";
+"MediaPicker.LivePhoto.Tooltip.Bounce" = "Live Photo with Bounce effect turned on";
+"MediaPicker.LivePhoto.Tooltip.LiveOff" = "Live Photo turned off";
+
+"AuthConfirmation.UnverifiedApp" = "Unverified App";
+
+"Chat.ManagedBot.CreatedTitle" = "**%@** is ready!";
+"Chat.ManagedBot.CreatedText" = "Tap **Start** below to test your new chatbot. Its behavior is defined by **%@**.";
+"Chat.CreateBotLink" = "Create Bot";
+
+"Chat.InlineTopicMenu.TabAll" = "All";
+
+"CreateBot.Title" = "Create Bot";
+"CreateBot.Text" = "[%@]() would like to create and manage a chatbot on your behalf.";
+"CreateBot.SectionName" = "BOT NAME";
+"CreateBot.SectionUsername" = "BOT USERNAME";
+"CreateBot.NamePlaceholder" = "Name";
+"CreateBot.UsernameStatus.Invalid" = "You can only use **a-z**, **0-9** and underscores.";
+"CreateBot.UsernameStatus.Taken" = "This username is already taken.";
+"CreateBot.UsernameStatus.Short" = "A username must have at least 5 characters.";
+"CreateBot.UsernameStatus.Number" = "A username can't start with a number";
+"CreateBot.UsernameStatus.LimitExceeded_1" = "You can't create more than %d bot.";
+"CreateBot.UsernameStatus.LimitExceeded_any" = "You can't create more than %d bots.";
+"CreateBot.UsernameHint" = "Must end in %1$@ – or %2$@ with [Telegram Premium]().";
+"CreateBot.UsernameHintFree" = "Must end in %@.";
+"CreateBot.UsernameEnding" = "'%@'";
+"CreateBot.UsernameEndingDelimiter" = ", ";
+"CreateBot.UsernameEndingFinalDelimiter" = " or ";
+"CreateBot.UsernameStatus.Long" = "A username can't be longer than 32 characters.";
+"CreateBot.UsernameStatus.PremiumRequired" = "Usernames ending in %@ require Telegram Premium.";
+"CreateBot.UsernameStatus.Subscribe" = "Subscribe >";
+"CreateBot.UsernameStatus.SuffixLimit" = "You can only have %1$@ ending in %2$@ across all your bots.";
+"CreateBot.UsernameStatus.SuffixLimitCount_1" = "%d username";
+"CreateBot.UsernameStatus.SuffixLimitCount_any" = "%d usernames";
+"CreateBot.UnsavedAlert.Title" = "Unsaved Changes";
+"CreateBot.UnsavedAlert.Text" = "You have not finished creating a bot.";
+"CreateBot.UnsavedAlert.Discard" = "Discard";
+"CreateBot.ActionButton" = "Create";
+"CreateBot.InputBadge" = "edit";
+
+"PeerInfo.ManagedBotFooter" = "Created and managed by [@%@]()";
+
+"Conversation.ReadAllPollVotes" = "Read All Poll Votes";
+"Chat.PanelSetBotPhoto" = "Set Profile Photo";
+
+"TextProcessing.TitleEdit" = "AI Editor";
+"TextProcessing.TitleTranslate" = "Translation";
+"TextProcessing.TabTranslate" = "Translate";
+"TextProcessing.TabStylize" = "Style";
+"TextProcessing.TabFix" = "Fix";
+"TextProcessing.ActionTitleNonPremium" = "Increase Limit";
+"TextProcessing.ActionValueNonPremium" = "X50";
+"TextProcessing.ActionApply" = "Apply";
+"TextProcessing.ActionClose" = "Close";
+"TextProcessing.LimitToast.Title" = "Daily limit reached";
+"TextProcessing.LimitToast.Text" = "Get **Telegram Premium** for **50x** more text edits per day.";
+"TextProcessing.Emojify" = "Emojify";
+"TextProcessing.TextExpand" = "more";
+"TextProcessing.TextCollapse" = "less";
+"TextProcessing.Translate.FromLanguage" = "From {}";
+"TextProcessing.Translate.ToLanguage" = "To {}";
+"TextProcessing.OriginalBadge" = "Original:";
+"TextProcessing.OriginalStyleBadge" = "Original";
+"TextProcessing.ResultBadge" = "Result";
+"TextProcessing.Translate.LanguageStyle" = "%1$@ (%2$@)";
+"TextProcessing.StyleTooltip" = "Select Style";
+"TextProcessing.AlertCreatorDeleteStyle.Title" = "Delete Style";
+"TextProcessing.AlertCreatorDeleteStyle.Text" = "Are you sure you want to delete this style? It will be removed for everyone who installed it.";
+"TextProcessing.AlertDeleteStyle.Title" = "Delete Style";
+"TextProcessing.AlertDeleteStyle.Text" = "Are you sure you want to delete this style?";
+"TextProcessing.StyleMenu.Edit" = "Edit Style";
+"TextProcessing.StyleMenu.Share" = "Share Style";
+"TextProcessing.StyleMenu.Delete" = "Delete Style";
+"TextProcessing.StyleMenu.ButtonClose" = "Close";
+"TextProcessing.StyleMenu.ButtonAdd" = "Add Style";
+"TextProcessing.StylePreview.ExampleHeader" = "EXAMPLE";
+"TextProcessing.StylePreview.ExampleHeaderRefresh" = "ANOTHER EXAMPLE";
+"TextProcessing.StylePreview.Subtitle" = "Add this style to instantly\nrewrite your messages.";
+"TextProcessing.StylePreview.Before" = "Before";
+"TextProcessing.StylePreview.After" = "After";
+"TextProcessing.AlertTooManyStyles.Title" = "Too Many Styles";
+"TextProcessing.AlertTooManyStyles.Text" = "Please delete some of your saved styles to create a new one.";
+"TextProcessing.ToastStyleCreated.Title" = "%@ style created!";
+"TextProcessing.ToastStyleCreated.Text" = "Press and hold a style to edit or share the link.";
+"TextProcessing.StyleList.Add" = "Add Style";
+"TextProcessing.StyleFooterAuthor" = "Style by [%@]()";
+"TextProcessing.StyleFooterUserCount_1" = "Used by 1 person";
+"TextProcessing.StyleFooterUserCount_any" = "Used by %d people";
+"TextProcessing.StyleFooterCreatedByFormat" = "%1$@. %2$@";
+"TextProcessing.StyleFooterCreatedBy" = "Created by [%@]()";
+"TextProcessing.StyleFooterCreatedBySimpleFormat" = "%@.";
+"TextProcessing.EditStyle.NamePlaceholder" = "Style Name (for example, \"Pirate\")";
+"TextProcessing.EditStyle.TextPlaceholder" = "Instructions (for example, \"Write like a swashbuckling pirate. Use arr, ye, matey, and talk about treasure, the sea, and rum\")";
+"TextProcessing.EditStyle.TitleCreate" = "New Style";
+"TextProcessing.EditStyle.TitleEdit" = "Edit Style";
+"TextProcessing.EditStyle.ActionCreate" = "Create";
+"TextProcessing.EditStyle.ActionEdit" = "Save";
+"TextProcessing.EditStyle.Delete" = "Delete Style";
+"TextProcessing.EditStyle.AddLink" = "Add a link to my account";
+"TextProcessing.ToastStyleAdded.Title" = "Style Added";
+"TextProcessing.ToastStyleAdded.Text" = "Tap 'AI' → '%@' when typing your next long message.";
+
+"Bot.AlertCanNotCreateBots" = "%@ can't manage other bots.";
+
+"MediaPlayer.PlaylistTitle" = "%@'s Playlist";
+"MediaPlayer.PlaylistYourTitle" = "Your Playlist";
+
+"MediaPlayer.AudioForwardedToSavedMesagesTooltip" = "Audio forwarded to Saved Messages.";
+
+"Attachment.ProfileMusic" = "PROFILE MUSIC";
+"Attachment.ChatsMusic" = "YOUR CHATS";
+"Attachment.PublicMusic" = "PUBLIC CHATS";
+
+"PeerInfo.UnofficialSecurityRisk" = "%@ uses an unofficial Telegram client – messages to this user may be less secure.";
+
+"Gallery.Live" = "LIVE";
+
+"CreatePoll.QuestionNeeded" = "Enter a question";
+"CreatePoll.OptionsNeeded" = "Add at least two options";
+"CreatePoll.OptionsNeededOne" = "Add at least one option";
+"CreatePoll.QuizCorrectOptionNeeded" = "Select a correct option";
+"CreatePoll.QuizCorrectOptionNeededMultiple" = "Select at least one correct option";
+"CreatePoll.QuizCountryNeeded" = "Select at least one country";
+
+"Stars.Intro.Transaction.Commission.Title" = "%@ commission";
+
+"Conversation.ViewPollStats" = "View Statistics";
+"PollStats.Title" = "Poll Stats";
+"PollStats.GraphHeader" = "VOTE TIMELINE";
+
+"CreatePoll.RestrictToSubscribers" = "Restrict to Subscribers";
+"CreatePoll.RestrictToSubscribersInfo" = "Only subscribers who joined 24+ hours ago can vote";
+
+"CreatePoll.LimitCountry" = "Limit by Country";
+"CreatePoll.LimitCountryInfo" = "Only users from selected countries can vote";
+"CreatePoll.AllowedCountries" = "Allowed Countries";
+"CreatePoll.AllowedCountries.Countries_1" = "%@ country";
+"CreatePoll.AllowedCountries.Countries_any" = "%@ countries";
+
+"Chat.Poll.Restriction.Subscribers" = "Only subscribers of **%@** can vote.";
+"Chat.Poll.Restriction.Subscribers.TimeLimit" = "Only subscribers who joined more than **24 hours** ago can vote.";
+"Chat.Poll.Restriction.Country" = "Only users from %@ can vote.";
+"Chat.Poll.Restriction.SubscribersCountry" = "Only subscribers of **%@** from %@ can vote.";
+"Chat.Poll.Restriction.Country.CountriesDelimiter" = ", ";
+"Chat.Poll.Restriction.Country.CountriesLastDelimiter" = " and ";
+
+"Conversation.MessageGuestChatForUser" = "for %@";
+
+"Settings.About.PrivacyHelpEmpty" = "A few words about you.";
+"Settings.About.PrivacyHelpEveryone" = "Everyone can see your bio. [Change >]()";
+"Settings.About.PrivacyHelpContacts" = "Only your contacts can see your bio. [Change >]()";
+"Settings.About.PrivacyHelpNobody" = "Nobody can see your bio. [Change >]()";
+
+"Settings.Birthday.PrivacyHelpEveryone" = "Everyone can see your birthday. [Change >]()";
+"Settings.Birthday.PrivacyHelpContacts" = "Only your contacts can see your birthday. [Change >]()";
+"Settings.Birthday.PrivacyHelpNobody" = "Nobody can see your birthday. [Change >]()";
+
+"GroupPermission.NoSendReactions" = "no reactions";
+"Channel.BanUser.PermissionSendReactions" = "Send Reactions";
+
+"Chat.AdminAction.ToastReactionsDeletedTitleSingle" = "Reaction Deleted";
+"Chat.AdminAction.ToastReactionsDeletedTextSingle" = "Reaction Deleted.";
+"Chat.AdminAction.ToastReactionsDeletedTextMultiple" = "Reactions Deleted.";
+"Chat.AdminAction.ToastMessagesAndReactionsDeletedText" = "Messages and reactions deleted.";
+
+"Premium.SignUp.SignUpNewInfo" = "Get Telegram Premium for %@";
+"Premium.SignUp.SignUpNewInfo.Days_1" = "%@ day";
+"Premium.SignUp.SignUpNewInfo.Days_any" = "%@ days";
+"Premium.SignUp.SignUpNewInfoNone" = "Get Telegram Premium";
+
+"Login.Fee.Support.NewText.Days_1" = "%@ day";
+"Login.Fee.Support.NewText.Days_any" = "%@ days";
+"Login.Fee.Support.NewText" = "Sign up for a %@ Telegram Premium subscription to help cover the SMS costs.";
+"Login.Fee.Support.NewTextNone" = "Sign up for Telegram Premium subscription to help cover the SMS costs.";
+
+"Login.Fee.GetPremiumNone" = "Get Telegram Premium";
+"Login.Fee.GetPremiumForDays" = "Get Telegram Premium for %@";
+"Login.Fee.GetPremiumForDays.Days_1" = "%@ day";
+"Login.Fee.GetPremiumForDays.Days_any" = "%@ days";
+
+"PeerInfo.DeleteReaction" = "Delete Reaction";
+"Chat.DeleteReactionInfo" = "Tap and hold to delete reaction.";
+
+"Chat.AdminActionSheet.DeleteReactionTitle" = "Delete 1 Reaction";
+"Chat.AdminActionSheet.DeleteAllMessages" = "Delete All Messages";
+"Chat.AdminActionSheet.DeleteAllReactions" = "Delete All Reactions";
+
+"Conversation.CalendarSearch.Title" = "Search";
+"Conversation.CalendarSearch.Done" = "Done";
+
+"ScheduleMessage.SilentPosting.YouEnabled" = "You will receive a silent notification";
+"ScheduleMessage.SilentPosting.YouDisabled" = "You will be notified";
+"ScheduleMessage.SilentPosting.UserEnabled" = "%@ will receive a silent notification";
+"ScheduleMessage.SilentPosting.UserDisabled" = "%@ will be notified";
+"ScheduleMessage.SilentPosting.GroupEnabled" = "Members will receive a silent notification";
+"ScheduleMessage.SilentPosting.GroupDisabled" = "Members will be notified";
+"ScheduleMessage.SilentPosting.ChannelEnabled" = "Subscribers will receive a silent notification";
+"ScheduleMessage.SilentPosting.ChannelDisabled" = "Subscribers will be notified";
+
+"Settings.ChatAutomation" = "Chat Automation";
+"Settings.ChatAutomationInfo" = "Add a bot to reply to messages on your behalf.";
+"Settings.ChatAutomationOff" = "Off";
+
+"Chat.SendReactionRestricted" = "You cannot send reactions in this chat.";
+
+"ChatbotSetup.BotInstalled" = "%@ now manages your account.";
+
+"ChatbotSetup.SetupNotCompleted.Title" = "No Bot Added";
+"ChatbotSetup.SetupNotCompleted.Text" = "You haven’t added a bot to manage your account. Leave anyway?";
+"ChatbotSetup.SetupNotCompleted.Leave" = "Leave";
+
+"Chat.SavedMessagesStatusViewAsChats" = "Tap to view as chats";
+"Chat.ToastVoiceMessageDeviceMuted" = "Device is muted.";
+
+"VideoChat.StatusPeerJoined" = "%@ joined";
+"VideoChat.StatusPeerLeft" = "%@ left";
+
+"ChatList.BotConnectionReview.PanelTitle" = "A bot just got access to your messages!";
+"ChatList.BotConnectionReview.PanelText" = "%1$@ connected to your account from %2$@ (%3$@). Was this you?";
+
+"RecentSession.ConnectedBot.Subtitle" = "Chat Automation Bot";
+"RecentSession.ConnectedBot.ConnectedFrom" = "CONNECTED FROM";
+"RecentSession.ConnectedBot.Date" = "Date";
+"RecentSession.ConnectedBot.Device" = "Device";
+"RecentSessions.ConnectedBot.ConnectedTime" = "connected %@";
+"RecentSessions.ConnectedBot.TerminateCheckbox" = "Also terminate %@";
+
+"Chat.GuestChatMessageTooltip" = "This bot can't read the chat – only the messages where it was mentioned.";
+
+"MediaPicker.SetNewGroupPhoto" = "Set new group photo";
+"MediaPicker.SetNewChannelPhoto" = "Set new channel photo";
+"MediaPicker.SetNewCommunityPhoto" = "Set new community photo";
+
+"Attachment.Link" = "Link";
+
+"Checkout.PaymentMethod.Proceed" = "Proceed";
+"Checkout.ShippingMethod.Proceed" = "Proceed";
+
+"OpenLinkConfirmation.Title" = "Open link?";
+"OpenLinkConfirmation.Open" = "Open";
+
+"Chat.ContextMenu.OpenInBrowser" = "Open in Browser";
+"Chat.ContextMenu.OpenInApp" = "Open In-App";
+
+"CreatePoll.Link.Description" = "Attach a link to this option.";
+
+"ChatList.ClearSearchHistory.Confirm" = "Clear";
+
+"ChatList.RemoveFolderConfirmationTitle" = "Remove %@?";
+
+"SocksProxySetup.QrCode.TgLink" = "tg:// link";
+"SocksProxySetup.QrCode.TMeLink" = "t.me link";
+
+"WebBrowser.OpenLinksInfo" = "Open links inside Telegram instead of your default browser for more privacy.";
+"WebBrowser.Exceptions.OpenInApp" = "OPEN IN-APP";
+"WebBrowser.Exceptions.DontOpenInApp" = "DON'T OPEN IN-APP";
+"WebBrowser.Exceptions.InAppInfo" = "These sites will still be opened in-app.";
+"WebBrowser.Exceptions.DeleteAll" = "Delete All Exceptions";
+
+"RichTextPreview.Formula" = "[formula]";
+"RichTextPreview.Table" = "[table]";
+"RichTextPreview.Music" = "Music";
+
+"WebBrowser.Exception.OpenInApp" = "Always open this site in-app";
+"WebBrowser.Exception.OpenInBrowser" = "Always open this site in browser";
+"WebBrowser.ExceptionAdded.Title" = "Exception Added";
+"WebBrowser.ExceptionAdded.Text" = "This site will always open in-app.";
+
+"WebApp.GuardDisclaimerText" = "**%1$@** uses **%2$@** to welcome new members. You must agree to the Terms of Use of mini apps to continue.";
+
+"Currency.Grams_1" = "%@ Gram";
+"Currency.Grams_any" = "%@ Grams";
+
+"Gift.Buy.Confirm.BuyForGrams_1" = "Buy for %@ Gram";
+"Gift.Buy.Confirm.BuyForGrams_any" = "Buy for %@ Grams";
+
+"Gift.Sell.Confirm.ListForGrams_1" = "List for %@ Gram";
+"Gift.Sell.Confirm.ListForGrams_any" = "List for %@ Grams";
+
+"Chat.PrivateMessageSentTimestamp.Date" = "sent %@";
+"Chat.PrivateMessageSentTimestamp.TodayAt" = "sent today at %@";
+"Chat.PrivateMessageSentTimestamp.YesterdayAt" = "sent yesterday at %@";
+
+"Message.EditFullDateFormat" = "edited on %1$@, %2$@";
+"Message.EditTodayFullDateFormat" = "edited at %1$@";
+
+"WebBrowser.Exceptions.Create.ExternalText" = "Enter a domain that you don't want to be opened in the external browser.";
+
+"Settings.SetPhoto" = "Set Photo";
+"Settings.ChangePhoto" = "Change Photo";
+
+"ChatList.Context.Ungroup" = "Ungroup";
+"ChatList.UngroupCommunity.Title" = "Ungroup Chats?";
+"ChatList.UngroupCommunity.Text" = "Chats from this community will appear separately in your chat list.";
+"ChatList.UngroupCommunity.Action" = "Ungroup";
+
+"Community.RemoveChat.Title" = "Remove chat from community?";
+"Community.RemoveChat.Text" = "This chat will be removed from the community.";
+"Community.RemoveChat.Remove" = "Remove";
+
+"Community.View.Title" = "Community";
+"Community.View.SectionJoined" = "CHATS YOU ARE IN";
+"Community.View.SectionVisible" = "CHATS YOU CAN VIEW";
+"Community.View.SectionRequestable" = "CHATS YOU CAN REQUEST TO JOIN";
+"Community.View.SectionHidden" = "HIDDEN CHATS";
+"Community.View.HiddenChatToast" = "You can't join or view this chat until an admin invites you.";
+"Community.View.PendingRequests" = "Pending Requests";
+"Community.View.PendingRequestHeader" = "PENDING REQUEST";
+"Community.View.ShowAsOneChat" = "Show as One Chat";
+"Community.View.ShowAsOneChatInfo" = "Group all community chats into one item in the chat list.";
+"Community.View.AddChatButton" = "Add a Chat to Community";
+"Community.View.PendingRequestApprovedToast" = "You've added the group to the community.";
+"Community.View.PendingRequestDeclinedToast" = "You declined adding the group to the community.";
+"Community.View.ChatsLimitReached" = "Sorry, this community has reached the maximum number of chats.";
+"Community.Request.UnknownRequester" = "Someone";
+"Community.Request.RequesterSuggestsGroup" = "%@ suggests this group:";
+"Community.Request.RequesterSuggestsChannel" = "%@ suggests this channel:";
+"Community.Request.RequesterSuggestsBot" = "%@ suggests this bot:";
+"Community.Request.PrivateStatus" = "visible only to its members";
+"Community.Request.Decline" = "Decline";
+"Community.Request.Add" = "Add";
+"Community.Request.Title" = "Pending Requests";
+"Community.Request.EmptyTitle" = "No Pending Requests";
+"Community.Request.EmptyText" = "There are no more chats suggested for this community.";
+"Community.Request.AddAll" = "Add All";
+"Community.Request.AddAllChats" = "Add All Chats";
+"Community.Request.AddAllConfirmation" = "Do you want to add %@ chats to the community?";
+"Community.Request.DeclineAll" = "Decline All";
+"Community.Request.DeclineAllConfirmation" = "Do you want to decline all %@ requests to join the community?";
+"Community.Request.ApprovalInfo" = "Chats require admin approval before they're added to the community. [Change Settings >](settings)";
+"Community.Request.SectionTitle_1" = "%@ CHAT SUGGESTED FOR THIS COMMUNITY";
+"Community.Request.SectionTitle_any" = "%@ CHATS SUGGESTED FOR THIS COMMUNITY";
+"Community.Request.ApprovedToast" = "You've added the group to the community.";
+"Community.Request.DeclinedToast" = "You declined adding the group to the community.";
+
+"Community.Edit.DeleteCommunity" = "Delete Community";
+"Community.Edit.DeleteConfirmationText" = "Are you sure you want to delete this community?";
+"Community.Edit.AddChat" = "Add Chat to Community";
+"Community.Edit.CommunityNamePlaceholder" = "Community Name";
+"Community.Edit.WhoCanAddChats" = "WHO CAN ADD CHATS";
+"Community.Edit.PermissionAllMembers" = "All Members";
+"Community.Edit.PermissionAllMembersInfo" = "Allow members to add their groups and channels to the community.";
+"Community.Edit.PermissionOnlyAdmins" = "Only Admins";
+"Community.Edit.PermissionOnlyAdminsInfo" = "Chats suggested by community members require admin approval.";
+"Community.Edit.Administrators" = "Administrators";
+"Community.Edit.PendingRequests" = "Pending Requests";
+"Community.Edit.RemovedUsers" = "Removed Users";
+"Community.Edit.ChatsLimitReached" = "Sorry, this community has reached the maximum number of chats.";
+"Community.Edit.ChatsHeader_1" = "%@ CHAT";
+"Community.Edit.ChatsHeader_any" = "%@ CHATS";
+
+"Community.EditAdmin.PermissionChangeInfo" = "Edit Community Info";
+"Community.EditAdmin.PermissionManageLinkedPeers" = "Edit Chat List";
+"Community.EditAdmin.PermissionBanUsers" = "Ban Members";
+"Community.EditAdmin.PermissionAddAdmins" = "Add Community Admins";
+
+"Community.Admins.Title" = "Admins";
+"Community.Admins.SectionTitle" = "COMMUNITY ADMINS";
+"Community.Admins.AddAdmin" = "Add Admin";
+"Community.Admins.Info" = "You can add admins to help you manage your community.";
+
+"Community.Blacklist.Title" = "Removed Users";
+"Community.Blacklist.RemoveUser" = "Remove User";
+"Community.Blacklist.Info" = "Users removed from the community by admins cannot rejoin it via invite links.";
+"Community.Blacklist.UsersSectionTitle" = "REMOVED USERS";
+
+"Community.AdminActions.Footer_1" = "The user will be removed from [%@ chat >](community)";
+"Community.AdminActions.Footer_any" = "The user will be removed from [%@ chats >](community)";
+"Community.AdminActions.BanFromCommunity" = "Ban from the Community";
+"Community.AdminActions.WarningTitle" = "Warning";
+"Community.AdminActions.WarningChatCount_1" = "%@ chat";
+"Community.AdminActions.WarningChatCount_any" = "%@ chats";
+"Community.AdminActions.WarningText" = "Banning **%@** will also remove **%@** they created from the community.";
+
+"Community.List.Title" = "Community";
+"Community.List.SubtitleGroup" = "Make your group a part of community with multiple related chats.";
+"Community.List.SubtitleChannel" = "Make your channel a part of community with multiple related chats.";
+"Community.List.SubtitleBot" = "Make your bot a part of community with multiple related chats.";
+"Community.List.CreateCommunity" = "Create Community";
+"Community.List.ChatCount_1" = "%@ chat";
+"Community.List.ChatCount_any" = "%@ chats";
+"Community.List.AddToExistingHeader" = "ADD TO AN EXISTING COMMUNITY";
+
+"Community.Add.Title" = "Add Chat";
+"Community.Add.VisibilityHeader" = "CHAT VISIBILITY";
+"Community.Add.VisibilityInfo" = "You won't be able to change this later.";
+"Community.Add.VisibilityVisible" = "Visible";
+"Community.Add.VisibilityVisibleInfo" = "Anyone in the community will be able to see this chat.";
+"Community.Add.VisibilityHidden" = "Hidden";
+"Community.Add.VisibilityHiddenInfo" = "Only invited members and community admins will see this chat.";
+"Community.Add.ActionAddToCommunity" = "Add to Community";
+
+"Community.Add.Confirm.TextGroup" = "If this group is approved by a community admin, its members will be able to join or request to join other chats in the community.";
+"Community.Add.Confirm.TextChannel" = "If this channel is approved by a community admin, its subscribers will be able to join or request to join other chats in the community.";
+"Community.Add.Confirm.TextBot" = "If this bot is approved by a community admin, community members will be able to see and use it.";
+"Community.Add.Confirm.Add" = "Add";
+
+"Community.AddChat.Title" = "Add a Chat";
+"Community.AddChat.Description" = "Select a chat to add to this community";
+
+"Community.Chat.JoinToView" = "You need to join this group to view its messages.";
+"Community.PrivateChat.Info" = "This group is invite-only.\nOnly its members can view it.";
+"Community.PrivateChat.MessageOwner" = "Message Group Owner";
+"Community.CommunityAdded.View" = "View";
+
+"Privacy.GroupsAndChannels.InviteToCommunityError" = "Sorry, you cannot add %@ to the community because of %@'s privacy settings.";
+
+"Notification.CommunityAddedGroup" = "%1$@ added this group to %2$@ community";
+"Notification.CommunityAddedGroupUnknown" = "This group was added to %1$@ community";
+"Notification.CommunityAddedGroupYou" = "You added this group to %1$@ community";
+"Notification.CommunityRemovedGroup" = "%1$@ removed this group from a community";
+"Notification.CommunityRemovedGroupYou" = "You removed this group from a community";
+
+"Notification.CommunityAddedChannel" = "The channel was added to %1$@ community";
+"Notification.CommunityRemovedChannel" = "The channel was removed from a community";
+
+"Notification.CommunityAddedBot" = "The bot was added to %1$@ community";
+"Notification.CommunityRemovedBot" = "The bot was removed from a community";
+
+"AvatarEditor.SetCommunityPhoto" = "Set as Community Photo";
+
+"Premium.RichText" = "Formatting Tools";
+"Premium.RichTextInfo" = "Add headers, tables, lists, AI and inline media to messages.";
+
+"ChatList.Remove" = "Remove";
+
+"Premium.Limits.Messages" = "Messages";
+"Premium.Limits.MessagesInfo" = "Express yourself with longer messages";
+
+"Attachment.Article" = "Article";
+"RichText.AddMediaTitle" = "Add Media";
+"RichText.RemoveFormattingTitle" = "Remove Formatting?";
+"RichText.RemoveFormattingText" = "This message includes rich formatting, which requires Telegram Premium.";
+"RichText.SubscribeToPremium" = "Subscribe to Premium";
+"RichText.SendWithoutFormatting" = "Send Without Formatting";
+"RichText.CaptionRemoveFormattingText" = "Media captions can't contain buttons, headings, lists, tables or other rich formatting. The caption will be saved as text without them.";
+"RichText.SaveWithoutFormatting" = "Save Without Formatting";
+"RichText.LinkTitle" = "Link";
+"RichText.LinkText" = "Set a URL for the selected text";
+"RichText.LinkSet" = "Set";
+"RichText.LinkRemove" = "Remove";
+"RichText.PremiumToastText" = "Sending a message with this formatting will require [Telegram Premium]().";
+"RichText.TableMenu.Alignment" = "Alignment";
+"RichText.FormulaAdd" = "Add Formula";
+"RichText.FormulaEdit" = "Edit Formula";
+"RichText.FormulaSectionSourceTitle" = "LATEX";
+"RichText.FormulaSectionResultTitle" = "RESULT";
+"RichText.TitleArticle" = "Text";
+"RichText.MenuHeading" = "Heading";
+"RichText.MenuHeadingItem" = "Heading %@";
+"RichText.MenuText" = "Text";
+"RichText.MenuQuote" = "Quote";
+"RichText.MenuPullquote" = "Pullquote";
+"RichText.MenuCode" = "Code";
+"RichText.MenuFormula" = "Formula";
+"RichText.MenuFormulaInline" = "Inline";
+"RichText.MenuFormulaStandalone" = "Standalone";
+"RichText.Menu.List.None" = "None";
+"RichText.Menu.List.Bullet" = "Bulleted List";
+"RichText.Menu.List.Numbered" = "Numbered List";
+"RichText.Menu.List.Checklist" = "Checklist";
+"RichText.Menu.List.Detail" = "Toggle Block";
+"RichText.Menu.Table.Copy" = "Copy Table";
+"RichText.Menu.Table.ConvertToText" = "Convert to Text";
+"RichText.Menu.Table.Delete" = "Delete Table";
+"RichText.Menu.Table.HighlightOn" = "Highlight";
+"RichText.Menu.Table.HighlightOff" = "Remove Highlight";
+"RichText.Menu.Table.CompactOn" = "Compact";
+"RichText.Menu.Table.CompactOff" = "Remove Compact";
+"RichText.Menu.Table.AddColumnLeft" = "Add Column Left";
+"RichText.Menu.Table.AddColumnRight" = "Add Column Right";
+"RichText.Menu.Table.DeleteColumn" = "Delete Column";
+"RichText.Menu.Table.AddRowAbove" = "Add Row Above";
+"RichText.Menu.Table.AddRowBelow" = "Add Row Below";
+"RichText.Menu.Table.DeleteRow" = "Delete Row";
+"RichText.Menu.Table.MergeCells" = "Merge Cells";
+"RichText.Menu.Table.SplitCell" = "Split Cell";
+"RichText.PlaceholderBody" = "Type something...";
+"RichText.PlaceholderQuote" = "Type a quote here";
+"RichText.PlaceholderQuoteAuthor" = "Add author";
+"RichText.PlaceholderCaption" = "Add caption";
+"RichText.PlaceholderCode" = "Type code here";
+"RichText.PlaceholderCodeLanguage" = "Language";
+"RichText.PlaceholderDetailTitle" = "Title";
+
+"TextProcessing.TitleAICompose" = "Create with AI";
+"TextProcessing.ActionAddToPage" = "Add to Page";
+"TextProcessing.ActionGenerate" = "Generate";
+"TextProcessing.StyleList.Prompt" = "Prompt";
+"TextProcessing.PromptPlaceholder" = "Generate text, formulas, or tables...";
+
+"GroupInfo.WelcomeMessages" = "Welcome Message";
+"WelcomeMessages.Title" = "Welcome Message";
+"WelcomeMessages.EmptyTitle" = "Create a Welcome Message";
+"WelcomeMessages.EmptyText" = "Automatically greet new members when they join.";
+"WelcomeMessages.Off" = "Off";
+"WelcomeMessages.ServiceHeader1" = "New members will see this message when they join";
+"WelcomeMessages.ServiceHeader2" = "Touch and hold it to delete it";
+"WelcomeMessages.MessageLimitReachedText_1" = "Limit of %@ message reached";
+"WelcomeMessages.MessageLimitReachedText_any" = "Limit of %@ messages reached";
+"Chat.Placeholder.WelcomeMessage" = "Add a message...";
+
+"Chat.EphemeralMessage.BadgeYou" = "Only visible to you";
+"Chat.EphemeralMessage.Badge" = "Only visible to %@";
+"Chat.EphemeralMessage.AnchoredInfo" = "This version of the message is only visible to you.";
+"Chat.EphemeralMessage.Revert" = "Revert";
+"Chat.EphemeralMessage.RevertInfo" = "Restores the message to it's original content";
+
+"Channel.EditAdmin.PermissionManageWelcomeMessages" = "Manage Welcome Messages";
+"Channel.EditAdmin.PermissionSendWelcomeMessagesGroup" = "Send Welcome Messages";
+"Channel.EditAdmin.PermissionSendWelcomeMessagesChannel" = "Send Welcome Messages";
+
+"RichText.ButtonEditorTitle" = "Button";
+"RichText.ButtonLabelPlaceholder" = "Label";
+"RichText.ButtonURLPlaceholder" = "URL";
+"RichText.ButtonSectionContent" = "CONTENT";
+"RichText.ButtonSectionStyle" = "STYLE";
+"RichText.ButtonDelete" = "Delete Button";
+"RichText.ButtonStyleDefault" = "Default";
+"RichText.ButtonStylePrimary" = "Primary";
+"RichText.ButtonStyleDanger" = "Danger";
+"RichText.ButtonStyleSuccess" = "Success";
+"RichText.ButtonStyleLink" = "Link";
+"RichText.ButtonActionDisabled" = "Disabled";
+"RichText.ButtonActionNotEditable" = "This button's action can't be edited";
+"RichText.ButtonSectionAction" = "ACTION";
+"RichText.ButtonActionTypeURL" = "URL";
+"RichText.ButtonActionTypeCopy" = "Copy Text";
+"RichText.ButtonActionTypeUserProfile" = "User Profile";
+"RichText.ButtonCopyTextPlaceholder" = "Text to Copy";
+"RichText.ButtonChooseUser" = "Choose User";
+"RichText.MenuInlineButton" = "Button";
+"RichText.MenuButtonRow" = "Button Row";
+"RichText.MenuButtonInline" = "Inline";
+"RichText.ButtonRowAlignment" = "Alignment";
+"RichText.ButtonRowAlignJustify" = "Justify";
+"RichText.ButtonRowAlignLeft" = "Left";
+"RichText.ButtonRowAlignCenter" = "Center";
+"RichText.ButtonRowAlignRight" = "Right";
+"RichText.ButtonRowDelete" = "Delete Row";
+"RichText.ButtonRowAdd" = "Add Button";
+"RichText.Menu.Table.BordersOn" = "Show Borders";
+"RichText.Menu.Table.BordersOff" = "Hide Borders";
+
+"Notification.JoinedGroupViaCommunity" = "%@ joined the group via community";
+"Notification.JoinedGroupViaCommunityYou" = "You joined the group via community";
+"Gift.Message.InputPlaceholder" = "Add message…";
+"Gift.Message.MakePublic" = "Make message public";
+"Gift.Message.PreviewInChat" = "Preview in chat";
+"Gift.Message.SendNow" = "Send Now";
+"Gift.Message.ToastText" = "You can add a message for **%@** or send **%@** right away.";
+"Gift.Message.ToastTitle" = "Add Message";
+"Gift.Message.YourMessage" = "Your message...";
+
+"REACT_PHOTO_SECRET" = "%1$@|reacted %2$@ to your self-destructing photo";
+"REACT_VIDEO_SECRET" = "%1$@|reacted %2$@ to your self-destructing video";
+"REACT_TODO_APPEND" = "%1$@|reacted %2$@ to your todo update";
+"REACT_TODO_DONE" = "%1$@|reacted %2$@ to your todo update";
+"REACT_GAME_SCORE" = "%1$@|reacted %2$@ to your game score";
+"REACT_PAID_MEDIA" = "%1$@|reacted %2$@ to your paid post";
+"REACT_STORY_MENTION" = "%1$@|reacted %2$@ to your story mention";
+"REACT_GIVEAWAY_STARS" = "%1$@|reacted %2$@ to your giveaway";
+"REACT_GIFTCODE" = "%1$@|reacted %2$@ to your Gift Code";
+"REACT_THEME" = "%1$@|reacted %2$@ to your theme change";
+"REACT_GIFT_THEME" = "%1$@|reacted %2$@ to your theme change";
+"REACT_NOTHEME" = "%1$@|reacted %2$@ to your theme change";
+"REACT_WALLPAPER" = "%1$@|reacted %2$@ to the new background";
+"REACT_SAME_WALLPAPER" = "%1$@|reacted %2$@ to the same background";
+"REACT_SUGGEST_USERPIC" = "%1$@|reacted %2$@ to your photo suggestion";
+"REACT_SUGGEST_BIRTHDAY" = "%1$@|reacted %2$@ to your birthday suggestion";
+"REACT_RECURRING_PAY" = "%1$@|reacted %2$@ to your payment";
+"REACT_STARGIFT" = "%1$@|reacted %2$@ to your Gift worth of %3$@ stars";
+"REACT_UNIQUE_STARGIFT" = "%1$@|reacted %2$@ to your Gift";
+"REACT_STARGIFT_UPGRADE" = "%1$@|reacted %2$@ to your upgraded Gift";
+"REACT_STARGIFT_PREPAID_UPGRADE" = "%1$@|reacted %2$@ to your Gift upgrade worth %3$@ Stars";
+"REACT_STARGIFT_UNPACK_UPGRADE" = "%1$@|reacted %2$@ to the Gift you helped upgrade";
+"REACT_GRAM_TRANSFER" = "%1$@|reacted %2$@ to your %3$@ transfer";
+"REACT_GRAM_TRANSFER_COMMENT" = "%1$@|reacted %2$@ to your %3$@ transfer: %4$@";
+"REACT_WALLET_TONCONNECT_REQUEST" = "%1$@|reacted %2$@ to your TON Connect request";
+"REACT_PROXIMITY" = "%1$@|reacted %2$@ to your proximity alert";
+"REACT_SCREENSHOT" = "%1$@|reacted %2$@ to your screenshot";
+
+"CHAT_REACT_GAME_SCORE" = "%2$@|%1$@ reacted %3$@ to your game score";
+"CHAT_REACT_STORY" = "%2$@|%1$@ reacted %3$@ to your story";
+"CHAT_REACT_THEME" = "%2$@|%1$@ reacted %3$@ to your theme change";
+"CHAT_REACT_NOTHEME" = "%2$@|%1$@ reacted %3$@ to your theme change";
+"CHAT_REACT_POLL_APPEND" = "%2$@|%1$@ reacted %3$@ to your poll update";
+"CHAT_REACT_TODO_APPEND" = "%2$@|%1$@ reacted %3$@ to your todo update";
+"CHAT_REACT_TODO_DONE" = "%2$@|%1$@ reacted %3$@ to your todo update";
+
+"RichTextPreview.EmbeddedContent" = "Embedded content";
+"RichTextPreview.Channel" = "Channel";
+
+"RichText.AddEmoji" = "Add emoji";
+
+"ChatList.FoldersTip" = "Tap and hold  #**Chats**\nto view all folders.";
+
+"VoiceOver.Chat.Stop" = "Stop";
+
+"Attachment.Money" = "Money";
+"Settings.Money" = "Money";
+
+"PasscodeSettings.UpdateError" = "Couldn't update the passcode. Unlock again and try once more.";
+"PasscodeSettings.VerificationError" = "Couldn't verify the passcode. Please try again.";
+"PasscodeSettings.LockTelegram" = "Lock Telegram";
+"PasscodeSettings.LockWallet" = "Lock Money";
+"PasscodeSettings.WalletConfirmWithPasscode" = "Confirm with Passcode";
+"PasscodeSettings.WalletConfirmWithFaceId" = "Confirm with Face ID";
+"PasscodeSettings.WalletConfirmWithTouchId" = "Confirm with Touch ID";
+"PasscodeSettings.WalletProtectionInfo" = "Required when sending funds or confirming other sensitive Wallet actions.";
+"PasscodeSettings.WalletProtectionError" = "Couldn't update wallet protection. Please try again.";
+"PasscodeSettings.WalletEnableBiometricsReason" = "Enable biometrics for your wallets";
+"PasscodeSettings.TurnOffWalletProtectionWarning" = "This will also turn off passcode and biometric protection for every wallet on this device.";
+
+"Notification.GramTransfer" = "%1$@ sent you %2$@";
+"Notification.GramTransfer.Compact" = "sent you %@";
+"Notification.GramTransferYou" = "You sent %1$@ %2$@";
+"Notification.GramTransfer.WithFiat" = "%1$@ sent you %2$@ (%3$@)";
+"Notification.GramTransfer.WithFiatYou" = "You sent %1$@ %2$@ (%3$@)";
+"Chat.GramTransfer.Received" = "received";
+"Chat.GramTransfer.Sent" = "sent";
+
+"Wallet.Unavailable" = "Wallet is currently unavailable.";
+"Wallet.AuthenticationReason" = "Confirm access to your wallet";
+"Wallet.SendMoney" = "Send Money";
+"Wallet.PublicBalanceNotice" = "Your balance is public due to blockchain transparency.";
+"Wallet.PeerBalanceNotice" = "%1$@ owns %2$@ on the TON blockchain.";
+"Wallet.HowDoesItWork" = "How does it work?";
+"Wallet.CopyAddress" = "Copy Address";
+"Wallet.ViewProfile" = "View Profile >";
+"Wallet.UnlinkedAddress" = "This address has no linked Telegram account.";
+
+"Wallet.Transaction.Transfer" = "Transfer";
+"Wallet.Transaction.CallContract" = "Call Contract";
+"Wallet.Transaction.Excess" = "Excess";
+"Wallet.Transaction.UnknownOperation" = "Unknown Operation";
+"Wallet.Transaction.Withdrawal" = "Withdrawal";
+"Wallet.Transaction.Deposit" = "Deposit";
+"Wallet.Transaction.DeployContract" = "Deploy Contract";
+"Wallet.Sign.BinaryContent" = "Binary content";
+"Wallet.Sign.BinaryWarning" = "You are signing blindly. Only sign data from trusted sources.";
+"Wallet.Sign.Data" = "Data";
+"Wallet.Sign.ConfirmAction" = "Confirm Action";
+"Wallet.Sign.Error" = "Unable to complete this request. Please try again.";
+"Wallet.Sign.SignData" = "Sign Data";
+"Wallet.Sign.Sign" = "Sign";
+"Wallet.Sign.Confirm" = "Confirm";
+"Wallet.Import.InvalidPhraseTitle" = "Invalid Secret Phrase";
+"Wallet.Import.InvalidPhraseText" = "Check the word order.\n\nOnly a secret phrase created in Telegram can be imported here.";
+"Wallet.Import.RecoveryExplanation" = "Since you disabled backups for your wallet, you have to manually enter your Secret Phrase in every new Telegram session.";
+"Wallet.Import.WrongPhraseTitle" = "Wrong Secret Phrase";
+"Wallet.Import.WrongPhraseText" = "The words you entered don't match the wallet.";
+"Wallet.Import.PhraseChangedTitle" = "Secret Phrase Has Changed";
+"Wallet.Import.PhraseChangedText" = "The key for this wallet has changed. Enter the current 24-word secret phrase.";
+"Wallet.Import.Proceed" = "Proceed";
+"Wallet.Import.Title" = "Import Wallet";
+"Wallet.Import.Text" = "Enter the 12- or 24-word secret phrase from another wallet you own.";
+"Wallet.Import.Action" = "Import";
+"Wallet.Import.EnterPhraseText" = "Enter your wallet's Secret Phrase\nto continue. [Why?](why)";
+"Wallet.Import.TestTitle" = "Test Time";
+"Wallet.Import.InvalidCurrentPhraseLength" = "Your current secret phrase must contain exactly 12 or 24 words. The pasted phrase contains %@.";
+"Wallet.Import.InvalidPhraseLength" = "A secret phrase must contain exactly 12 or 24 words. The pasted phrase contains %@.";
+"Wallet.Import.TestText" = "Make sure you wrote your secret phrase down correctly.\nEnter words **%1$@**, **%2$@** and **%3$@**.";
+"Wallet.Import.TestTextFallback" = "Make sure you wrote your secret phrase down correctly.";
+"Wallet.Import.WordCount_1" = "%@ word";
+"Wallet.Import.WordCount_any" = "%@ words";
+"Wallet.SecretPhrase" = "Secret Phrase";
+"Wallet.Continue" = "Continue";
+"Wallet.Info.Title" = "How It Works";
+"Wallet.Info.InstantTransfersText" = "Send Grams in any chat, just like\nsharing a photo.";
+"Wallet.Info.ZeroFeesText" = "The first 5 transfers each day are free. The rest cost almost nothing.";
+"Wallet.Info.BlockchainVerifiedTitle" = "Blockchain Verified";
+"Wallet.Info.BlockchainVerifiedText" = "All transactions are recorded\nand verifiable on a public ledger.";
+"Wallet.Info.Text" = "Only you control your funds —\nno one else has access.";
+"Wallet.Info.InstantTransfersTitle" = "Instant Transfers";
+"Wallet.Info.ZeroFeesTitle" = "Zero Fees";
+"Wallet.Info.GramTitle" = "Gram";
+"Wallet.Info.GramText" = "The native currency of the TON blockchain.";
+"Wallet.Info.FastTitle" = "Fast";
+"Wallet.Info.FastText" = "Transfers confirm in seconds, anywhere in the world.";
+"Wallet.Info.CheapTitle" = "Cheap";
+"Wallet.Info.CheapText" = "Fees are nearly zero, even on large transfers.";
+"Wallet.Info.UsefulTitle" = "Useful";
+"Wallet.Info.UsefulText" = "Pay for apps, services, and fees across the TON ecosystem.";
+"Wallet.Info.FirstGramsTitle" = "Your first Grams!";
+"Wallet.Info.FirstGramsText" = "You can:";
+"Wallet.Info.SendTitle" = "Send";
+"Wallet.Info.SendText" = "Transfer Grams to anyone.\nTap  # → Money in chats.";
+"Wallet.Info.TradeTitle" = "Trade";
+"Wallet.Info.TradeText" = "Convert Grams to cash or crypto on exchanges.";
+"Wallet.Info.StoreTitle" = "Store";
+"Wallet.Info.StoreText" = "Keep your Grams in Telegram (#→ Money) or other wallets.";
+"Wallet.Info.NeverSharePhrase" = "**Never share** your Secret Phrase with anyone.";
+"Wallet.Info.PhraseTheftWarning" = "If someone has your Secret Phrase, they **can steal your funds**.";
+"Wallet.Info.PhraseSupportWarning" = "Telegram Support **will never ask you** for your Secret Phrase.";
+"Wallet.Info.GramRateText" = "The native currency of the TON blockchain. **1 Gram** currently equals **%@**.";
+"Wallet.Info.FirstGramsRateText" = "**1 Gram** currently equals **%@**.\nYou can:";
+"Wallet.SecretPhraseInfo" = "Your Secret Phrase is the key to back up your wallet. Keep it secret and secure at all times.";
+"Wallet.ShowSecretPhrase" = "Show Secret Phrase";
+"Wallet.GotIt" = "Got it";
+"Wallet.Send" = "Send";
+"Wallet.TermsText" = "By using this service, you agree to the [Terms]().";
+"Wallet.TermsText_URL" = "https://telegram.org/tos";
+"Wallet.Recipient.Error" = "An unknown error occurred. Please try again later.";
+"Wallet.Recipient.InvalidAddress" = "The pasted text is not a valid TON address.";
+"Wallet.Recipient.ScanQR" = "Find a QR code that contains a wallet address";
+"Wallet.Recipient.NoResults" = "No Results";
+"Wallet.Recipient.NoRecentRecipients" = "Recent recipients\nwill appear here";
+"Wallet.Recipient.NoResultsText" = "There were no results for “%@”.\nTry another name or address.";
+"Wallet.Recipient.InvalidAddressText" = "This wallet address is invalid.\nCheck it or try another address.";
+"Wallet.Receive.ShowQR" = "Show my QR";
+"Wallet.Receive.PeerShowQR" = "Show QR";
+"Wallet.Receive.PeerText" = "Send GRAM to this address\nor scan this QR code.";
+"Wallet.Receive.CopyAddress" = "Copy my address";
+"Wallet.Receive.Text" = "Share your address or this\nQR code to receive GRAM.";
+"Wallet.Receive.Buy" = "Buy with cash or crypto";
+"Wallet.Receive.BuyShort" = "Buy with cash or crypto";
+"Wallet.Receive.PurchaseUnavailableTitle" = "Purchase Unavailable";
+"Wallet.Receive.PurchaseUnavailableText" = "Purchasing is currently unavailable. Please try again later.";
+"Wallet.Receive.PurchaseFailedTitle" = "Purchase Failed";
+"Wallet.Receive.PurchaseFailedText" = "The purchase couldn't be started. Please try again.";
+"Wallet.AddressCopied" = "Address copied";
+"Wallet.WaltBalance" = "You also have funds in Walt";
+"Wallet.Transactions" = "Transactions";
+"Wallet.Collectibles" = "Collectibles";
+"Wallet.ScanQR" = "Find a QR code that contains a wallet address\nor connect an app";
+"Wallet.Currency" = "Currency";
+"Wallet.PasscodeFaceId" = "Passcode & Face ID";
+"Wallet.PasscodeTouchId" = "Passcode & Touch ID";
+"Wallet.AddFunds" = "Add Funds";
+"Wallet.ProtectAccount" = "Protect Your Account";
+"Wallet.Empty.InstantTransfersTitle" = "Send Money Instantly";
+"Wallet.Empty.ZeroFeesTitle" = "No Fees";
+"Wallet.EarningsBalance" = "You have %@ in Gram Earnings";
+"Wallet.PreviousWalletsBalance" = "You also have %@ in old wallets";
+"Wallet.KeysAndBackup" = "Keys & Backup";
+"Wallet.Recipient.LinkedAddress" = "This TON Blockchain address is linked to %@ on Telegram.";
+"Wallet.Recipient.UnlinkedAddress" = "This TON Blockchain address has no linked Telegram account.";
+"Wallet.Transfer.Success" = "Grams have been sent to **%@**.";
+"Wallet.Transfer.PendingTitle" = "Transfer Pending";
+"Wallet.Transfer.PendingText" = "The transfer may have been sent. Don’t send it again while its status is being checked.";
+"Wallet.Transfer.CommentTooLongTitle" = "Comment Too Long";
+"Wallet.Transfer.CommentTooLongText" = "The encrypted comment is too long. Shorten it and try again.";
+"Wallet.Transfer.CommentEncryptionErrorTitle" = "Couldn't Encrypt Comment";
+"Wallet.Transfer.CommentEncryptionUnavailable" = "This wallet can't receive encrypted comments now.";
+"Wallet.Transfer.CommentEncryptionErrorText" = "The comment could not be encrypted for this wallet. Check the network connection and try again.";
+"Wallet.Transfer.ErrorTitle" = "Transfer Failed";
+"Wallet.Transfer.ErrorText" = "The transfer could not be prepared or sent. Check the address, balance and network connection, then try again.";
+"Wallet.Transfer.CollectibleTopUpText" = "You need at least 0.1 Grams in your wallet to transfer an NFT. Top up your balance and try again.";
+"Wallet.Transfer.TopUpText" = "There are not enough Grams in your wallet for this payment and its network fee. Top up your balance and try again.";
+"Wallet.TonAddressCopied" = "TON address copied to clipboard";
+"Wallet.OptionalMessage" = "Optional message";
+"Wallet.Transfer.KeyChangedTitle" = "Wallet Key Changed";
+"Wallet.Transfer.KeyChangedText" = "The wallet key has changed. Refresh the wallet and restore access with its current recovery phrase if needed, then confirm the transfer again.";
+"Wallet.Send.UnlinkedWallet" = "Unlinked wallet";
+"Wallet.Send.EditComment" = "Edit Comment";
+"Wallet.Send.AddComment" = "Add comment";
+"Wallet.Send.PublicComment" = "Make comment public";
+"Wallet.Send.Add" = "Add";
+"Wallet.Send.DepositFunds" = "Deposit funds";
+"Wallet.Send.Title" = "Send Money to";
+"Wallet.Send.AmountPlaceholder" = "Tap to set amount";
+"Wallet.Send.InsufficientFunds" = "Insufficient funds.";
+"Wallet.Send.NetworkFee" = "Network fee:";
+"Wallet.Send.RecipientWallet" = "%@’s wallet";
+"Wallet.Send.Balance" = "Balance: %@";
+"Wallet.Send.Amount" = "Send %@";
+"Wallet.Send.DiscardAlertText" = "Discard this transfer?";
+"Wallet.Settings.Backup" = "Encrypted Backup";
+"Wallet.Settings.EnableBackup" = "Enable Backup";
+"Wallet.Settings.DisableBackup" = "Disable Backup";
+"Wallet.Settings.DeleteWallet" = "Delete Wallet";
+"Wallet.Settings.EnterSecretPhrase" = "Enter Secret Phrase";
+"Wallet.Settings.EnterSecretPhraseInfo" = "Enter your secret phrase to restore access to this wallet.";
+"Wallet.Settings.SecretPhraseInfo" = "You can transfer your wallet to another device by copying your 12- or 24-word secret phrase.";
+"Wallet.Settings.BackupEnabledInfo" = "Your encrypted key backup is split into three parts and stored across three continents.\n\nIt can only be reassembled on your devices, so no one — not even Telegram — can access your key.";
+"Wallet.Settings.BackupDisabledInfo" = "Your encrypted key backup will be split into three parts and stored across three continents.\n\nIt can only be reassembled on your devices, so no one — not even Telegram — can access your key.";
+"Wallet.Settings.PreviousWallets" = "Previous Wallets";
+"Wallet.Settings.PreviousWalletsInfo" = "Wallets you used before on this device. Save their secret phrases — they'll be removed if you log out or reinstall the app.";
+"Wallet.Settings.WalletImportedTitle" = "Wallet Imported";
+"Wallet.Settings.WalletImportedText" = "Your wallet was restored from your secret phrase.";
+"Wallet.Settings.LastUsed" = "\n%1$@ — last used %2$@";
+"Wallet.Transaction.IncomingCollectible" = "Incoming collectible";
+"Wallet.Transaction.IncomingTransfer" = "Incoming transfer";
+"Wallet.Transaction.OutgoingCollectible" = "Outgoing collectible";
+"Wallet.Transaction.Telegram" = "Telegram";
+"Wallet.Transaction.MovedFromProfile" = "moved from profile";
+"Wallet.Transaction.MovedToProfile" = "moved to profile";
+"Wallet.Transaction.OutgoingTransfer" = "Outgoing transfer";
+"Wallet.Transaction.CardTopUp" = "Card top-up";
+"Wallet.Transaction.CryptoTopUp" = "Crypto top-up";
+"Wallet.Transaction.CollectibleGift" = "Collectible Gift";
+"Wallet.Transaction.Username" = "Username";
+"Wallet.Transaction.AnonymousNumber" = "Anonymous Number";
+"Wallet.Transaction.Collectible" = "Collectible";
+"Wallet.Transaction.CollectibleReceived" = "Received";
+"Wallet.Transaction.CollectibleSent" = "Sent";
+"Wallet.Transaction.CollectiblePurchased" = "Purchased";
+"Wallet.Transaction.CollectibleSold" = "Sold";
+"Wallet.Transaction.CollectiblePutOnSale" = "Put on sale";
+"Wallet.Transaction.CollectiblePutOnSaleFor" = "Put on sale for %@";
+"Wallet.Transaction.CollectibleRepricedTo" = "Repriced to %@";
+"Wallet.Transaction.CollectibleRepricedTitle" = "Repriced";
+"Wallet.Transaction.NewPrice" = "New Price";
+"Wallet.Transaction.OldPrice" = "Old Price";
+"Wallet.Transaction.CollectibleRemovedFromSale" = "Removed from sale";
+"Wallet.Transaction.CollectibleOfferSent" = "Offer sent";
+"Wallet.Transaction.CollectibleOfferAccepted" = "Offer accepted";
+"Wallet.Transaction.CollectibleOfferCancelled" = "Offer cancelled";
+"Wallet.Transaction.CollectibleOfferDeclined" = "Offer declined";
+"Wallet.Transaction.CollectibleOfferExpired" = "Offer expired";
+"Wallet.Transaction.OfferPrice" = "Price";
+"Wallet.Transaction.OfferPlatformFee" = "Platform fee";
+"Wallet.Transaction.OfferCancellationFee" = "Cancellation fee";
+"Wallet.Transaction.OfferExpiration" = "Expiration";
+"Wallet.Transaction.OfferSeller" = "Seller";
+"Wallet.Transaction.OfferBuyer" = "Buyer";
+"Wallet.Transaction.CollectibleMovedFromProfile" = "Moved from profile";
+"Wallet.Transaction.CollectibleMovedToProfile" = "Moved to profile";
+"Wallet.Transaction.KeyUpdate" = "Key Update";
+"Wallet.Transaction.Failed" = "Failed";
+"Wallet.Transaction.UnknownAddress" = "Unknown Address";
+"Wallet.Transaction.Fee" = "Fee";
+"Wallet.Transaction.NetworkFee" = "Network fee";
+"Wallet.Transaction.PrivateComment" = "Visible only to you and the recipient.";
+"Wallet.Transaction.PublicComment" = "The comment is visible to everyone.";
+"Wallet.Transaction.NetworkFeesTitle" = "Network fees";
+"Wallet.Transaction.CommentDecryptionErrorTitle" = "Couldn't Decrypt Comment";
+"Wallet.Transaction.CommentDecryptionErrorText" = "The comment could not be decrypted.";
+"Wallet.Transaction.Processing" = "Processing...";
+"Wallet.Transaction.Address" = "Address";
+"Wallet.Transaction.Sender" = "Sender";
+"Wallet.Transaction.Recipient" = "Recipient";
+"Wallet.Transaction.Send" = "send";
+"Wallet.Transaction.Date" = "Date";
+"Wallet.Transaction.FreeFee" = "Free (paid by Telegram)";
+"Wallet.Transaction.GramInfo" = "What's Gram?";
+"Wallet.Transaction.WhatIsGram" = "What is Gram?";
+"Wallet.Transaction.CommentPrivacy" = "Comment privacy";
+"Wallet.Transaction.SendCollectible" = "Send Collectible";
+"Wallet.Transaction.OpenWallet" = "Open My Money";
+"Wallet.Transaction.Transfers_1" = "%@ transfer";
+"Wallet.Transaction.Transfers_any" = "%@ transfers";
+"Wallet.Transaction.NetworkFeesText" = "Every transfer costs a small network fee%1$@.\n\nTelegram covers your first %2$@ each day.";
+"Wallet.Transfer.CollectibleSuccess" = "The collectible has been sent to **%@**.";
+"Wallet.ViewInExplorer" = "View in Explorer";
+"Wallet.Words.Title" = "Your Secret Phrase";
+"Wallet.Words.NewTitle" = "New Secret Phrase";
+"Wallet.Words.NewText" = "A new secret phrase for your wallet has been generated. Write it down and keep it secret.";
+"Wallet.Words.TooFastTitle" = "All Done?";
+"Wallet.Words.TooFastText" = "You didn't have enough time to write these words down.";
+"Wallet.Words.TooFastAction" = "OK, sorry";
+
+"Wallet.Sign.Fee" = "Fee: %@.";
+"Wallet.Sign.FeeWithFiat" = "Fee: %1$@ (%2$@).";
+"Wallet.Settings.WalletCreatedTitle" = "Wallet Created";
+"Wallet.Settings.WalletCreatedText" = "Your new wallet is ready to use.";
+"Poll.Timer.MinutesSeconds" = "%1$@:%2$@";
+"Wallet.Transaction.FailedOperation" = "%@ · Failed";
+"Wallet.Import.EnableBackupText" = "Enter your wallet's current 12- or 24-word secret phrase to enable encrypted backup.";
+
+"Wallet.Apps.Permissions" = "This app can see your wallet address, balance and activity. It can't move funds without your approval.";
+"Wallet.Apps.Disconnect" = "Disconnect";
+"Wallet.Apps.DisconnectAllTitle" = "Disconnect All Apps?";
+"Wallet.Apps.DisconnectAllText" = "These apps will lose access to your wallet. You can connect them again at any time.";
+"Wallet.Apps.DisconnectAllAction" = "Disconnect All";
+"Wallet.Apps.AllDisconnected" = "All apps disconnected.";
+"Wallet.Apps.DisconnectAllError" = "Unable to disconnect these apps. Please try again.";
+"Wallet.Apps.DisconnectError" = "Unable to disconnect this app. Please try again.";
+"Wallet.Apps.DisconnectAll" = "Disconnect All Apps";
+"Wallet.Apps.ActiveConnections" = "Active Connections";
+"Wallet.Apps.Disconnected" = "%@ disconnected.";
+"Wallet.Apps.Title" = "Connected Apps";
+"Wallet.Connect.Error" = "Unable to connect this app. Please try again.";
+"Wallet.Connect.Permissions" = "It will be able to view your wallet address, balance and activity.";
+"Wallet.Connect.Action" = "Connect";
+"Wallet.Connect.Title" = "Connect to %@";
+"Wallet.Connect.Proof" = "It will ask you to prove ownership of this wallet to %@.";
+"Wallet.Connect.Disclaimer" = "%@ won’t be able to move funds without permission.";
+"Wallet.Sign.TextExplanation" = "Carefully review the message and, if you agree, sign the data.";
+"Wallet.Sign.MessageExplanation" = "Review the message details and sign if you agree.";
+"Wallet.Sign.Submission" = "The app will submit this transfer.";
+"Wallet.Sign.SubmissionUntil" = "The app can submit this transfer until %@.";
+
+"Wallet.Authorization.PasswordTitle" = "Telegram Password";
+"Wallet.Authorization.PasswordText" = "Enter your Telegram 2-Step Verification password to continue.";
+"Wallet.Backup.VerifyPhraseErrorTitle" = "Couldn't Verify Secret Phrase";
+"Wallet.Backup.VerifyPhraseErrorText" = "This secret phrase may be outdated for your wallet. Enter the current secret phrase to enable backup.";
+"Wallet.Backup.PhraseUpdatePendingTitle" = "Secret Phrase Update Pending";
+"Wallet.Backup.EnablePhraseUpdatePendingText" = "Telegram couldn't confirm the secret phrase change on the blockchain yet. Wait a moment and retry, or enter the current secret phrase.";
+"Wallet.Authorization.VerificationExpiredTitle" = "Verification Expired";
+"Wallet.Backup.EnableVerificationExpiredText" = "The wallet verification request expired. Please try enabling backup again.";
+"Wallet.Backup.InvalidPhraseText" = "Check all words of your current secret phrase and try again.";
+"Wallet.Backup.WalletChangedTitle" = "Wallet Changed";
+"Wallet.Backup.EnableWalletChangedText" = "The wallet changed while enabling backup. Open its settings and try again.";
+"Wallet.Backup.EnableErrorTitle" = "Couldn't Enable Backup";
+"Wallet.NetworkError" = "Check the network connection and try again.";
+"Wallet.Authorization.TwoStepRequiredTitle" = "Two-Step Verification Required";
+"Wallet.Authorization.TwoStepRequiredText" = "Set up a Telegram password before changing this wallet.";
+"Wallet.Authorization.PasswordTooNewTitle" = "Password Is Too New";
+"Wallet.Authorization.SessionTooNewTitle" = "Session Is Too New";
+"Wallet.Authorization.BackupDisabledTitle" = "Backup Is Disabled";
+"Wallet.Authorization.BackupDisabledText" = "Enable encrypted backup before restoring the secret phrase from Telegram.";
+"Wallet.Authorization.BackupUnavailableTitle" = "Backup Unavailable";
+"Wallet.Authorization.BackupUnavailableText" = "Encrypted backup is not available for this wallet.";
+"Wallet.Backup.UpdatePhraseErrorTitle" = "Couldn't Update Secret Phrase";
+"Wallet.Authorization.UpdatePhraseErrorText" = "The new secret phrase was not activated. Your previous phrase and encrypted backup are still valid.";
+"Wallet.Authorization.VerifyWalletErrorTitle" = "Couldn't Verify Wallet";
+"Wallet.Authorization.VerifyWalletErrorText" = "Telegram couldn't verify that you own this wallet. Please try importing it again.";
+"Wallet.Authorization.VerificationExpiredText" = "The wallet verification request expired. Please try importing it again.";
+"Wallet.RestoreErrorTitle" = "Couldn’t Restore Wallet";
+"Wallet.Retry" = "Retry";
+"Wallet.Settings.ShowPhraseErrorTitle" = "Couldn’t Show Secret Phrase";
+"Wallet.Backup.DisableTitle" = "Disable Backup?";
+"Wallet.Backup.DisableText" = "The only way to recover your funds will be to manually enter your secret phrase.";
+"Wallet.Backup.UpdatePhrase" = "Update Secret Phrase";
+"Wallet.Backup.UpdatePhraseTopUpText" = "You need a non-zero balance to update your secret phrase.";
+"Wallet.Backup.NewPhraseText" = "You'll get a new phrase to write down. Address and balance stay the same.";
+"Wallet.Backup.TopUp" = "Top Up";
+"Wallet.Backup.Disable" = "Disable";
+"Wallet.Backup.DisableWithNewPhraseText" = "Your distributed encrypted backup will be deleted. Your wallet will switch to the new secret phrase. This secret phrase will be the only way to recover this wallet.";
+"Wallet.Backup.DisableConfirmationText" = "Your distributed encrypted backup will be deleted. Your secret phrase will be the only way to recover this wallet.";
+"Wallet.Backup.CancelDisablingTitle" = "Cancel Disabling Backup?";
+"Wallet.Backup.CancelDisablingText" = "Your secret phrase will not be updated.";
+"Wallet.Backup.CancelDisabling" = "Cancel Disabling";
+"Wallet.Backup.DisableVerificationErrorText" = "Telegram couldn't verify that you own this wallet. Please try again.";
+"Wallet.Backup.DisableVerificationExpiredText" = "The wallet verification request expired. Tap Disable to try again.";
+"Wallet.Backup.DisablePhraseUpdatePendingText" = "Telegram couldn't confirm the secret phrase change on the blockchain yet. Wait a moment and tap Disable again.";
+"Wallet.Backup.DisablePhraseUpdateErrorText" = "The secret phrase change could not be completed. Check your wallet state and try again.";
+"Wallet.Backup.InsufficientFundsTitle" = "Not Enough Grams";
+"Wallet.Backup.DisableErrorTitle" = "Couldn't Disable Backup";
+"Wallet.Backup.DisableErrorText" = "Couldn't confirm that backup was disabled. Check the network connection and try again.";
+"Wallet.Backup.DisableWalletChangedText" = "The wallet's secret phrase changed while you were updating backup settings. Restore access using the current secret phrase and try again.";
+"Wallet.Backup.EnterCurrentPhrase" = "Enter Current Secret Phrase";
+"Wallet.Backup.UpdateErrorTitle" = "Couldn’t Update Backup";
+"Wallet.Settings.DeleteWalletTitle" = "Delete Wallet?";
+"Wallet.Settings.DeleteWalletText" = "You'll lose access to your funds unless you've saved your secret phrase.";
+"Wallet.Settings.DeleteAnyway" = "Delete Anyway";
+"Wallet.Settings.ReplaceWalletTitle" = "How do you want to replace the old wallet?";
+"Wallet.Settings.CreateWallet" = "Create a New Wallet";
+"Wallet.Settings.ImportWallet" = "Import an Existing Wallet";
+"Wallet.Settings.ReplaceWalletErrorTitle" = "Couldn’t Replace Wallet";
+"Wallet.Backup.NetworkFee" = "Network fee: %@.";
+"Wallet.Backup.DisableRetryText" = "%@\n\nTap Disable to try again.";
+"Wallet.Backup.RequiredBalanceText" = "You need %@ to update your secret phrase. Add funds and try again.";
+"Wallet.Backup.DisabledTitle" = "Backup Disabled";
+"Wallet.Backup.DisabledText" = "Your secret phrase is now the only way to restore your wallet.";
+"Wallet.Backup.EnabledTitle" = "Backup Enabled";
+"Wallet.Backup.EnabledText" = "Your keys are now stored encrypted across Telegram's datacenters.";
+"Wallet.Import.InvalidWord" = "Invalid word";
+"Wallet.Import.ErrorTitle" = "Couldn’t Import Wallet";
+"Wallet.Import.ErrorText" = "Check the secret phrase and network connection, then try again.";
+"Wallet.Apps.AllPermissions" = "Connected apps can see your wallet address, balance and activity. They can't move funds without your approval.";
+"Wallet.Connect.SuccessTitle" = "Connection Successful";
+"Wallet.Connect.SuccessText" = "You are now connected to [%@]().";
+"Wallet.PasswordSetTitle" = "Password set";
+"Wallet.PasswordSetText" = "Your account is now protected.";
+"Wallet.GramTooltip" = "Gram — Digital currency for Telegram";
+"Wallet.HiddenTransactions" = "Transactions under %@ are hidden.";
+"Wallet.Recipient.GramWallet" = "Gram Wallet";
+"Wallet.Send.Grams" = "Grams";
+"Wallet.Recipient.Title" = "Choose Recipient";
+"Wallet.Recipient.Placeholder" = "Name or wallet address";
+"Wallet.Transfer.RecipientCount_1" = "%@ recipient";
+"Wallet.Transfer.RecipientCount_any" = "%@ recipients";
+"Wallet.Transfer.AllBalance" = "All Balance";
+"Wallet.Transfer.Unavailable" = "Unavailable";
+"Wallet.Transfer.ToAddress" = "to %@";
+"Wallet.Transfer.Header" = "TRANSFER";
+"Wallet.Transfer.HeaderMultiple" = "TRANSFERS";
+"Wallet.Transfer.DetailsHeader" = "DETAILS";
+"Wallet.Transfer.PreviewHeader" = "PREVIEW";
+"Wallet.Transaction.ItemCount_1" = "%@ item";
+"Wallet.Transaction.ItemCount_any" = "%@ items";
+"Wallet.Sign.FieldValidUntil" = "valid_until";
+"Wallet.Sign.FieldMessage" = "message";
+"Wallet.Sign.FieldAddress" = "address";
+"Wallet.Sign.FieldAmount" = "amount";
+"Wallet.Sign.FieldComment" = "comment";
+"Wallet.Sign.FieldPayload" = "payload (BOC/Base64)";
+"Wallet.Sign.FieldStateInit" = "stateInit (BOC/Base64)";
+
+"Wallet.Authorization.PasswordRetryAfter" = "Try again in %@.";
+"Wallet.Authorization.SessionRetryAfter" = "For your security, try again in %@.";
+
+"Monetization.Withdraw.AmountTooSmallError" = "You cannot withdraw less than 10 Grams.";
+
+"MESSAGE_GRAM_TRANSFER" = "%1$@ sent you %2$@";
+"MESSAGE_GRAM_TRANSFER_COMMENT" = "%1$@ sent you %2$@: %3$@";
+"MESSAGE_WALLET_TONCONNECT_REQUEST" = "You have a TON Connect request";
+"MESSAGE_WALLET_TONCONNECT_REQUEST_DAPP" = "You have a TON Connect request from %2$@";
+"MESSAGE_GRAM_TRANSFER_UNKNOWN" = "You received %2$@";
+"MESSAGE_GRAM_TRANSFER_UNKNOWN_COMMENT" = "You received %2$@: %3$@";
+
+"Story.Editor.CollageDraftAllMediaMissing" = "None of the media in this collage are available anymore. This draft will be deleted.";
+
+"Notification.GramTransferUnknown" = "Someone sent you %@";
+"Notification.GramTransferUnknown.WithFiat" = "Someone sent you %1$@ (%2$@)";
+"Notification.GramTransferReceived" = "You received %@";
+"Notification.GramTransferReceived.WithFiat" = "You received %1$@ (%2$@)";
+"Notification.GramTransfer.UnknownUser" = "UNKNOWN USER";
+
+"Chat.ViewStyle" = "VIEW STYLE";
+"News.Time.Now" = "now";
+"News.Time.Seconds" = "%@s";
+"News.Time.Minutes" = "%@m";
+"News.Time.Hours" = "%@h";
+"News.Time.Days" = "%@d";
+"News.Interests.Title" = "What are you interested in?";
+"News.Empty.Added" = "Posts from your channels appear here";
+"News.Error.Text" = "Couldn't load posts";
+"News.Error.Retry" = "Retry";
+"News.NewPostsPill" = "New posts";
+"News.NewPostsCount_1" = "%@ new";
+"News.NewPostsCount_2" = "%@ new";
+"News.NewPostsCount_3_10" = "%@ new";
+"News.NewPostsCount_any" = "%@ new";
+"News.NewPostsCount_many" = "%@ new";
+"News.NewPostsCount_0" = "%@ new";
+"News.Title" = "News";
+"News.Segment.ForYou" = "For you";
+"News.Segment.Added" = "Added";
+"News.MarkAllAsRead" = "Mark All as Read";
+"News.ReloadFeed" = "Reload Feed";
+"News.Display.Compact" = "Compact";
+"News.Display.Expanded" = "Expanded";
+"News.ShowMore" = "Show more";
+"Channel.AddToNews" = "Add to News";
+"Channel.AddedToNews" = "Added to News";
+"Channel.AddToChats" = "Add to Chats";
+"Channel.RemoveFromNews" = "Remove from News";
+"Channel.AddedToChats" = "Added to Chats";
+"Channel.Notify" = "Notify";
+"Channel.DoNotNotify" = "Do Not Notify";
+"Channel.RemoveFromChats" = "Remove from Chats";
+"Channel.IslandMenuHint" = "Opens a menu.";
+"Channel.Toast.AddedToNews" = "**%@** added to **News** tab.";
+"Channel.Toast.AddedToChats" = "**%@** added to **Chats**.";
+"Channel.Toast.RemovedFromNews" = "**%@** removed from **News**.";
+"Channel.Toast.RemovedFromChats" = "**%@** removed from **Chats**.";
+"Channel.Toast.NotificationsOn" = "Notifications **on**.";
+"Channel.Toast.NotificationsOff" = "Notifications **off**.";
+"Channel.Toast.Archived" = "**%@** archived.";
+"Channel.Toast.Unarchived" = "**%@** unarchived.";
+"News.Empty.ForYou" = "No posts for you yet";
+"News.Refresh" = "Refresh";
+"News.Swipe.Interesting" = "Interesting";
+"News.Swipe.NotInterested" = "Not Interested";
+"News.Feedback.Hidden" = "Post hidden. Tell us more?";
+"News.Feedback.HideChannel" = "Don't show posts from %@";
+"News.Feedback.FewerLikeThis" = "Don't show posts like this";
+"News.Feedback.RemoveFromNews" = "Remove %@ from News";
+"News.Feedback.Done.HideChannel" = "You won't see posts from %@";
+"News.Feedback.Done.FewerLikeThis" = "You'll see fewer posts like this";
+"News.Feedback.Done.RemoveFromNews" = "%@ removed from News";
+
+"ShareScreen.Title" = "Share with";
+"ShareScreen.Caption" = "Add a caption...";
+"ShareScreen.RecentChats" = "Recent chats";
+"ShareScreen.CreateGroupTooltip" = "Create a group and share with it";
+
+"Wallet.Sticker.AddToCard" = "Add to Card";
+"Wallet.Sticker.RemoveFromCard" = "Remove from Card";
+"Wallet.Sticker.ApplyColor" = "Apply Color";
+"Wallet.Sticker.RemoveColor" = "Remove Color";
+"Wallet.Collectible.Header.ApplyColor" = "apply color";
+"Wallet.Collectible.Header.RemoveColor" = "remove color";
+"Wallet.Collectible.Header.AddToCard" = "add to card";
+"Wallet.Collectible.Header.RemoveFromCard" = "remove from card";
+"Wallet.Sticker.TutorialTile" = "Drag this collectible onto your card to decorate it.";
+"Wallet.Sticker.TutorialCard" = "Drag this collectible here.";
+"Wallet.Sticker.TutorialDone" = "You can add multiple collectibles.";
+"Wallet.Sticker.GridFooter" = "Hold a gift to peel it off and stick it on your card. Hold a sticker on the card to peel it again; a second finger turns and resizes it.";
+
+"Wallet.Sticker.SaveErrorTitle" = "Couldn’t Save Card";
+"Wallet.Sticker.ProfileError" = "A gift displayed on your profile can’t also be a card sticker. Hide it from your profile first.";
+"Wallet.Sticker.InvalidError" = "One of these stickers can’t be used on the card. Only gifts owned by this wallet are supported.";
+"Wallet.Sticker.LimitError" = "You can place up to %@ gifts on your card.\nRemove one to add another.";
+"Wallet.Sticker.BackgroundNotAllowedError" = "This gift can’t be set as your card’s background.";
+"Wallet.Sticker.ColorRestricted" = "Only %@ can be used to change the color of your card.";
+"Wallet.Sticker.ColorRestrictedCollection" = "%@s";
+
+"QrStudio.Colors.Profile" = "Colors";
+"QrStudio.Gifts.Title" = "Collectibles";
+"QrStudio.Gifts.EmptyTitle" = "No gifts yet";
+"QrStudio.Gifts.EmptyText" = "Use any collectible gift you own\nto style your QR code.";
+"QrStudio.Gifts.Browse" = "Browse Gifts";
+"Notification.NoPaidMessagesTokenUsed" = "%@ used your link to message you for free";
+"Notification.NoPaidMessagesTokenUsedYou" = "You used %@’s link to message for free";
+"QrStudio.NoPaidToken.Imported" = "You can now message %@ for free.";
+"QrStudio.NoPaidToken.Invalid" = "This free message link is invalid or has expired.";
+"QrStudio.Pill.Free" = "Free";
+"QrStudio.Pill.RemoveFee" = "Remove %@ fee";
+"QrStudio.Pill.Permanent" = "Permanent";
+"QrStudio.Pill.ExpiresIn" = "Expires in %@";
+"QrStudio.Menu.Reset" = "Reset Code";
+"QrStudio.Menu.DisableTimer" = "Disable timer";
+"QrStudio.Menu.DisableTimerInfo" = "Stays free, no time limit";
+"QrStudio.Menu.Expire" = "Expire after 1 minute";
+"QrStudio.Menu.Restore" = "Restore message fee";
+
+"QrStudio.Toast.LinkCopied" = "Link copied to clipboard.";
+"QrStudio.Toast.ImageSaved" = "Image saved to Photos.";
+"QrStudio.Toast.FeeRemoved" = "Messages with this code are now free.";
+"QrStudio.Toast.FeeRestored" = "Your message fee applies again.";
+"QrStudio.Toast.PremiumEmoji" = "Subscribe to Premium to use all emoji.";
+"QrStudio.Toast.Subscribe" = "Subscribe";
+"QrStudio.Toast.Expires" = "This code will expire in 1 minute.";
+"QrStudio.Toast.Permanent" = "This code no longer expires.";
+"QrStudio.Toast.NewCode" = "New code created. The old one no longer works.";
+"QrStudio.Toast.Failed" = "Something went wrong. Please try again.";
+"QrStudio.Share.Share" = "Share…";
+"QrStudio.Share.CopyLink" = "Copy Link";
+"QrStudio.Colors.Themes" = "Themes";
+
+"Gift.View.Context.ShowOnProfile" = "Show on Profile";
+"Gift.View.Context.HideFromProfile" = "Hide from Profile";
+"Gift.Transfer.MoveToWallet" = "Move to My Wallet";
+"Gift.Transfer.MoveToGifts" = "Move to My Gifts";
+"Gift.MoveToWallet.Title" = "Move to My Wallet";
+"Gift.MoveToWallet.Text" = "Transfer this gift to your blockchain wallet?";
+"Gift.MoveToWallet.Location" = "It will appear in";
+"Gift.MoveToWallet.Move" = "Move";
+"Gift.MoveToWallet.KeepOnProfile" = "Keep showing on my profile";
+"Gift.MoveToWallet.Success" = "Gift moved to your wallet.";
+"Gift.MoveToGifts.Title" = "Move to My Gifts";
+"Gift.MoveToGifts.Text" = "Transfer this collectible off-chain to your Telegram account?";
+"Gift.MoveToGifts.Success" = "Gift moved to your account.";
+"Wallet.Collectible.AlsoShowInMyGifts" = "also show in my gifts";
+
+"Gift.View.Context.Delete" = "Delete Gift";
+"Gift.Delete.Title" = "Delete Gift";
+"Gift.Delete.Text" = "Do you want to delete this gift?\n\nIt will disappear from your profile and can't be restored.";
+"Gift.Delete.Success" = "Gift Deleted";
+
+"MediaEditor.AddGeneratedImage" = "Image";
+
+"Message.WidgetStopped" = "Widget stopped";
+"Message.Widget" = "Widget";
+"Message.WidgetNetworkMarkerInfo" = "Taps on this widget can send data to the bot.";
+
+"Agent.AddKey" = "Add Your AI API key";
+"Agent.AddKeyInfo" = "This chatbot works only if you have an active subscription for an AI service.";
+"Agent.AddAnotherProvider" = "Add Another Provider";
+"Agent.ProvidersInfo" = "Tap and hold to delete.";
+"Agent.Connect.Title" = "Connect API Key";
+"Agent.Connect.ProviderHeader" = "Provider";
+"Agent.Connect.ProviderInfo" = "Select the AI provider you have an account with.";
+"Agent.Key.Title" = "API Key";
+"Agent.Key.Header" = "API Key";
+"Agent.Key.Invalid" = "Invalid API Key";
+"Agent.Key.Placeholder" = "Paste your %@ API key";
+"Agent.Key.Info" = "Get your API key or API token in your [AI provider's settings]().";
+"Agent.Key.Connect" = "Connect %@";
+"Agent.Key.Connecting" = "Connecting...";
+"Agent.Key.ProviderUnavailable" = "%@ didn't respond. Please try again later.";
+"Agent.Connected.Title" = "%@ connected!";
+"Agent.Connected.Text" = "You can now use %@.";
+"Agent.Connected.Start" = "Start";
+"Agent.InputPlaceholder" = "Ask Agent anything";
+"Agent.Effort" = "Effort";
+"Agent.Effort.Fast" = "Fast";
+"Agent.Effort.Medium" = "Medium";
+"Agent.Effort.Expert" = "Expert";
+"Agent.Effort.Ultra" = "Ultra";
+"Agent.Models.Search" = "Search Models";
+"Agent.Models.NotFound" = "No models found";
+"Agent.ConnectModel" = "Connect Model";
+
+"Chat.SideList.Open" = "Show Chat List";
+"Chat.SideList.Close" = "Hide Chat List";
+"Chat.SideList.NewTopic" = "New Topic";
+"Chat.SideList.DirectMessages" = "Direct messages";
+"Chat.SideList.AllMessages" = "All Messages";
+
+"VoiceOver.Stories.Unseen" = "New stories";
+"VoiceOver.Stories.Position" = "Story %1$@ of %2$@";
+"VoiceOver.Stories.NextPeer" = "Next: %@";
+"VoiceOver.Stories.PreviousPeer" = "Previous: %@";
+"VoiceOver.Stories.Sound" = "Sound";
+"VoiceOver.Stories.Like" = "Like";
+"VoiceOver.Stories.Repost" = "Repost";
+"VoiceOver.Common.Verified" = "Verified";
+"VoiceOver.Camera.Collage" = "Collage";
+"VoiceOver.Camera.Flash" = "Flash";
+"VoiceOver.Camera.SwitchCamera" = "Switch Camera";
+"VoiceOver.Camera.DualCamera" = "Dual Camera";
+"VoiceOver.Camera.RecordVideo" = "Record Video";
+"VoiceOver.MessageInput.Timer" = "Timer";
+"VoiceOver.MediaEditor.Adjustments" = "Adjustments";
+"VoiceOver.MediaEditor.Rotate" = "Rotate";
+"VoiceOver.MediaEditor.Crop" = "Crop";
+"VoiceOver.MediaEditor.AspectRatio" = "Aspect Ratio";
+"VoiceOver.Reactions.ShowAll" = "Show All Reactions";
+"VoiceOver.Reactions.Premium" = "Premium Reactions";
+"VoiceOver.Passcode.Incorrect" = "Incorrect passcode. Please try again.";
+
+"Chat.Dictation.Hint" = "Swipe here to convert speech to text";
+"Chat.Dictation.ConvertToText" = "Convert to Text";
+"Chat.Dictation.Listening" = "Listening…";
+"Chat.Dictation.Downloading" = "Downloading… %@";
+"Chat.Dictation.DownloadingModels" = "Downloading models… %@";
+"Chat.Dictation.Stop" = "Stop Dictation";
+"Chat.Dictation.ErrorSpeechDenied" = "Allow Speech Recognition for Telegram in Settings to dictate.";
+"Chat.Dictation.ErrorUnavailable" = "Dictation is not available for this language right now.";
+"Chat.Dictation.ErrorGeneric" = "Couldn't recognize speech. Please try again.";
+"Chat.Dictation.Enhance" = "Enhance";
+"Chat.Dictation.Enhancing" = "Enhancing…";
+"Chat.Dictation.AllStyles" = "All Styles";
+"Chat.Dictation.EnhanceErrorLimit" = "You've reached the AI limit for now. Try again later.";
+"Chat.Dictation.EnhanceErrorTooLong" = "The text is too long to enhance.";
+"Chat.Dictation.EnhanceErrorGeneric" = "Couldn't enhance the text. Please try again.";
+
+"ChatList.ContextShowUnread" = "Show Unread";
+"ChatList.UnreadOnlyPanel.ShowAll" = "Show All Chats";
+"ChatList.UnreadOnlyPanel.Info" = "only unread chats shown";
+
+"TextProcessing.AlwaysUse" = "Always use in this chat";
+"TextProcessing.AlwaysUseFooter" = "Every message you send in this chat will be rewritten with these settings.";
+"TextProcessing.AlwaysUseSummary" = "→ %@";
+"TextProcessing.AlwaysUseSummaryStyledLanguage" = "%1$@ %2$@";
+"TextProcessing.AlwaysUseSummaryWithEmoji" = "%@ + emoji";
+"TextProcessing.AlwaysUseSummaryEmoji" = "Emoji";
+"TextProcessing.AlwaysUseSummaryFix" = "Fix grammar";
+
+"Chat.AlwaysUseAI.ErrorTooLong" = "The message is too long for AI, so it wasn't sent. Tap Send to send it as it is.";
+"Chat.AlwaysUseAI.ErrorGeneric" = "Couldn't rewrite the message, so it wasn't sent. Tap Send to send it as it is.";
+"Chat.AlwaysUseAI.HintTitle" = "Auto-Rewrite is ON";
+"Chat.AlwaysUseAI.HintText" = "Tap and hold to turn it off.";
+"Chat.AlwaysUseAI.HintOffTitle" = "Auto-Rewrite is OFF";
+"Chat.AlwaysUseAI.HintOffText" = "Tap and hold to turn it on.";
+"Chat.SendMessageMenu.RewriteWithAI" = "Rewrite with AI";
+"Chat.SendMessageMenu.AIRewriteTurnOff" = "Turn Off Auto-Rewrite";
+"Chat.AlwaysUseAI.LimitTitle" = "AI Limit Reached";
+"Chat.AlwaysUseAI.LimitText" = "Auto-Rewrite can't rewrite more messages for now, so this one wasn't sent. Get Telegram Premium for higher AI limits, or turn Auto-Rewrite off to send messages as you write them.";
+"Chat.AlwaysUseAI.LimitGetPremium" = "Get Premium";
+
+"PeerInfo.GroupsInCommon.CreateGroup" = "Create Group with %@";
+
+"Gift.OnchainOffer.PriceDescription" = "Enter the number of Grams you'd like to offer for **%@**.";
+"Gift.OnchainOffer.OwnerWillReceive" = "The owner will receive **%@**.";
+"Gift.OnchainOffer.DurationDescription" = "Choose how long the owner has to accept your offer. When it expires, your Grams will be automatically refunded.";
+"Gift.OnchainOffer.InsufficientFunds" = "Insufficient funds.";
+"Gift.OnchainOffer.DepositFunds" = "Deposit funds >";
+"Gift.OnchainOffer.MinAmountToast" = "You cannot offer less than %@ for this gift";
+"Gift.OnchainOffer.Confirm.Title" = "Confirm Offer";
+"Gift.OnchainOffer.Confirm.Text" = "Are you sure you want to offer **%1$@** for **%2$@**?";
+"Gift.OnchainOffer.Confirm.PlatformFee" = "Platform fee";
+"Gift.OnchainOffer.Confirm.YouPay" = "You pay";
+"Gift.OnchainOffer.Confirm.OwnerReceives" = "Owner receives";
+"Gift.OnchainOffer.Confirm.YouReceive" = "You receive";
+"Gift.OnchainOffer.Confirm.Expires" = "Offer expires";
+"Gift.OnchainOffer.Confirm.Refund" = "If the seller declines your offer or it expires, **%@** will be automatically returned to you.";
+"Gift.OnchainOffer.Confirm.Confirm" = "Confirm";
+"Gift.OnchainOffer.Sent.Title" = "Offer sent";
+"Gift.OnchainOffer.Sent.Text" = "%1$@ held until %2$@.";
+"Gift.OnchainOffer.Sale.Title" = "Confirm Sale";
+"Gift.OnchainOffer.Sale.Text" = "Sell **%1$@** for **%2$@**?";
+"Gift.OnchainOffer.Sale.Price" = "Price";
+"Gift.OnchainOffer.Sale.Sell" = "Sell";
+"Gift.OnchainOffer.Sale.Decline" = "Decline";
+"Gift.OnchainOffer.Sale.Sent.Title" = "Offer accepted";
+"Gift.OnchainOffer.Sale.Sent" = "You'll receive %@ shortly.";
+"Gift.OnchainOffer.Decline.Title" = "Decline Offer?";
+"Gift.OnchainOffer.Decline.Text" = "The buyer's **%@** will be returned to them.";
+"Gift.OnchainOffer.Decline.Action" = "Decline";
+"Gift.OnchainOffer.Withdraw.Title" = "Withdraw Offer?";
+"Gift.OnchainOffer.Withdraw.Text" = "Withdrawing early costs **%1$@**.\n\n**%2$@** will be returned to you.";
+"Gift.OnchainOffer.Withdraw.TextFree" = "**%@** will be returned to you.";
+"Gift.OnchainOffer.Withdraw.Action" = "Withdraw for %@";
+"Gift.OnchainOffer.Withdraw.ActionFree" = "Withdraw";
+"Gift.OnchainOffer.Withdraw.Sent" = "Withdrawal submitted. Your Grams will be returned once it's confirmed on-chain.";
+"Gift.OnchainOffer.Error.NotOwner" = "This gift is no longer in your wallet.";
+"Gift.OnchainOffer.Error.OnSale" = "This gift is listed for sale. Remove it from sale first to accept the offer.";
+"Gift.OnchainOffer.Error.AlreadyActive" = "You already have an active offer for this gift. Withdraw it in your chat with Telegram to make a new one.";
+"Gift.OnchainOffer.Error.InProgress" = "Your previous offer for this gift is still being processed. Please try again in a minute.";
+
+"Notification.StarGiftOnchainOffer.Offer" = "You were offered **%1$@** (%2$@) for **%3$@**.";
+"Notification.StarGiftOnchainOffer.OfferNoValue" = "You were offered **%1$@** for **%2$@**.";
+"Notification.StarGiftOnchainOffer.OfferYou" = "You offered **%1$@** for **%2$@**.";
+"Notification.StarGiftOnchainOffer.Status.Expires" = "The offer expires in";
+"Notification.StarGiftOnchainOffer.Status.Withdrawn" = "The offer was withdrawn.";
+"Notification.StarGiftOnchainOffer.Status.Declined" = "The offer was declined.";
+"Notification.StarGiftOnchainOffer.Status.Expired" = "The offer has expired.";
+"Notification.StarGiftOnchainOffer.Status.Cancelling" = "The offer is being cancelled.";
+"Notification.StarGiftOnchainOffer.Status.Settling" = "The sale is being completed.";
+"Notification.StarGiftOnchainOffer.Status.Accepted" = "The offer was accepted.";
+"Notification.StarGiftOnchainOffer.Outcome.AcceptedYou" = "Your offer of **%1$@** for **%2$@** was accepted";
+"Notification.StarGiftOnchainOffer.Outcome.Accepted" = "You accepted the offer";
+"Notification.StarGiftOnchainOffer.Outcome.Sold" = "You sold **%1$@** for **%2$@**";
+"Notification.StarGiftOnchainOffer.Outcome.DeclinedYou" = "Your offer of **%1$@** for **%2$@** was declined";
+"Notification.StarGiftOnchainOffer.Outcome.Declined" = "You declined the offer";
+"Notification.StarGiftOnchainOffer.Outcome.WithdrawnYou" = "You withdrew your offer of **%1$@** for **%2$@**";
+"Notification.StarGiftOnchainOffer.Outcome.Withdrawn" = "The offer of **%1$@** for **%2$@** was withdrawn";
+"Notification.StarGiftOnchainOffer.Outcome.ExpiredYou" = "Your offer of **%1$@** for **%2$@** has expired";
+"Notification.StarGiftOnchainOffer.Outcome.Expired" = "The offer of **%1$@** for **%2$@** has expired";
+"Notification.StarGiftOnchainOffer.Review" = "Review";
+"Notification.StarGiftOnchainOffer.Withdraw" = "Withdraw";
+"Notification.StarGiftOnchainOffer.Sold" = "SOLD";
+"Notification.StarGiftOnchainOffer.ListOffer" = "You were offered %1$@ for %2$@";
+"Notification.StarGiftOnchainOffer.ListOfferYou" = "You offered %1$@ for %2$@";
+
+"ChatList.DeleteChatsAlert.Title_1" = "Delete Chat?";
+"ChatList.DeleteChatsAlert.Title_any" = "Delete %@ Chats?";
+"ChatList.DeleteChatsAlert.Text_1" = "This chat will be removed from your chat list.";
+"ChatList.DeleteChatsAlert.Text_any" = "These chats will be removed from your chat list.";
+"ChatList.DeleteTopicsAlert.Title_1" = "Delete Topic?";
+"ChatList.DeleteTopicsAlert.Title_any" = "Delete %@ Topics?";
+"ChatList.DeleteTopicsAlert.Text_1" = "This will delete the topic and all its messages.";
+"ChatList.DeleteTopicsAlert.Text_any" = "This will delete the topics and all their messages.";
+"ContactList.DeleteAlert.Title_1" = "Delete Contact?";
+"ContactList.DeleteAlert.Title_any" = "Delete %@ Contacts?";
+"ContactList.DeleteAlert.Text_1" = "This contact will be removed from your contact list.";
+"ContactList.DeleteAlert.Text_any" = "These contacts will be removed from your contact list.";
+"QuickReply.DeleteAlert.TitleSingle" = "Delete Quick Reply?";
+"QuickReply.DeleteAlert.TitleMultiple" = "Delete Quick Replies?";
+"QuickReply.DeleteAlert.TextSingle" = "This quick reply and all its messages will be deleted.";
+"QuickReply.DeleteAlert.TextMultiple" = "These quick replies and all their messages will be deleted.";
+"StickerPacks.DeleteStickerPacksAlert.Title_1" = "Delete Sticker Set?";
+"StickerPacks.DeleteStickerPacksAlert.Title_any" = "Delete %@ Sticker Sets?";
+"StickerPacks.DeleteEmojiPacksAlert.Title_1" = "Delete Emoji Pack?";
+"StickerPacks.DeleteEmojiPacksAlert.Title_any" = "Delete %@ Emoji Packs?";
+"StickerPacks.DeletePacksAlert.Text_1" = "This set will be removed from your list.";
+"StickerPacks.DeletePacksAlert.Text_any" = "These sets will be removed from your list.";
+"StickerPacks.ArchivePacksAlert.Title_1" = "Archive Sticker Set?";
+"StickerPacks.ArchivePacksAlert.Title_any" = "Archive %@ Sticker Sets?";
+"StickerPacks.ArchivePacksAlert.Text_1" = "You can quickly restore this set later from the Archived Stickers section.";
+"StickerPacks.ArchivePacksAlert.Text_any" = "You can quickly restore these sets later from the Archived Stickers section.";
+"StickerPacks.UnarchivePacksAlert.Title_1" = "Unarchive Pack?";
+"StickerPacks.UnarchivePacksAlert.Title_any" = "Unarchive %@ Packs?";
+"StickerPacks.UnarchivePacksAlert.Text_1" = "This pack will be added back to your list.";
+"StickerPacks.UnarchivePacksAlert.Text_any" = "These packs will be added back to your list.";
+"Channel.Moderator.DismissAlert.Title" = "Dismiss Admin?";
+"Channel.Moderator.DismissAlert.Text" = "This admin will lose all admin rights.";
+"Channel.Moderator.DismissAlert.Action" = "Dismiss";
+"GroupPermission.DeleteAlert.Title" = "Delete Exception?";
+"GroupPermission.DeleteAlert.Text" = "This user's permissions will be reset to the group's defaults.";
+"Appearance.RemoveThemeAlert.Title" = "Remove Theme?";
+"Appearance.RemoveThemeAlert.Text" = "Are you sure you want to remove this theme?";
+"Business.Links.DeleteItemAlert.Title" = "Delete Link?";
+"Business.Links.DeleteItemAlert.Text" = "Are you sure you want to delete this link?";
+"DataUsage.ResetAlert.Title" = "Reset Statistics?";
+"DataUsage.ResetAlert.Action" = "Reset";
+"Avatar.RemovePhotoConfirmation.Title" = "Remove Photo?";
+"Avatar.CancelUploadConfirmation.Title" = "Cancel Upload?";
+"PeerInfo.DeleteMessagesConfirmation.Title_1" = "Delete 1 Message?";
+"PeerInfo.DeleteMessagesConfirmation.Title_any" = "Delete %@ Messages?";
+"LiveStream.DeleteMessageConfirmation.Title" = "Delete Message?";
+"Story.DeleteConfirmation.Title" = "Delete Story?";
+"BotPreview.DeleteConfirmation.Title" = "Delete Preview?";
+
+"Wallet.TonConnect.Error.Unavailable" = "This TON Connect request is no longer available.";
+"Wallet.TonConnect.Error.InvalidLink" = "This TON Connect link is invalid.";
+"Wallet.TonConnect.Error.ConflictingLink" = "This app is already using a different connection request. Reconnect from the app.";
+"Wallet.TonConnect.Error.InvalidManifest" = "Unable to load a valid manifest for this app.";
+"Wallet.TonConnect.Error.WrongNetwork" = "This app requested a different wallet network.";
+"Wallet.TonConnect.Error.BridgeUnavailable" = "The TON Connect response is waiting for network delivery.";
+"Wallet.TonConnect.Error.OutcomeUnknown" = "This operation may already have been signed or sent. It will not be signed again. Check the wallet history.";
+"Wallet.TonConnect.Error.KeyMismatch" = "This connection belongs to a different wallet key.";
+"Wallet.TonConnect.Error.Expired" = "This TON Connect request has expired.";
+"Wallet.TonConnect.Error.HandledElsewhere" = "This request was handled on another device.";
+"Wallet.TonConnect.Error.InsufficientBalance" = "Not enough funds in the wallet to send this transaction.";
+"Profile.Music.ShowPlaylist" = "Show Playlist";
+
+"Notification.BotInvite.Invited" = "%@ invited you to this bot";
+"Notification.BotInvite.InvitedUnknown" = "You were invited to this bot";
+"Notification.BotInvite.UserInvited" = "%@ invited this user to the bot";
+"Notification.BotInvite.UserInvitedUnknown" = "This user was invited to the bot";
+"PeerInfo.InviteToBot" = "Invite to Bot";
+"BotInvite.SelectUsers.Title" = "Invite to Bot";
+"BotInvite.Sent_1" = "The invitation has been sent.";
+"BotInvite.Sent_any" = "%@ invitations have been sent.";
+"BotInvite.Error.AlreadyStarted" = "This user already has a chat with the bot.";
+"BotInvite.Error.AlreadyStartedMultiple" = "These users already have a chat with the bot.";
+"BotInvite.Error.Privacy" = "Privacy settings of this user don't allow inviting them to bots.";
+"BotInvite.Error.TooMany" = "You can invite up to 10 users at a time.";
+"BotInvite.Error.NotOwner" = "Only the owner of the bot can invite users.";
+"BotInvite.Error.RateLimited" = "Too many attempts. Please try again later.";
+"BotInvite.Error.Generic" = "Unable to invite users. Please try again later.";
+"Conversation.BotInvite.InvitedBy" = "%@ invited you to use this chatbot";
+"Conversation.BotInvite.ReportSpamAndBlock" = "Report Spam and Block";
+"Chat.BotInvite.OwnedBy" = "%1$@ is owned by %2$@";
+"SpeechToText.Title" = "Transcription";
+"SpeechToText.FeatureDictationTitle" = "Dictation";
+"SpeechToText.FeatureDictationText" = "Speak a voice message and send it as text.";
+"SpeechToText.FeatureCaptionsTitle" = "Captions";
+"SpeechToText.FeatureCaptionsText" = "Automatic captions for calls, stories and videos.";
+"SpeechToText.FeaturePrivateTitle" = "100% Private";
+"SpeechToText.FeaturePrivateText" = "Everything is processed on this device.";
+"SpeechToText.LearnMore" = "Learn More";
+"SpeechToText.ActionDownload" = "Download";
+"SpeechToText.ActionUpdate" = "Update";
+"SpeechToText.ActionPause" = "Pause";
+"SpeechToText.ActionVariants" = "Choose Variant";
+"SpeechToText.LiveText" = "Transcribe While Recording";
+"SpeechToText.LiveTextInfo" = "Lets you send text instead of a voice message.";
+"SpeechToText.LanguagesHeader" = "Supported Languages";
+"SpeechToText.AutoDetect" = "Auto-Detect";
+"SpeechToText.DownloadProgress" = "%1$@ / %2$@";
+"SpeechToText.UpdateSize" = "Update available · %@";
+"SpeechToText.VariantMixed" = "%@ (Mixed)";
+"SpeechToText.DeleteAllModels" = "Delete All Languages";
+"SpeechToText.DeleteAllModelsText" = "Delete the downloaded languages? They download again when you need them.";
+"SpeechToText.VoiceMessagesHeader" = "Voice Message Transcription";
+"SpeechToText.VoiceMessagesOnDevice" = "On Device";
+"SpeechToText.VoiceMessagesCloud" = "Cloud-based";
+"SpeechToText.VoiceMessagesInfo" = "On Device works with the languages above and keeps your voice private. Cloud-based supports more languages.";
+"SpeechToTextInfo.Title" = "Private by Design";
+"SpeechToTextInfo.Description" = "Voice messages turn into text right here, on your phone.";
+"SpeechToTextInfo.Private.Title" = "Fully Private";
+"SpeechToTextInfo.Private.Text" = "Nothing leaves the phone. Transcription is done on your device.";
+"SpeechToTextInfo.Models.Title" = "Models by Telegram";
+"SpeechToTextInfo.Models.Text" = "Custom speech-to-text AI models trained in-house by Telegram.";
+"SpeechToTextInfo.Compact.Title" = "Compact Languages";
+"SpeechToTextInfo.Compact.Text" = "Only 30 MB per language group. Keep only the ones you need.";
+"SpeechToTextInfo.Sample" = "Hey! Running ten minutes late, see you at the café near the station";
+"SpeechToTextInfo.Understood" = "Understood";
+
+"Chat.SpamBadge" = "Spam";
+"Conversation.AutoSpamInfo" = "This message was automatically marked as spam.";
+"Conversation.NotSpam" = "Not Spam";
+"Conversation.NotSpamDone.Title" = "Noted!";
+
+"Gift.StarsResaleTon.Title" = "Not Enough Stars";
+"Gift.StarsResaleTon.Text" = "You can pay **%1$@** from your wallet to buy **%2$@** for %3$@.";
+"Gift.StarsResaleTon.Pay_1" = "Pay %@ Gram";
+"Gift.StarsResaleTon.Pay_any" = "Pay %@ Grams";
+"Gift.StarsResaleTon.BuyStars" = "Buy Stars";
+
+"Wallet.Staking.EarnPerYear" = "Earn %@ per year";
+"Wallet.Staking.WithdrawAnyTime" = "Withdraw any time";
+"Wallet.Staking.StakedAmount" = "%@ staked";
+"Wallet.Staking.StakedReward" = "+%1$@ (+%2$@) per year";
+"Wallet.Staking.StakeRemaining" = "[Stake your remaining Grams]() and earn %@ per year.";
+"Wallet.Staking.UnlocksInBanner" = "%1$@ unlocks in %2$@";
+"Wallet.Staking.WithdrawalUnlocksIn" = "Withdrawal unlocks in %@";
+"Wallet.Staking.Title" = "Gram Staking";
+"Wallet.Staking.EarnTitle" = "Earn";
+"Wallet.Staking.EarnText" = "Get %@ per year on staked Grams. Rewards arrive every 18 hours.";
+"Wallet.Staking.WithdrawTitle" = "Withdraw";
+"Wallet.Staking.WithdrawText" = "Unstake any time. Grams return instantly or, at the latest, when the round ends.";
+"Wallet.Staking.Understood" = "Understood";
+"Wallet.Staking.Staked" = "Staked";
+"Wallet.Staking.YourStake" = "Your Stake";
+"Wallet.Staking.Rate" = "Rate";
+"Wallet.Staking.RatePerYear" = "%@ per year";
+"Wallet.Staking.StakeGrams" = "Stake Grams";
+"Wallet.Staking.StakeMore" = "Stake More";
+"Wallet.Staking.StakeAll" = "Stake All";
+"Wallet.Staking.Stake" = "Stake";
+"Wallet.Staking.StakeReward" = "you'll earn per year at %@.\nWithdraw any time.";
+"Wallet.Staking.StakeAllReward" = "Up to ~%@";
+"Wallet.Staking.StakeAllRewardInfo" = "per year if you stake all at %@.\nWithdraw any time.";
+"Wallet.Staking.StakeMaximum" = "You can stake up to %@.";
+"Wallet.Staking.UnstakeGrams" = "Unstake Grams";
+"Wallet.Staking.Unstake" = "Unstake";
+"Wallet.Staking.UnstakeAll" = "Unstake All";
+"Wallet.Staking.StakedBalance" = "Staked: %@";
+"Wallet.Staking.ReturnedInParts" = "Returned in 2 parts";
+"Wallet.Staking.ReturnedNow" = "Returned instantly";
+"Wallet.Staking.ReturnedLater" = "Returned when the round ends";
+"Wallet.Staking.PartNow" = "%@ now";
+"Wallet.Staking.PartLater" = "%1$@ in %2$@";
+"Wallet.Staking.Deposit" = "staking deposit";
+"Wallet.Staking.Withdrawal" = "staking withdrawal";
+"Wallet.Staking.DepositReason" = "Staking Deposit";
+"Wallet.Staking.WithdrawalReason" = "Staking Withdrawal";
+"Wallet.Staking.Reason" = "Reason";
+"Wallet.Staking.Status" = "Status";
+"Wallet.Staking.StatusUnlocksIn" = "Unlocks in %@";
+"Wallet.Staking.StatusCompleted" = "Completed";
+"Wallet.Staking.ReturningIn" = "Returning in %@";
+"Wallet.Staking.ErrorTitle" = "Error";
+"Wallet.Staking.ErrorAmountTooSmall" = "This amount is too small.";
+"Wallet.Staking.ErrorDepositsClosed" = "Staking is closed for new deposits right now. Please try again later.";
+"Wallet.Staking.ErrorHalted" = "Staking is temporarily unavailable. Please try again later.";
+"Wallet.Staking.ErrorNothingStaked" = "You have no staked Grams.";
+"Wallet.Staking.ErrorUnreachable" = "Couldn't reach the staking pool. Please try again.";
+"Wallet.Staking.ErrorInsufficientFunds" = "You need at least %@ in your wallet for this operation. Most of the fee comes back.";

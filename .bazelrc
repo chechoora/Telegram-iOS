@@ -1,24 +1,29 @@
 build --action_env=ZERO_AR_DATE=1
 
-build --apple_platform_type=ios
 build --enable_platform_specific_config
-build --apple_crosstool_top=@local_config_apple_cc//:toolchain
-build --crosstool_top=@local_config_apple_cc//:toolchain
-build --host_crosstool_top=@local_config_apple_cc//:toolchain
 
-#build --swiftcopt=-whole-module-optimization
+# Download dependencies directly if the remote downloader configured by --cacheHost fails.
+build --experimental_remote_downloader_local_fallback
 
-build --per_file_copt=".*\.m$","@-fno-objc-msgsend-selector-stubs"
-build --per_file_copt=".*\.mm$","@-fno-objc-msgsend-selector-stubs"
+# Keeps $(TARGET_CPU) as "ios_sim_arm64" rather than "aarch64". Removing this does not
+# fail the build: the third-party genrules silently pick the wrong build directory.
+build --noincompatible_target_cpu_from_platform
 
-build --features=debug_prefix_map_pwd_is_dot
-build --features=swift.cacheable_swiftmodules
-build --features=swift.debug_prefix_map
-build --features=swift.enable_vfsoverlays
+# macOS-specific settings (auto-applied on macOS via --enable_platform_specific_config)
+build:macos --features=debug_prefix_map_pwd_is_dot
+build:macos --features=swift.cacheable_swiftmodules
+build:macos --features=swift.debug_prefix_map
+build:macos --features=swift.enable_vfsoverlays
+build:dbg --features=swift.emit_swiftsourceinfo
+
+# Linux-specific settings (auto-applied on Linux via --enable_platform_specific_config)
+build:linux --action_env=CC
+build:linux --action_env=CXX
 
 build --strategy=Genrule=standalone
 build --spawn_strategy=standalone
 
-build --strategy=SwiftCompile=standalone
-build --define RULES_SWIFT_BUILD_DUMMY_WORKER=1
+build:macos --strategy=SwiftCompile=worker
 
+common:macos --features=swift.use_global_module_cache
+common:macos --features=oso_prefix_is_pwd

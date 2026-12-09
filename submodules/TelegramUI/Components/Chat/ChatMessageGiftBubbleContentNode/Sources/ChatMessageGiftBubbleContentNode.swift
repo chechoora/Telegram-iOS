@@ -16,6 +16,7 @@ import WallpaperBackgroundNode
 import ReactionSelectionNode
 import AnimatedStickerNode
 import TelegramAnimatedStickerNode
+import AvatarNode
 import ChatControllerInteraction
 import ShimmerEffect
 import Markdown
@@ -24,6 +25,8 @@ import ChatMessageItemCommon
 import TextNodeWithEntities
 import InvisibleInkDustNode
 import PeerInfoCoverComponent
+import GiftItemComponent
+import TextSelectionNode
 
 private func attributedServiceMessageString(theme: ChatPresentationThemeData, strings: PresentationStrings, nameDisplayOrder: PresentationPersonNameOrder, dateTimeFormat: PresentationDateTimeFormat, message: EngineMessage, accountPeerId: EnginePeer.Id) -> NSAttributedString? {
     return universalServiceMessageString(presentationData: (theme.theme, theme.wallpaper), strings: strings, nameDisplayOrder: nameDisplayOrder, dateTimeFormat: dateTimeFormat, message: message, accountPeerId: accountPeerId, forChatList: false, forForumOverview: false, forAdditionalServiceMessage: true)
@@ -32,7 +35,17 @@ private func attributedServiceMessageString(theme: ChatPresentationThemeData, st
 public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
     private let labelNode: TextNode
     private var backgroundNode: WallpaperBubbleBackgroundNode?
+    /// Without bubbles: the outline a gift without a backdrop of its own stands in, instead of a filled card.
+    private var bubblelessOutlineNode: ASDisplayNode?
+    /// Whether the card's fill and the service line's plate are hidden because there are no bubbles.
+    private var hidesPlatesWithoutBubbles = false
     private let backgroundMaskNode: ASImageNode
+    /// A second service line above the first. An accepted on-chain offer of the user's is shown as the gift it
+    /// bought: "your offer was accepted" here, "you bought this gift" in the line under it.
+    private let topLabelNode: TextNode
+    private var topBackgroundNode: WallpaperBubbleBackgroundNode?
+    private let topBackgroundMaskNode: ASImageNode
+    private var cachedTopMaskBackgroundImage: (CGPoint, UIImage, [CGRect])?
     private var linkHighlightingNode: LinkHighlightingNode?
     
     private let patternView = ComponentView<Empty>()
@@ -43,8 +56,17 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
     private var spoilerSubtitleNode: TextNodeWithEntities?
     private let textClippingNode: ASDisplayNode
     private var dustNode: InvisibleInkDustNode?
+    private let giftMessageBackgroundNode: ASImageNode
+    private let giftMessageAvatarNode: AvatarNode
+    private let giftMessageTextNode: TextNodeWithEntities
+    private var giftMessageSpoilerTextNode: TextNodeWithEntities?
+    private var giftMessageDustNode: InvisibleInkDustNode?
+    private var giftMessageTextSelectionNode: TextSelectionNode?
+    private var didRevealGiftMessageSpoilersForSelection = false
+    private var giftMessageSelectionControlColor: UIColor?
     private let placeholderNode: StickerShimmerEffectNode
     private let animationNode: AnimatedStickerNode
+    private let giftIcon = ComponentView<Empty>()
     
     private let modelTitleTextNode: TextNode
     private let modelValueTextNode: TextNode
@@ -81,8 +103,13 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
     private var appliedIsExpanded: Bool = false
     
     private var isStarGift = false
+    private var isGiftMessagePlaceholder = false
     
     private var currentProgressDisposable: Disposable?
+    
+    override public var disablesClipping: Bool {
+        return true
+    }
     
     override public var visibility: ListViewItemNodeVisibility {
         didSet {
@@ -95,11 +122,15 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 switch self.visibility {
                 case .none:
                     self.subtitleNode.visibilityRect = nil
+                    self.giftMessageTextNode.visibilityRect = nil
+                    self.giftMessageSpoilerTextNode?.visibilityRect = nil
                 case let .visible(_, subRect):
                     var subRect = subRect
                     subRect.origin.x = 0.0
                     subRect.size.width = 10000.0
                     self.subtitleNode.visibilityRect = subRect
+                    self.giftMessageTextNode.visibilityRect = subRect
+                    self.giftMessageSpoilerTextNode?.visibilityRect = subRect
                 }
             }
         }
@@ -113,10 +144,13 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         }
     }
     
-    private var fetchDisposable: Disposable?
+    private let fetchDisposable = MetaDisposable()
+    private var currentAnimationSourceId: String?
+    private var hasAnimationSource = false
     private var setupTimestamp: Double?
     
     private var cachedTonImage: (UIImage, UIColor)?
+    private var cachedGiftMessageBackgroundImage: (UIColor, CGSize, UIImage)?
     
     required public init() {
         self.labelNode = TextNode()
@@ -124,6 +158,12 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         self.labelNode.displaysAsynchronously = false
 
         self.backgroundMaskNode = ASImageNode()
+        
+        self.topLabelNode = TextNode()
+        self.topLabelNode.isUserInteractionEnabled = false
+        self.topLabelNode.displaysAsynchronously = false
+        
+        self.topBackgroundMaskNode = ASImageNode()
         
         self.mediaBackgroundMaskNode = ASImageNode()
         
@@ -137,6 +177,23 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         
         self.textClippingNode = ASDisplayNode()
         self.textClippingNode.clipsToBounds = true
+
+        self.giftMessageBackgroundNode = ASImageNode()
+        self.giftMessageBackgroundNode.isLayerBacked = true
+        self.giftMessageBackgroundNode.displayWithoutProcessing = true
+        self.giftMessageBackgroundNode.displaysAsynchronously = false
+        self.giftMessageBackgroundNode.isUserInteractionEnabled = false
+        self.giftMessageBackgroundNode.isHidden = true
+
+        self.giftMessageAvatarNode = AvatarNode(font: avatarPlaceholderFont(size: 12.0))
+        self.giftMessageAvatarNode.frame = CGRect(origin: .zero, size: CGSize(width: 22.0, height: 22.0))
+        self.giftMessageAvatarNode.isUserInteractionEnabled = false
+        self.giftMessageAvatarNode.isHidden = true
+
+        self.giftMessageTextNode = TextNodeWithEntities()
+        self.giftMessageTextNode.textNode.isUserInteractionEnabled = false
+        self.giftMessageTextNode.textNode.displaysAsynchronously = false
+        self.giftMessageTextNode.textNode.isHidden = true
         
         self.modelTitleTextNode = TextNode()
         self.modelTitleTextNode.isUserInteractionEnabled = false
@@ -196,10 +253,14 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         super.init()
 
         self.addSubnode(self.labelNode)
+        self.addSubnode(self.topLabelNode)
         
         self.addSubnode(self.titleNode)
         self.addSubnode(self.textClippingNode)
         self.textClippingNode.addSubnode(self.subtitleNode.textNode)
+        self.addSubnode(self.giftMessageBackgroundNode)
+        self.addSubnode(self.giftMessageAvatarNode)
+        self.addSubnode(self.giftMessageTextNode.textNode)
         self.addSubnode(self.placeholderNode)
         self.addSubnode(self.animationNode)
         self.addSubnode(self.moreTextNode)
@@ -248,7 +309,7 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
     }
     
     deinit {
-        self.fetchDisposable?.dispose()
+        self.fetchDisposable.dispose()
         self.currentProgressDisposable?.dispose()
     }
     
@@ -274,9 +335,9 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         for media in item.message.media {
             if let action = media as? TelegramMediaAction {
                 switch action.action {
-                case let .starGift(gift, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
+                case let .starGift(gift, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                     releasedBy = gift.releasedBy
-                case let .starGiftUnique(gift, _, _, _, _, _, _, _, _, _, _, _, _):
+                case let .starGiftUnique(gift, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _):
                     releasedBy = gift.releasedBy
                 default:
                     break
@@ -302,7 +363,105 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         guard let item = self.item else{
             return
         }
-        let _ = item.controllerInteraction.requestMessageUpdate(item.message.id, false)
+        let _ = item.controllerInteraction.requestMessageUpdate(item.message.id, false, nil)
+    }
+
+    private func removeGiftMessageTextSelection(animated: Bool) {
+        guard let textSelectionNode = self.giftMessageTextSelectionNode else {
+            return
+        }
+        self.giftMessageTextSelectionNode = nil
+        self.updateIsTextSelectionActive?(false)
+        self.restoreGiftMessageSpoilersRevealedForSelection()
+
+        if animated {
+            textSelectionNode.highlightAreaNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2, removeOnCompletion: false)
+            textSelectionNode.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2, removeOnCompletion: false, completion: { [weak textSelectionNode] _ in
+                textSelectionNode?.highlightAreaNode.removeFromSupernode()
+                textSelectionNode?.removeFromSupernode()
+            })
+        } else {
+            textSelectionNode.highlightAreaNode.removeFromSupernode()
+            textSelectionNode.removeFromSupernode()
+        }
+    }
+
+    private func restoreGiftMessageSpoilersRevealedForSelection() {
+        guard self.didRevealGiftMessageSpoilersForSelection else {
+            return
+        }
+        self.didRevealGiftMessageSpoilersForSelection = false
+        self.giftMessageDustNode?.update(revealed: false)
+    }
+
+    override public func willUpdateIsExtractedToContextPreview(_ value: Bool) {
+        if !value {
+            self.removeGiftMessageTextSelection(animated: true)
+        }
+    }
+
+    override public func updateIsExtractedToContextPreview(_ value: Bool) {
+        if value {
+            guard self.giftMessageTextSelectionNode == nil, let item = self.item, !item.attributes.isGiftMessageComposerPreview, !self.giftMessageTextNode.textNode.isHidden, let attributedText = self.giftMessageTextNode.textNode.cachedLayout?.attributedString, attributedText.length > 0, let rootNode = item.controllerInteraction.chatControllerNode() else {
+                return
+            }
+
+            let selectionColor = UIColor.white.withAlphaComponent(0.4)
+            let knobColor: UIColor
+            if item.message.effectivelyIncoming(item.context.account.peerId) {
+                knobColor = self.giftMessageSelectionControlColor ?? item.presentationData.theme.theme.chat.message.incoming.textSelectionKnobColor
+            } else {
+                knobColor = self.giftMessageSelectionControlColor ?? item.presentationData.theme.theme.chat.message.outgoing.textSelectionKnobColor
+            }
+
+            let canCopy = !item.associatedData.isCopyProtectionEnabled && !item.message.isCopyProtected()
+            let textSelectionNode = TextSelectionNode(
+                theme: TextSelectionTheme(selection: selectionColor, knob: knobColor, isDark: item.presentationData.theme.theme.overallDarkAppearance),
+                strings: item.presentationData.strings,
+                textNodeOrView: .node(self.giftMessageTextNode.textNode),
+                updateIsActive: { [weak self] value in
+                    self?.updateIsTextSelectionActive?(value)
+                    if !value {
+                        self?.restoreGiftMessageSpoilersRevealedForSelection()
+                    }
+                },
+                present: { [weak self] controller, arguments in
+                    self?.item?.controllerInteraction.presentGlobalOverlayController(controller, arguments)
+                },
+                rootView: { [weak rootNode] in
+                    return rootNode?.view
+                },
+                performAction: { [weak self] text, action in
+                    guard let self, let item = self.item else {
+                        return
+                    }
+                    item.controllerInteraction.performTextSelectionAction(item.message, canCopy, text, nil, action)
+                }
+            )
+            textSelectionNode.enableCopy = canCopy
+            textSelectionNode.enableQuote = false
+            textSelectionNode.enableShare = canCopy
+            textSelectionNode.updateRange = { [weak self] selectionRange in
+                guard let self, !self.didRevealGiftMessageSpoilersForSelection, let selectionRange, let dustNode = self.giftMessageDustNode, !dustNode.isRevealed, let textLayout = self.giftMessageTextNode.textNode.cachedLayout else {
+                    return
+                }
+                for (spoilerRange, _) in textLayout.spoilers {
+                    if let intersection = selectionRange.intersection(spoilerRange), intersection.length > 0 {
+                        self.didRevealGiftMessageSpoilersForSelection = true
+                        dustNode.update(revealed: true)
+                        return
+                    }
+                }
+            }
+
+            self.giftMessageTextSelectionNode = textSelectionNode
+            self.addSubnode(textSelectionNode)
+            self.insertSubnode(textSelectionNode.highlightAreaNode, belowSubnode: self.giftMessageTextNode.textNode)
+            textSelectionNode.frame = self.giftMessageTextNode.textNode.frame
+            textSelectionNode.highlightAreaNode.frame = textSelectionNode.frame
+        } else {
+            self.removeGiftMessageTextSelection(animated: true)
+        }
     }
     
     private func makeProgress() -> Promise<Bool> {
@@ -373,9 +532,12 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         
     override public func asyncLayoutContent() -> (_ item: ChatMessageBubbleContentItem, _ layoutConstants: ChatMessageItemLayoutConstants, _ preparePosition: ChatMessageBubblePreparePosition, _ messageSelection: Bool?, _ constrainedSize: CGSize, _ avatarInset: CGFloat) -> (ChatMessageBubbleContentProperties, unboundSize: CGSize?, maxWidth: CGFloat, layout: (CGSize, ChatMessageBubbleContentPosition) -> (CGFloat, (CGFloat) -> (CGSize, (ListViewItemUpdateAnimation, Bool, ListViewItemApply?) -> Void))) {
         let makeLabelLayout = TextNode.asyncLayout(self.labelNode)
+        let makeTopLabelLayout = TextNode.asyncLayout(self.topLabelNode)
         let makeTitleLayout = TextNode.asyncLayout(self.titleNode)
         let makeSubtitleLayout = TextNodeWithEntities.asyncLayout(self.subtitleNode)
         let makeSpoilerSubtitleLayout = TextNodeWithEntities.asyncLayout(self.spoilerSubtitleNode)
+        let makeGiftMessageLayout = TextNodeWithEntities.asyncLayout(self.giftMessageTextNode)
+        let makeGiftMessageSpoilerLayout = TextNodeWithEntities.asyncLayout(self.giftMessageSpoilerTextNode)
         let makeButtonTitleLayout = TextNode.asyncLayout(self.buttonTitleNode)
         let makeRibbonTextLayout = TextNode.asyncLayout(self.ribbonTextNode)
         let makeMeasureTextLayout = TextNode.asyncLayout(nil)
@@ -391,15 +553,17 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         let makeSymbolValueLayout = TextNode.asyncLayout(self.symbolValueTextNode)
     
         let cachedMaskBackgroundImage = self.cachedMaskBackgroundImage
+        let cachedTopMaskBackgroundImage = self.cachedTopMaskBackgroundImage
         
         let currentIsExpanded = self.isExpanded
         
         let cachedTonImage = self.cachedTonImage
+        let cachedGiftMessageBackgroundImage = self.cachedGiftMessageBackgroundImage
         
-        return { item, layoutConstants, _, _, _, _ in
+        return { [weak self] item, layoutConstants, _, _, _, _ in
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: true, headerSpacing: 0.0, hidesBackground: .always, forceFullCorners: false, forceAlignment: .center)
                         
-            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { constrainedSize, position in
+            return (contentProperties, nil, CGFloat.greatestFiniteMagnitude, { [weak self] constrainedSize, position in
                 var giftSize = CGSize(width: 220.0, height: 240.0)
                 
                 let incoming: Bool
@@ -409,20 +573,33 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                     incoming = item.message.effectivelyIncoming(item.context.account.peerId)
                 }
                 
-                let attributedString = attributedServiceMessageString(theme: item.presentationData.theme, strings: item.presentationData.strings, nameDisplayOrder: item.presentationData.nameDisplayOrder, dateTimeFormat: item.presentationData.dateTimeFormat, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId)
+                var attributedString = attributedServiceMessageString(theme: item.presentationData.theme, strings: item.presentationData.strings, nameDisplayOrder: item.presentationData.nameDisplayOrder, dateTimeFormat: item.presentationData.dateTimeFormat, message: EngineMessage(item.message), accountPeerId: item.context.account.peerId)
             
                 var primaryTextColor = serviceMessageColorComponents(theme: item.presentationData.theme.theme, wallpaper: item.presentationData.theme.wallpaper).primaryText
                                 
                 var months: Int32 = 3
-                var animationName: String = ""
                 var animationFile: TelegramMediaFile?
+                var stickerPackAnimation: (reference: StickerPackReference, sourceId: String, file: TelegramMediaFile)?
+                var uniqueGift: StarGift.UniqueGift?
                 var title = item.presentationData.strings.Notification_PremiumGift_Title
                 var text = ""
                 var subtitleColor = primaryTextColor
+                // Without bubbles the gift sits on the plain page: its title takes the text colour and the rest the
+                // secondary one, as a message's do, instead of white on a tinted plate.
+                let isBubbleless = item.bubbleStyle == .bubblelessService
+                if isBubbleless {
+                    primaryTextColor = item.presentationData.theme.theme.list.itemPrimaryTextColor
+                    subtitleColor = item.presentationData.theme.theme.list.itemSecondaryTextColor
+                }
                 var entities: [MessageTextEntity] = []
+                var giftMessageText: String?
+                var giftMessageEntities: [MessageTextEntity]?
+                var giftMessagePeer: EnginePeer?
+                var giftMessageIsPlaceholder = false
                 var buttonTitle = item.presentationData.strings.Notification_PremiumGift_View
                 var buttonIcon: String?
                 var ribbonTitle = ""
+                var customRibbonColors: [UIColor]?
                 var textSpacing: CGFloat = 0.0
                 var isStarGift = false
                 
@@ -441,13 +618,16 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 
                 let isStoryEntity = item.message.id.id == -1
                 var hasServiceMessage = !isStoryEntity
+                var topAttributedString: NSAttributedString?
                 
                 for media in item.message.media {
                     if let action = media as? TelegramMediaAction {
                         switch action.action {
-                        case let .giftPremium(_, _, monthsValue, _, _, giftText, giftEntities):
-                            months = monthsValue
-                            if months == 12 {
+                        case let .giftPremium(_, _, daysValue, _, _, giftText, giftEntities):
+                            months = max(3, Int32(round(Float(daysValue) / 30.0)))
+                            if daysValue < 30 {
+                                title = item.presentationData.strings.Notification_PremiumGift_DaysTitle(daysValue)
+                            } else if months == 12 {
                                 title = item.presentationData.strings.Notification_PremiumGift_YearsTitle(1)
                             } else {
                                 title = item.presentationData.strings.Notification_PremiumGift_MonthsTitle(months)
@@ -503,9 +683,10 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 peerName = EnginePeer(channel).compactDisplayTitle
                             }
                             title = item.presentationData.strings.Notification_StarsGiveaway_Title
-                            let starsString = item.presentationData.strings.Notification_StarsGiveaway_Subtitle_Stars(Int32(count)).replacingOccurrences(of: " ", with: "\u{00A0}")
+                            let starsString = item.presentationData.strings.Notification_StarsGiveaway_Subtitle_Stars(Int32(clamping: count)).replacingOccurrences(of: " ", with: "\u{00A0}")
                             text = item.presentationData.strings.Notification_StarsGiveaway_Subtitle(peerName, starsString).string
-                        case let .giftCode(_, fromGiveaway, unclaimed, channelId, monthsValue, _, _, _, _, giftText, giftEntities):
+                        case let .giftCode(_, fromGiveaway, unclaimed, channelId, daysValue, _, _, _, _, giftText, giftEntities):
+                            let monthsValue = max(3, Int32(round(Float(daysValue) / 30.0)))
                             if channelId == nil {
                                 months = monthsValue
                                 if months == 12 {
@@ -547,24 +728,50 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 buttonTitle = item.presentationData.strings.Notification_PremiumPrize_View
                                 hasServiceMessage = false
                             }
-                        case let .starGift(gift, convertStars, giftText, giftEntities, _, savedToProfile, converted, upgraded, canUpgrade, upgradeStars, isRefunded, _, channelPeerId, senderPeerId, _):
+                        case let .starGift(gift, convertStars, giftText, giftEntities, _, savedToProfile, converted, upgraded, canUpgrade, upgradeStars, isRefunded, isPrepaidUpgrade, _, channelPeerId, senderPeerId, _, _, _, _, _, toPeerId, _):
+                            var incoming = incoming
+                            var convertStars = convertStars
                             if case let .generic(gift) = gift {
+                                if gift.flags.contains(.isAuction) {
+                                    convertStars = nil
+                                }
                                 if let releasedBy = gift.releasedBy, let peer = item.message.peers[releasedBy], let addressName = peer.addressName {
                                     creatorButtonTitle = item.presentationData.strings.Notification_StarGift_ReleasedBy("**@\(addressName)**").string
                                 }
-                                
                                 isStarGift = true
-                                var authorName = item.message.author.flatMap { EnginePeer($0) }?.compactDisplayTitle ?? ""
                                 
-                                let isSelfGift = item.message.id.peerId == item.context.account.peerId
+                                var isSelfGift = item.message.id.peerId == item.context.account.peerId
+                                if item.message.id.peerId.isTelegramNotifications, let toPeerId {
+                                    if toPeerId == item.context.account.peerId {
+                                        isSelfGift = true
+                                    } else {
+                                        incoming = false
+                                    }
+                                }
+                                
                                 let isChannelGift = item.message.id.peerId.namespace == Namespaces.Peer.CloudChannel || channelPeerId != nil
                                 if isSelfGift {
-                                    title = item.presentationData.strings.Notification_StarGift_Self_Title
+                                    title = item.presentationData.strings.Notification_StarGift_Purchased_Title
                                 } else {
-                                    if let senderPeerId, let name = item.message.peers[senderPeerId].flatMap(EnginePeer.init)?.compactDisplayTitle {
-                                        authorName = name
+                                    if isPrepaidUpgrade && senderPeerId == channelPeerId {
+                                        title = item.presentationData.strings.Gift_View_Unknown_Title
+                                    } else {
+                                        if let senderPeerId, let name = item.message.peers[senderPeerId].flatMap(EnginePeer.init)?.compactDisplayTitle {
+                                            title = item.presentationData.strings.Notification_StarGift_Title(name).string
+                                        } else if !incoming {
+                                            var recipientPeerId = item.message.id.peerId
+                                            if let toPeerId {
+                                                recipientPeerId = toPeerId
+                                            }
+                                            if let name = item.message.peers[recipientPeerId].flatMap(EnginePeer.init)?.compactDisplayTitle {
+                                                title = item.presentationData.strings.Notification_StarGift_TitleTo(name).string
+                                            } else {
+                                                title = item.presentationData.strings.Gift_View_Unknown_Title
+                                            }
+                                        } else {
+                                            title = item.presentationData.strings.Gift_View_Unknown_Title
+                                        }
                                     }
-                                    title = item.presentationData.strings.Notification_StarGift_Title(authorName).string
                                 }
                                 if let giftText, !giftText.isEmpty {
                                     text = giftText
@@ -576,50 +783,58 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                         text = item.presentationData.strings.Notification_StarGift_Subtitle_Upgraded
                                     } else if incoming {
                                         if converted {
-                                            text = item.presentationData.strings.Notification_StarGift_Subtitle_Converted(item.presentationData.strings.Notification_StarGift_Subtitle_Converted_Stars(Int32(convertStars ?? 0))).string
+                                            text = item.presentationData.strings.Notification_StarGift_Subtitle_Converted(item.presentationData.strings.Notification_StarGift_Subtitle_Converted_Stars(Int32(clamping: convertStars ?? 0))).string
                                         } else if upgradeStars != nil {
                                             text = item.presentationData.strings.Notification_StarGift_Subtitle_Upgrade
                                         } else if isSelfGift && canUpgrade {
                                             text = item.presentationData.strings.Notification_StarsGift_Subtitle_Self
                                         } else if savedToProfile {
                                             if let convertStars {
-                                                text =  item.presentationData.strings.Notification_StarGift_Subtitle_Displaying(item.presentationData.strings.Notification_StarGift_Subtitle_Displaying_Stars(Int32(convertStars))).string
+                                                text =  item.presentationData.strings.Notification_StarGift_Subtitle_Displaying(item.presentationData.strings.Notification_StarGift_Subtitle_Displaying_Stars(Int32(clamping: convertStars))).string
                                             } else {
                                                 text = item.presentationData.strings.Notification_StarGift_Bot_Subtitle_Displaying
                                             }
                                         } else {
                                             if let convertStars, convertStars > 0 {
                                                 if isChannelGift {
-                                                    text = item.presentationData.strings.Notification_StarGift_Subtitle_Channel(item.presentationData.strings.Notification_StarGift_Subtitle_Stars(Int32(convertStars))).string
+                                                    text = item.presentationData.strings.Notification_StarGift_Subtitle_Channel(item.presentationData.strings.Notification_StarGift_Subtitle_Stars(Int32(clamping: convertStars))).string
                                                 } else {
-                                                    text = item.presentationData.strings.Notification_StarGift_Subtitle(item.presentationData.strings.Notification_StarGift_Subtitle_Stars(Int32(convertStars))).string
+                                                    text = item.presentationData.strings.Notification_StarGift_Subtitle(item.presentationData.strings.Notification_StarGift_Subtitle_Stars(Int32(clamping: convertStars))).string
                                                 }
                                             } else {
                                                 text = item.presentationData.strings.Notification_StarGift_Bot_Subtitle
                                             }
                                         }
                                     } else {
+                                        var recipientPeerId = item.message.id.peerId
+                                        if let toPeerId {
+                                            recipientPeerId = toPeerId
+                                        }
                                         var peerName = ""
-                                        if let peer = item.message.peers[item.message.id.peerId] {
+                                        if let peer = item.message.peers[recipientPeerId] {
                                             peerName = EnginePeer(peer).compactDisplayTitle
                                         }
                                         if peerName.isEmpty {
                                             if let convertStars, convertStars > 0 {
-                                                let starsString = item.presentationData.strings.Notification_StarGift_Subtitle_Stars(Int32(convertStars)).replacingOccurrences(of: " ", with: "\u{00A0}")
+                                                let starsString = item.presentationData.strings.Notification_StarGift_Subtitle_Stars(Int32(clamping: convertStars)).replacingOccurrences(of: " ", with: "\u{00A0}")
                                                 text = item.presentationData.strings.Notification_StarGift_Subtitle(starsString).string
                                             } else {
                                                 text =  item.presentationData.strings.Notification_StarGift_Bot_Subtitle
                                             }
                                         } else {
-                                            if upgradeStars != nil {
+                                            if isPrepaidUpgrade {
+                                                text =  item.presentationData.strings.Notification_StarGift_Subtitle_Upgrade_Prepaid(peerName).string
+                                            } else if upgradeStars != nil {
                                                 text =  item.presentationData.strings.Notification_StarGift_Subtitle_Upgrade_Other(peerName).string
                                             } else if let convertStars, convertStars > 0 {
-                                                let starsString = item.presentationData.strings.Notification_StarGift_Subtitle_Other_Stars(Int32(convertStars)).replacingOccurrences(of: " ", with: "\u{00A0}")
+                                                let starsString = item.presentationData.strings.Notification_StarGift_Subtitle_Other_Stars(Int32(clamping: convertStars)).replacingOccurrences(of: " ", with: "\u{00A0}")
                                                 let formattedString = item.presentationData.strings.Notification_StarGift_Subtitle_Other(peerName, starsString)
                                                 text = formattedString.string
                                                 if let starsRange = formattedString.ranges.last {
                                                     entities.append(MessageTextEntity(range: starsRange.range.lowerBound ..< starsRange.range.upperBound, type: .Bold))
                                                 }
+                                            } else {
+                                                text = item.presentationData.strings.Notification_StarGift_Subtitle_OtherNoConvert
                                             }
                                         }
                                     }
@@ -638,12 +853,26 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                     buttonTitle = item.presentationData.strings.Notification_StarGift_Unpack
                                     buttonIcon = "GiftUnpack"
                                 } else {
-                                    buttonTitle = item.presentationData.strings.Notification_StarGift_View
+                                    if isPrepaidUpgrade && !incoming {
+                                        buttonTitle = ""
+                                    } else {
+                                        buttonTitle = item.presentationData.strings.Notification_StarGift_View
+                                    }
                                 }
                             }
-                        case let .starGiftUnique(gift, isUpgrade, _, _, _, _, isRefunded, _, _, _, _, _, _):
-                            if case let .unique(uniqueGift) = gift {
+                        case let .starGiftUnique(gift, isUpgrade, _, _, _, _, isRefunded, _, _, senderId, _, _, _, _, _, _, fromOffer, _, isCrafted, giftText, giftEntities, _):
+                            if case let .unique(uniqueGiftValue) = gift {
                                 isStarGift = true
+                                giftMessageText = giftText
+                                giftMessageEntities = giftEntities
+                                
+                                if let senderId, let peer = item.message.peers[senderId] {
+                                    giftMessagePeer = EnginePeer(peer)
+                                } else if let author = item.message.author {
+                                    giftMessagePeer = EnginePeer(author)
+                                } else if !incoming {
+                                    giftMessagePeer = item.associatedData.accountPeer ?? item.message.peers[item.context.account.peerId].flatMap { EnginePeer($0) }
+                                }
                                 
                                 if let releasedBy = gift.releasedBy, let peer = item.message.peers[releasedBy], let addressName = peer.addressName {
                                     creatorButtonTitle = item.presentationData.strings.Notification_StarGift_ReleasedBy("**@\(addressName)**").string
@@ -660,23 +889,46 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 } else {
                                     authorName = item.message.author.flatMap { EnginePeer($0) }?.compactDisplayTitle ?? ""
                                 }
-                                if isSelfGift {
-                                    title = item.presentationData.strings.Notification_StarGift_Self_Title
+                                let _ = authorName
+                                if isStoryEntity {
+                                    title = uniqueGiftValue.title
+                                } else if isSelfGift {
+                                    if isCrafted {
+                                        title = item.presentationData.strings.Notification_StarGift_Crafted_Title
+                                    } else if isUpgrade {
+                                        title = item.presentationData.strings.Notification_StarGift_Upgraded_Title
+                                    } else {
+                                        title = item.presentationData.strings.Notification_StarGift_Purchased_Title
+                                    }
                                 } else if item.message.id.peerId.isTelegramNotifications {
                                     title = item.presentationData.strings.Notification_StarGift_TitleShort
+                                } else if let giftMessagePeer {
+                                    title = item.presentationData.strings.Notification_StarGift_Title(giftMessagePeer.compactDisplayTitle).string
                                 } else {
-                                    title = isStoryEntity ? uniqueGift.title : item.presentationData.strings.Notification_StarGift_Title(authorName).string
+                                    title = item.presentationData.strings.Notification_StarGift_TitleShort
                                 }
-                                text = isStoryEntity ? "**\(item.presentationData.strings.Notification_StarGift_Collectible) #\(presentationStringsFormattedNumber(uniqueGift.number, item.presentationData.dateTimeFormat.groupingSeparator))**" : "**\(uniqueGift.title) #\(presentationStringsFormattedNumber(uniqueGift.number, item.presentationData.dateTimeFormat.groupingSeparator))**"
-                                ribbonTitle = isStoryEntity ? "" : item.presentationData.strings.Notification_StarGift_Gift
+                                text = isStoryEntity ? "**\(item.presentationData.strings.Notification_StarGift_Collectible) #\(formatCollectibleNumber(uniqueGiftValue.number, dateTimeFormat: item.presentationData.dateTimeFormat))**" : "**\(uniqueGiftValue.title) #\(formatCollectibleNumber(uniqueGiftValue.number, dateTimeFormat: item.presentationData.dateTimeFormat))**"
+                                if fromOffer {
+                                    ribbonTitle = incoming ? "" : item.presentationData.strings.Notification_StarGift_Sold
+                                    customRibbonColors = [UIColor(rgb: 0xd9433a), UIColor(rgb: 0xff645b)]
+                                } else {
+                                    ribbonTitle = isStoryEntity ? "" : item.presentationData.strings.Notification_StarGift_Gift
+                                }
+                                                                
                                 buttonTitle = isStoryEntity ? "" : item.presentationData.strings.Notification_StarGift_View
                                 modelTitle = item.presentationData.strings.Notification_StarGift_Model
                                 backdropTitle = item.presentationData.strings.Notification_StarGift_Backdrop
                                 symbolTitle = item.presentationData.strings.Notification_StarGift_Symbol
                                 
-                                for attribute in uniqueGift.attributes {
+                                if uniqueGiftValue.flags.contains(.isBurned) {
+                                    ribbonTitle = item.presentationData.strings.Notification_StarGift_Burned
+                                    customRibbonColors = [UIColor(rgb: 0xd9433a), UIColor(rgb: 0xff645b)]
+                                    buttonTitle = ""
+                                }
+                                
+                                for attribute in uniqueGiftValue.attributes {
                                     switch attribute {
-                                    case let .model(name, file, _):
+                                    case let .model(name, file, _, _):
                                         modelValue = name
                                         animationFile = file
                                     case let .backdrop(name, _, innerColor, outerColor, patternColor, _, _):
@@ -700,6 +952,70 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 text = item.presentationData.strings.Notification_StarGift_Subtitle_Refunded
                                 animationFile = gift.file
                             }
+                        case let .starGiftOnchainOffer(offer):
+                            // The status message of an accepted offer of the user's (the only one shown here): the gift
+                            // it bought.
+                            if case let .unique(uniqueGiftValue) = offer.gift {
+                                isStarGift = true
+                                let strings = item.presentationData.strings
+                                let priceString = formatTonAmountText(offer.amount, dateTimeFormat: item.presentationData.dateTimeFormat, formatString: strings.Currency_Grams)
+                                let numberString = "#\(formatCollectibleNumber(uniqueGiftValue.number, dateTimeFormat: item.presentationData.dateTimeFormat))"
+                                let serviceAttributes = MarkdownAttributes(
+                                    body: MarkdownAttributeSet(font: Font.regular(13.0), textColor: primaryTextColor),
+                                    bold: MarkdownAttributeSet(font: Font.semibold(13.0), textColor: primaryTextColor),
+                                    link: MarkdownAttributeSet(font: Font.regular(13.0), textColor: primaryTextColor),
+                                    linkAttribute: { _ in
+                                        return nil
+                                    }
+                                )
+                                // The amount and the gift's name stay whole when the line wraps.
+                                let wholePriceString = priceString.replacingOccurrences(of: " ", with: "\u{00a0}")
+                                let wholeGiftTitle = "\(uniqueGiftValue.title) \(numberString)".replacingOccurrences(of: " ", with: "\u{00a0}")
+                                topAttributedString = parseMarkdownIntoAttributedString(strings.Notification_StarGiftOnchainOffer_Outcome_AcceptedYou(wholePriceString, wholeGiftTitle).string, attributes: serviceAttributes, textAlignment: .center)
+                                attributedString = parseMarkdownIntoAttributedString(strings.Notification_StarsGift_BoughtForYouself("**\(wholePriceString)**").string, attributes: serviceAttributes, textAlignment: .center)
+                                
+                                title = uniqueGiftValue.title
+                                text = numberString
+                                ribbonTitle = strings.Notification_StarGift_Bought
+                                buttonTitle = strings.Notification_StarGift_View
+                                modelTitle = strings.Notification_StarGift_Model
+                                backdropTitle = strings.Notification_StarGift_Backdrop
+                                symbolTitle = strings.Notification_StarGift_Symbol
+                                
+                                for attribute in uniqueGiftValue.attributes {
+                                    switch attribute {
+                                    case let .model(name, file, _, _):
+                                        modelValue = name
+                                        animationFile = file
+                                    case let .backdrop(name, _, innerColor, outerColor, patternColor, _, _):
+                                        uniqueBackgroundColor = UIColor(rgb: UInt32(bitPattern: outerColor))
+                                        uniqueSecondBackgroundColor = UIColor(rgb: UInt32(bitPattern: innerColor))
+                                        uniquePatternColor = UIColor(rgb: UInt32(bitPattern: patternColor))
+                                        backdropValue = name
+                                        primaryTextColor = UIColor(rgb: 0xffffff)
+                                        subtitleColor = UIColor(rgb: UInt32(bitPattern: innerColor)).withMultiplied(hue: 1.0, saturation: 1.02, brightness: 1.25).mixedWith(UIColor.white, alpha: 0.3)
+                                    case let .pattern(name, file, _):
+                                        symbolValue = name
+                                        uniquePatternFile = file
+                                    default:
+                                        break
+                                    }
+                                }
+                            }
+                        case let .setChatTheme(chatTheme):
+                            title = ""
+                            var giftTitle = ""
+                            if case let .gift(gift, _) = chatTheme, case let .unique(uniqueGiftValue) = gift {
+                                giftTitle = "\(uniqueGiftValue.title) #\(formatCollectibleNumber(uniqueGiftValue.number, dateTimeFormat: item.presentationData.dateTimeFormat))"
+                                uniqueGift = uniqueGiftValue
+                            }
+                            if incoming {
+                                let authorName = item.message.author.flatMap { EnginePeer($0) }?.compactDisplayTitle ?? ""
+                                text = item.presentationData.strings.Notification_ChatTheme_Text(authorName, giftTitle).string
+                            } else {
+                                text = item.presentationData.strings.Notification_ChatTheme_TextYou(giftTitle).string
+                            }
+                            hasServiceMessage = false
                         default:
                             break
                         }
@@ -708,22 +1024,112 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 
                 switch months {
                 case 1000:
-                    animationName = "GiftDiamond1"
+                    if let item = item.associatedData.tonGiftStickers[0] {
+                        stickerPackAnimation = (.tonGifts, "ton", item.file._parse())
+                    }
                 case 2000:
-                    animationName = "GiftDiamond2"
+                    if let item = item.associatedData.tonGiftStickers[10] {
+                        stickerPackAnimation = (.tonGifts, "ton", item.file._parse())
+                    }
                 case 3000:
-                    animationName = "GiftDiamond3"
-                case 12:
-                    animationName = "Gift12"
-                case 6:
-                    animationName = "Gift6"
-                case 3:
-                    animationName = "Gift3"
+                    if let item = item.associatedData.tonGiftStickers[50] {
+                        stickerPackAnimation = (.tonGifts, "ton", item.file._parse())
+                    }
                 default:
-                    animationName = "Gift3"
+                    let premiumGiftMonths: Int32
+                    switch months {
+                    case 12:
+                        premiumGiftMonths = 12
+                    case 6:
+                        premiumGiftMonths = 6
+                    default:
+                        premiumGiftMonths = 3
+                    }
+                    if let item = item.associatedData.premiumGiftStickers[premiumGiftMonths] {
+                        stickerPackAnimation = (.premiumGifts, "premium", item.file._parse())
+                    }
+                }
+
+                let isGiftMessageComposerPreview = item.attributes.isGiftMessageComposerPreview
+                if isGiftMessageComposerPreview {
+                    hasServiceMessage = true
+                    attributedString = NSAttributedString(
+                        string: item.presentationData.strings.Gift_Message_PreviewInChat,
+                        font: Font.regular(13.0),
+                        textColor: primaryTextColor,
+                        paragraphAlignment: .center
+                    )
+                    buttonTitle = item.presentationData.strings.Gift_Message_SendNow
+                    if giftMessageText?.isEmpty != false {
+                        giftMessageText = item.presentationData.strings.Gift_Message_YourMessage
+                        giftMessageEntities = nil
+                        giftMessageIsPlaceholder = true
+                    }
                 }
                 
                 let (labelLayout, labelApply) = makeLabelLayout(TextNodeLayoutArguments(attributedString: attributedString, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: constrainedSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
+                
+                let topLabelMaxWidth = min(270.0, constrainedSize.width - 32.0)
+                func layoutTopLabel(_ width: CGFloat) -> (TextNodeLayout, () -> TextNode) {
+                    return makeTopLabelLayout(TextNodeLayoutArguments(attributedString: hasServiceMessage ? topAttributedString : nil, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: width, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
+                }
+                var (topLabelLayout, topLabelApply) = layoutTopLabel(topLabelMaxWidth)
+                if topLabelLayout.numberOfLines > 1 {
+                    // Lines of even length rather than a full line and a stray word: the narrowest width that keeps
+                    // the line count.
+                    let lineCount = topLabelLayout.numberOfLines
+                    var lowWidth = floor(topLabelMaxWidth / CGFloat(lineCount))
+                    var highWidth = topLabelMaxWidth
+                    for _ in 0 ..< 6 {
+                        if highWidth - lowWidth < 4.0 {
+                            break
+                        }
+                        let width = floor((lowWidth + highWidth) / 2.0)
+                        let (layout, apply) = layoutTopLabel(width)
+                        if layout.numberOfLines <= lineCount {
+                            highWidth = width
+                            topLabelLayout = layout
+                            topLabelApply = apply
+                        } else {
+                            lowWidth = width
+                        }
+                    }
+                }
+                let hasTopLabel = hasServiceMessage && topAttributedString != nil
+                // The top line's plate, a gap, then the line above the gift.
+                let topLabelOffset: CGFloat = hasTopLabel ? topLabelLayout.size.height + 14.0 : 0.0
+                var topLabelRects = topLabelLayout.linesRects()
+                if topLabelRects.count > 1 {
+                    let sortedIndices = (0 ..< topLabelRects.count).sorted(by: { topLabelRects[$0].width > topLabelRects[$1].width })
+                    for i in 0 ..< sortedIndices.count {
+                        let index = sortedIndices[i]
+                        for j in -1 ... 1 {
+                            if j != 0 && index + j >= 0 && index + j < sortedIndices.count {
+                                if abs(topLabelRects[index + j].width - topLabelRects[index].width) < 40.0 {
+                                    topLabelRects[index + j].size.width = max(topLabelRects[index + j].width, topLabelRects[index].width)
+                                    topLabelRects[index].size.width = topLabelRects[index + j].size.width
+                                }
+                            }
+                        }
+                    }
+                }
+                for i in 0 ..< topLabelRects.count {
+                    topLabelRects[i] = topLabelRects[i].insetBy(dx: -7.0, dy: floor((topLabelRects[i].height - 22.0) / 2.0))
+                    topLabelRects[i].size.height = 22.0
+                    topLabelRects[i].origin.x = floor((topLabelLayout.size.width - topLabelRects[i].width) / 2.0)
+                }
+                let topBackgroundMaskImage: (CGPoint, UIImage)?
+                var topBackgroundMaskUpdated = false
+                if hasTopLabel {
+                    if let (currentOffset, currentImage, currentRects) = cachedTopMaskBackgroundImage, currentRects == topLabelRects {
+                        topBackgroundMaskImage = (currentOffset, currentImage)
+                    } else {
+                        topBackgroundMaskImage = LinkHighlightingNode.generateImage(color: .black, inset: 0.0, innerRadius: 11.0, outerRadius: 11.0, rects: topLabelRects, useModernPathCalculation: false)
+                        topBackgroundMaskUpdated = true
+                    }
+                } else {
+                    topBackgroundMaskImage = nil
+                }
                 
                 let titleAttributedString = NSMutableAttributedString(attributedString: NSAttributedString(string: title, font: Font.semibold(15.0), textColor: primaryTextColor, paragraphAlignment: .center))
                 var updatedCachedTonImage: (UIImage, UIColor)? = cachedTonImage
@@ -772,6 +1178,53 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 let (subtitleLayout, subtitleApply) = makeSubtitleLayout(TextNodeLayoutArguments(attributedString: attributedText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: textConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 
                 let (_, spoilerSubtitleApply) = makeSpoilerSubtitleLayout(TextNodeLayoutArguments(attributedString: attributedText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: textConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets(), displaySpoilers: true))
+
+                let hasGiftMessage = giftMessageText?.isEmpty == false
+                let giftMessageTextColor = giftMessageIsPlaceholder ? primaryTextColor.withAlphaComponent(0.65) : primaryTextColor
+                let attributedGiftMessageText: NSAttributedString
+                if let giftMessageText {
+                    if let giftMessageEntities, !giftMessageEntities.isEmpty {
+                        attributedGiftMessageText = stringWithAppliedEntities(giftMessageText, entities: giftMessageEntities, baseColor: giftMessageTextColor, linkColor: giftMessageTextColor, baseFont: Font.regular(13.0), linkFont: Font.regular(13.0), boldFont: Font.semibold(13.0), italicFont: Font.italic(13.0), boldItalicFont: Font.semiboldItalic(13.0), fixedFont: Font.monospace(13.0), blockQuoteFont: Font.regular(13.0), message: item.message, paragraphAlignment: .left)
+                    } else {
+                        attributedGiftMessageText = NSAttributedString(string: giftMessageText, font: Font.regular(13.0), textColor: giftMessageTextColor, paragraphAlignment: .left)
+                    }
+                } else {
+                    attributedGiftMessageText = NSAttributedString()
+                }
+                let giftMessageTextConstrainedSize = CGSize(width: giftSize.width - 88.0, height: CGFloat.greatestFiniteMagnitude)
+                let (giftMessageTextLayout, giftMessageTextApply) = makeGiftMessageLayout(TextNodeLayoutArguments(attributedString: attributedGiftMessageText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: giftMessageTextConstrainedSize, alignment: .left, cutout: nil, insets: UIEdgeInsets()))
+                let (_, giftMessageSpoilerApply) = makeGiftMessageSpoilerLayout(TextNodeLayoutArguments(attributedString: attributedGiftMessageText, backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: giftMessageTextConstrainedSize, alignment: .left, cutout: nil, insets: UIEdgeInsets(), displaySpoilers: true))
+
+                var updatedCachedGiftMessageBackgroundImage = cachedGiftMessageBackgroundImage
+                var giftMessageBackgroundImage: UIImage?
+                var giftMessageBubbleSize: CGSize?
+                if hasGiftMessage {
+                    let fillColor: UIColor
+                    if let uniqueBackgroundColor {
+                        fillColor = subtitleColor.mixedWith(uniqueBackgroundColor, alpha: 0.55)
+                    } else {
+                        fillColor = subtitleColor.withAlphaComponent(0.3)
+                    }
+                    let updatedGiftMessageBubbleSize = CGSize(
+                        width: giftMessageTextLayout.size.width + 34.0,
+                        height: max(giftMessageTextLayout.size.height + 14.0, 35.0)
+                    )
+                    if updatedCachedGiftMessageBackgroundImage?.0.isEqual(fillColor) != true || updatedCachedGiftMessageBackgroundImage?.1 != updatedGiftMessageBubbleSize {
+                        if let image = generateGiftMessageBubbleBackgroundImage(
+                            fillColor: fillColor,
+                            wallpaper: item.presentationData.theme.wallpaper,
+                            size: updatedGiftMessageBubbleSize
+                        ) {
+                            updatedCachedGiftMessageBackgroundImage = (fillColor, updatedGiftMessageBubbleSize, image)
+                        } else {
+                            updatedCachedGiftMessageBackgroundImage = nil
+                        }
+                    }
+                    if let image = updatedCachedGiftMessageBackgroundImage?.2 {
+                        giftMessageBackgroundImage = image
+                        giftMessageBubbleSize = updatedGiftMessageBubbleSize
+                    }
+                }
                 
                 var canExpand = false
                 var clippedTextHeight: CGFloat = subtitleLayout.size.height
@@ -785,45 +1238,49 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                 
                 let infoConstrainedSize = CGSize(width: (giftSize.width - 32.0) * 0.7, height: CGFloat.greatestFiniteMagnitude)
                 let modelTitleLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-                if let modelTitle {
+                if !hasGiftMessage, let modelTitle {
                     modelTitleLayoutAndApply = makeModelTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: modelTitle, font: Font.regular(13.0), textColor: subtitleColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 } else {
                     modelTitleLayoutAndApply = nil
                 }
                 let modelValueLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-                if let modelValue {
+                if !hasGiftMessage, let modelValue {
                     modelValueLayoutAndApply = makeModelValueLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: modelValue, font: Font.semibold(13.0), textColor: primaryTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 } else {
                     modelValueLayoutAndApply = nil
                 }
                 
                 let backdropTitleLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-                if let backdropTitle {
+                if !hasGiftMessage, let backdropTitle {
                     backdropTitleLayoutAndApply = makeBackdropTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: backdropTitle, font: Font.regular(13.0), textColor: subtitleColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 } else {
                     backdropTitleLayoutAndApply = nil
                 }
                 let backdropValueLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-                if let backdropValue {
+                if !hasGiftMessage, let backdropValue {
                     backdropValueLayoutAndApply = makeBackdropValueLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: backdropValue, font: Font.semibold(13.0), textColor: primaryTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 } else {
                     backdropValueLayoutAndApply = nil
                 }
                 
                 let symbolTitleLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-                if let symbolTitle {
+                if !hasGiftMessage, let symbolTitle {
                     symbolTitleLayoutAndApply = makeSymbolTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: symbolTitle, font: Font.regular(13.0), textColor: subtitleColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 } else {
                     symbolTitleLayoutAndApply = nil
                 }
                 let symbolValueLayoutAndApply: (TextNodeLayout, () -> TextNode)?
-                if let symbolValue {
+                if !hasGiftMessage, let symbolValue {
                     symbolValueLayoutAndApply = makeSymbolValueLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: symbolValue, font: Font.semibold(13.0), textColor: primaryTextColor), backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .end, constrainedSize: infoConstrainedSize, alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 } else {
                     symbolValueLayoutAndApply = nil
                 }
                 
-                let (buttonTitleLayout, buttonTitleApply) = makeButtonTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: buttonTitle, font: Font.semibold(15.0), textColor: primaryTextColor, paragraphAlignment: .center), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: giftSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
+                // Without bubbles a gift without a backdrop of its own gets an accent button, titled in the colour the
+                // theme pairs with its accent.
+                let isBubblelessOutlinedGift = isBubbleless && uniqueBackgroundColor == nil
+                let bubblelessButtonColors = item.presentationData.theme.theme.list.itemCheckColors
+                let (buttonTitleLayout, buttonTitleApply) = makeButtonTitleLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: buttonTitle, font: Font.semibold(15.0), textColor: isBubblelessOutlinedGift ? bubblelessButtonColors.foregroundColor : primaryTextColor, paragraphAlignment: .center), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: giftSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 
                 let (ribbonTextLayout, ribbonTextApply) = makeRibbonTextLayout(TextNodeLayoutArguments(attributedString: NSAttributedString(string: ribbonTitle, font: Font.semibold(11.0), textColor: primaryTextColor, paragraphAlignment: .center), backgroundColor: nil, maximumNumberOfLines: 0, truncationType: .end, constrainedSize: CGSize(width: giftSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
                 
@@ -836,19 +1293,26 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                     }
                 ), textAlignment: .center)
                 
-                let (creatorButtonTitleLayout, creatorButtonTitleApply) = makeCreatorButtonTitleLayout(TextNodeLayoutArguments(attributedString: creatorButtonAttributedString, backgroundColor: nil, maximumNumberOfLines: 1, truncationType: .middle, constrainedSize: CGSize(width: giftSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
+                let (creatorButtonTitleLayout, creatorButtonTitleApply) = makeCreatorButtonTitleLayout(TextNodeLayoutArguments(attributedString: creatorButtonAttributedString, backgroundColor: nil, maximumNumberOfLines: 2, truncationType: .middle, constrainedSize: CGSize(width: giftSize.width - 32.0, height: CGFloat.greatestFiniteMagnitude), alignment: .center, cutout: nil, insets: UIEdgeInsets()))
 
                 if modelTitle == nil && !creatorButtonTitle.isEmpty {
-                    textSpacing += 28.0
+                    textSpacing += creatorButtonTitleLayout.size.height + 13.0
                 }
                 
                 giftSize.height = titleLayout.size.height + textSpacing + clippedTextHeight + 164.0
                 
-                if let _ = modelTitle {
+                if let giftMessageBubbleSize {
+                    giftSize.height += giftMessageBubbleSize.height + 26.0
+
+                    if !creatorButtonTitle.isEmpty {
+                        giftSize.height += creatorButtonTitleLayout.size.height + 13.0
+                    }
+                } else if let _ = modelTitle {
                     giftSize.height += 70.0
                     
                     if !creatorButtonTitle.isEmpty {
-                        giftSize.height += 28.0
+                        giftSize.height += creatorButtonTitleLayout.size.height + 13.0
+                        //28.0
                     }
                 }
                 
@@ -856,6 +1320,10 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                     giftSize.height += 48.0
                 } else if isStoryEntity {
                     giftSize.height += 12.0
+                }
+                
+                if let _ = uniqueGift {
+                    giftSize.height -= 31.0
                 }
                 
                 var labelRects = labelLayout.linesRects()
@@ -894,12 +1362,12 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
             
                 var backgroundSize = giftSize
                 if hasServiceMessage {
-                    backgroundSize.height += labelLayout.size.height + 20.0
+                    backgroundSize.height += labelLayout.size.height + 20.0 + topLabelOffset
                 } else {
                     backgroundSize.height += 4.0
                 }
                 
-                return (backgroundSize.width, { boundingWidth in
+                return (backgroundSize.width, { [weak self] boundingWidth in
                     return (backgroundSize, { [weak self] animation, synchronousLoads, info in
                         if let strongSelf = self {
                             let isFirstTime = strongSelf.item == nil
@@ -915,8 +1383,18 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             
                             let overlayColor = item.presentationData.theme.theme.overallDarkAppearance && uniquePatternFile == nil ? UIColor(rgb: 0xffffff, alpha: 0.12) : UIColor(rgb: 0x000000, alpha: 0.12)
                             
-                            let imageFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - giftSize.width) / 2.0), y: hasServiceMessage ? labelLayout.size.height + 13.0 : 0.0), size: giftSize)
+                            let imageFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - giftSize.width) / 2.0), y: hasServiceMessage ? labelLayout.size.height + 13.0 + topLabelOffset : 0.0), size: giftSize)
                             let mediaBackgroundFrame = imageFrame.insetBy(dx: -2.0, dy: -2.0)
+                            
+                            let displayedAnimationFile = animationFile ?? stickerPackAnimation?.file
+                            let isStickerPackAnimation = animationFile == nil && stickerPackAnimation != nil
+                            let animationSourceId: String?
+                            if let displayedAnimationFile {
+                                let sourceId = isStickerPackAnimation ? stickerPackAnimation?.sourceId ?? "pack" : "message"
+                                animationSourceId = "\(sourceId):\(displayedAnimationFile.resource.id.stringRepresentation)"
+                            } else {
+                                animationSourceId = nil
+                            }
                             
                             var iconSize = CGSize(width: 160.0, height: 160.0)
                             var iconOffset: CGFloat = 0.0
@@ -926,17 +1404,18 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             }
                             let animationFrame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - iconSize.width) / 2.0), y: mediaBackgroundFrame.minY - 16.0 + iconOffset), size: iconSize)
                             strongSelf.animationNode.frame = animationFrame
-                            strongSelf.animationNode.isHidden = isStoryEntity
+                            strongSelf.animationNode.isHidden = isStoryEntity || animationSourceId == nil
+                            strongSelf.placeholderNode.isHidden = animationSourceId == nil
                             
                             strongSelf.buttonNode.isHidden = buttonTitle.isEmpty
-                            strongSelf.buttonNode.isUserInteractionEnabled = !item.presentationData.isPreview
+                            strongSelf.buttonNode.isUserInteractionEnabled = !item.presentationData.isPreview || isGiftMessageComposerPreview
                             strongSelf.buttonTitleNode.isHidden = buttonTitle.isEmpty
                             
                             strongSelf.creatorButtonNode.isHidden = creatorButtonTitle.isEmpty
                             strongSelf.creatorButtonNode.isUserInteractionEnabled = !item.presentationData.isPreview
                             strongSelf.creatorButtonTitleNode.isHidden = creatorButtonTitle.isEmpty
                                                     
-                            if strongSelf.item == nil && !isStoryEntity {
+                            if strongSelf.item == nil && !isStoryEntity && uniqueGift == nil {
                                 strongSelf.animationNode.started = { [weak self] in
                                     if let strongSelf = self {
                                         let current = CACurrentMediaTime()
@@ -952,38 +1431,59 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 }
                                 
                                 strongSelf.animationNode.autoplay = true
+                            }
+                            
+                            if !isStoryEntity && uniqueGift == nil && strongSelf.currentAnimationSourceId != animationSourceId {
+                                strongSelf.currentAnimationSourceId = animationSourceId
+                                strongSelf.fetchDisposable.set(nil)
                                 
-                                if let file = animationFile {
-                                    strongSelf.animationNode.setup(source: AnimatedStickerResourceSource(account: item.context.account, resource: file.resource, isVideo: file.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .once, mode: .direct(cachePathPrefix: nil))
-                                    if strongSelf.fetchDisposable == nil {
-                                        strongSelf.fetchDisposable = freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .message(message: MessageReference(item.message), media: file), resource: file.resource).start()
+                                if let file = displayedAnimationFile {
+                                    if isStickerPackAnimation {
+                                        strongSelf.animationNode.setup(source: AnimatedStickerResourceSource(account: item.context.account, resource: file.resource, isVideo: file.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .still(.end), mode: .direct(cachePathPrefix: nil))
+                                    } else {
+                                        strongSelf.animationNode.setup(source: AnimatedStickerResourceSource(account: item.context.account, resource: file.resource, isVideo: file.mimeType == "video/webm"), width: 384, height: 384, playbackMode: .once, mode: .direct(cachePathPrefix: nil))
+                                    }
+                                    
+                                    if isStickerPackAnimation, let stickerPackAnimation {
+                                        strongSelf.fetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .stickerPack(stickerPack: stickerPackAnimation.reference, media: file), resource: file.resource).start())
+                                    } else {
+                                        strongSelf.fetchDisposable.set(freeMediaFileResourceInteractiveFetched(postbox: item.context.account.postbox, userLocation: .other, fileReference: .message(message: MessageReference(item.message), media: file), resource: file.resource).start())
                                     }
                                     
                                     if let immediateThumbnailData = file.immediateThumbnailData {
                                         let shimmeringColor = bubbleVariableColor(variableColor: item.presentationData.theme.theme.chat.message.stickerPlaceholderShimmerColor, wallpaper: item.presentationData.theme.wallpaper)
                                         strongSelf.placeholderNode.update(backgroundColor: nil, foregroundColor: overlayColor, shimmeringColor: shimmeringColor, data: immediateThumbnailData, size: animationFrame.size, enableEffect: item.context.sharedContext.energyUsageSettings.fullTranslucency)
                                     }
-                                } else if animationName.hasPrefix("Gift") {
-                                    strongSelf.animationNode.setup(source: AnimatedStickerNodeLocalFileSource(name: animationName), width: 384, height: 384, playbackMode: .still(.end), mode: .direct(cachePathPrefix: nil))
                                 }
                             }
+                            strongSelf.giftMessageSelectionControlColor = uniqueBackgroundColor
+                            strongSelf.hasAnimationSource = animationSourceId != nil
                             strongSelf.item = item
                             strongSelf.isStarGift = isStarGift
+                            strongSelf.isGiftMessagePlaceholder = giftMessageIsPlaceholder
                             
                             strongSelf.updateVisibility()
                             
                             strongSelf.labelNode.isHidden = !hasServiceMessage
                             
-                            strongSelf.buttonNode.backgroundColor = overlayColor
+                            strongSelf.buttonNode.backgroundColor = isBubblelessOutlinedGift ? bubblelessButtonColors.fillColor : overlayColor
                             
                             strongSelf.animationNode.updateLayout(size: iconSize)
                             strongSelf.placeholderNode.frame = animationFrame
                             
                             strongSelf.cachedTonImage = updatedCachedTonImage
+                            strongSelf.cachedGiftMessageBackgroundImage = updatedCachedGiftMessageBackgroundImage
                             
                             let _ = labelApply()
                             let _ = titleApply()
                             let _ = subtitleApply(TextNodeWithEntities.Arguments(
+                                context: item.context,
+                                cache: item.controllerInteraction.presentationContext.animationCache,
+                                renderer: item.controllerInteraction.presentationContext.animationRenderer,
+                                placeholderColor: item.presentationData.theme.theme.chat.message.freeform.withWallpaper.reactionInactiveBackground,
+                                attemptSynchronous: synchronousLoads
+                            ))
+                            let _ = giftMessageTextApply(TextNodeWithEntities.Arguments(
                                 context: item.context,
                                 cache: item.controllerInteraction.presentationContext.animationCache,
                                 renderer: item.controllerInteraction.presentationContext.animationRenderer,
@@ -995,17 +1495,62 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             let _ = moreApply()
                             let _ = creatorButtonTitleApply()
                             
-                            let labelFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - labelLayout.size.width) / 2.0), y: 2.0), size: labelLayout.size)
+                            let labelFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - labelLayout.size.width) / 2.0), y: 2.0 + topLabelOffset), size: labelLayout.size)
                             strongSelf.labelNode.frame = labelFrame
+                            
+                            let _ = topLabelApply()
+                            let topLabelFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - topLabelLayout.size.width) / 2.0), y: 2.0), size: topLabelLayout.size)
+                            strongSelf.topLabelNode.frame = topLabelFrame
+                            strongSelf.topLabelNode.isHidden = !hasTopLabel
+                            if let (offset, image) = topBackgroundMaskImage {
+                                let topBackgroundNode: WallpaperBubbleBackgroundNode?
+                                if let current = strongSelf.topBackgroundNode {
+                                    topBackgroundNode = current
+                                } else if let backgroundNode = item.controllerInteraction.presentationContext.backgroundNode?.makeBubbleBackground(for: .free) {
+                                    strongSelf.topBackgroundNode = backgroundNode
+                                    strongSelf.insertSubnode(backgroundNode, at: 0)
+                                    topBackgroundNode = backgroundNode
+                                    topBackgroundMaskUpdated = true
+                                } else {
+                                    topBackgroundNode = nil
+                                }
+                                if let topBackgroundNode {
+                                    if topBackgroundMaskUpdated {
+                                        if topLabelRects.count == 1 {
+                                            topBackgroundNode.clipsToBounds = true
+                                            topBackgroundNode.cornerRadius = topLabelRects[0].height / 2.0
+                                            topBackgroundNode.view.mask = nil
+                                        } else {
+                                            topBackgroundNode.clipsToBounds = false
+                                            topBackgroundNode.cornerRadius = 0.0
+                                            topBackgroundNode.view.mask = strongSelf.topBackgroundMaskNode.view
+                                        }
+                                    }
+                                    // Without bubbles a service line is gray text on the page, without a plate.
+                                    topBackgroundNode.isHidden = isBubbleless
+                                    let baseFrame = topLabelFrame.offsetBy(dx: 0.0, dy: -11.0)
+                                    animation.animator.updateFrame(layer: topBackgroundNode.layer, frame: CGRect(origin: CGPoint(x: baseFrame.minX + offset.x, y: baseFrame.minY + offset.y), size: image.size), completion: nil)
+                                }
+                                strongSelf.topBackgroundMaskNode.image = image
+                                strongSelf.topBackgroundMaskNode.frame = CGRect(origin: CGPoint(), size: image.size)
+                                strongSelf.cachedTopMaskBackgroundImage = (offset, image, topLabelRects)
+                            } else if let topBackgroundNode = strongSelf.topBackgroundNode {
+                                strongSelf.topBackgroundNode = nil
+                                topBackgroundNode.removeFromSupernode()
+                                strongSelf.cachedTopMaskBackgroundImage = nil
+                            }
                             
                             let titleFrame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - titleLayout.size.width) / 2.0) , y: mediaBackgroundFrame.minY + 151.0), size: titleLayout.size)
                             strongSelf.titleNode.frame = titleFrame
                                                         
-                            let clippingTextFrame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - subtitleLayout.size.width) / 2.0), y: titleFrame.maxY + textSpacing), size: CGSize(width: subtitleLayout.size.width, height: clippedTextHeight))
+                            var clippingTextFrame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - subtitleLayout.size.width) / 2.0), y: titleFrame.maxY + textSpacing), size: CGSize(width: subtitleLayout.size.width, height: clippedTextHeight))
+                            if let _ = uniqueGift {
+                                clippingTextFrame.origin.y -= 23.0
+                            }
                             
                             var attributesOffsetY: CGFloat = 0.0
                             
-                            let creatorButtonSize = CGSize(width: creatorButtonTitleLayout.size.width + 18.0, height: 18.0)
+                            let creatorButtonSize = CGSize(width: creatorButtonTitleLayout.size.width + 18.0, height: creatorButtonTitleLayout.size.height + 3.0)
                             let creatorButtonOriginY = modelTitle == nil ? titleFrame.maxY + 4.0 : clippingTextFrame.maxY + 5.0
                             let creatorButtonFrame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - creatorButtonSize.width) / 2.0), y: creatorButtonOriginY), size: creatorButtonSize)
                             if !creatorButtonTitle.isEmpty {
@@ -1031,7 +1576,8 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                     creatorButtonBackgroundNode.removeFromSupernode()
                                 }
                             }
-                            strongSelf.creatorButtonTitleNode.frame = CGRect(origin: CGPoint(x: 9.0, y: 1.0), size: creatorButtonTitleLayout.size)
+                            let creatorButtonTitleNodeFrame = CGRect(origin: CGPoint(x: 9.0, y: 1.0 + UIScreenPixel), size: creatorButtonTitleLayout.size)
+                            strongSelf.creatorButtonTitleNode.frame = creatorButtonTitleNodeFrame
                                   
                             animation.animator.updateFrame(layer: strongSelf.creatorButtonNode.layer, frame: creatorButtonFrame, completion: nil)
                             
@@ -1048,6 +1594,96 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 animation.animator.updateFrame(layer: maskOverlayView.layer, frame: CGRect(origin: .zero, size: CGSize(width: clippingTextFrame.width, height: clippingTextFrame.height)), completion: nil)
                             }
                             animation.animator.updateFrame(layer: strongSelf.moreTextNode.layer, frame: CGRect(origin: CGPoint(x: clippingTextFrame.maxX - moreLayout.size.width, y: clippingTextFrame.maxY - moreLayout.size.height), size: moreLayout.size), completion: nil)
+
+                            if let giftMessageBubbleSize, let giftMessageBackgroundImage {
+                                strongSelf.giftMessageBackgroundNode.isHidden = false
+                                strongSelf.giftMessageAvatarNode.isHidden = false
+                                strongSelf.giftMessageTextNode.textNode.isHidden = false
+                                strongSelf.giftMessageBackgroundNode.image = giftMessageBackgroundImage
+
+                                let avatarSize = CGSize(width: 22.0, height: 22.0)
+                                let rowWidth = avatarSize.width + giftMessageBubbleSize.width
+                                let rowOriginX = mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - rowWidth) / 2.0)
+                                let giftMessageBubbleFrame = CGRect(
+                                    origin: CGPoint(x: rowOriginX + avatarSize.width, y: clippingTextFrame.maxY + attributesOffsetY + 15.0),
+                                    size: giftMessageBubbleSize
+                                )
+                                let giftMessageBackgroundFrame = giftMessageBubbleFrame.offsetBy(dx: -3.0, dy: 0.0)
+                                let giftMessageTextFrame = CGRect(
+                                    origin: CGPoint(
+                                        x: giftMessageBubbleFrame.minX + floorToScreenPixels((giftMessageBubbleFrame.width - giftMessageTextLayout.size.width) / 2.0),
+                                        y: giftMessageBubbleFrame.minY + floorToScreenPixels((giftMessageBubbleFrame.height - giftMessageTextLayout.size.height) / 2.0)
+                                    ),
+                                    size: giftMessageTextLayout.size
+                                )
+                                let giftMessageAvatarFrame = CGRect(
+                                    origin: CGPoint(x: rowOriginX + 1.0, y: giftMessageBubbleFrame.maxY - avatarSize.height - 2.0),
+                                    size: avatarSize
+                                )
+
+                                animation.animator.updateFrame(layer: strongSelf.giftMessageBackgroundNode.layer, frame: giftMessageBackgroundFrame, completion: nil)
+                                animation.animator.updatePosition(layer: strongSelf.giftMessageTextNode.textNode.layer, position: giftMessageTextFrame.center, completion: nil)
+                                strongSelf.giftMessageTextNode.textNode.bounds = CGRect(origin: .zero, size: giftMessageTextFrame.size)
+                                animation.animator.updateFrame(layer: strongSelf.giftMessageAvatarNode.layer, frame: giftMessageAvatarFrame, completion: nil)
+
+                                if let textSelectionNode = strongSelf.giftMessageTextSelectionNode {
+                                    let shouldUpdateLayout = textSelectionNode.frame.size != giftMessageTextFrame.size
+                                    textSelectionNode.frame = giftMessageTextFrame
+                                    textSelectionNode.highlightAreaNode.frame = giftMessageTextFrame
+                                    if shouldUpdateLayout {
+                                        textSelectionNode.updateLayout()
+                                    }
+                                }
+
+                                strongSelf.giftMessageAvatarNode.setPeer(
+                                    context: item.context,
+                                    theme: item.presentationData.theme.theme,
+                                    peer: giftMessagePeer,
+                                    overrideImage: nil,
+                                    synchronousLoad: synchronousLoads,
+                                    displayDimensions: avatarSize
+                                )
+
+                                if !giftMessageTextLayout.spoilers.isEmpty {
+                                    let giftMessageSpoilerTextNode = giftMessageSpoilerApply(TextNodeWithEntities.Arguments(
+                                        context: item.context,
+                                        cache: item.controllerInteraction.presentationContext.animationCache,
+                                        renderer: item.controllerInteraction.presentationContext.animationRenderer,
+                                        placeholderColor: item.presentationData.theme.theme.chat.message.freeform.withWallpaper.reactionInactiveBackground,
+                                        attemptSynchronous: synchronousLoads
+                                    ))
+                                    if strongSelf.giftMessageSpoilerTextNode == nil {
+                                        giftMessageSpoilerTextNode.textNode.alpha = 0.0
+                                        giftMessageSpoilerTextNode.textNode.isUserInteractionEnabled = false
+                                        strongSelf.giftMessageSpoilerTextNode = giftMessageSpoilerTextNode
+                                        strongSelf.insertSubnode(giftMessageSpoilerTextNode.textNode, aboveSubnode: strongSelf.giftMessageTextNode.textNode)
+                                    }
+                                    giftMessageSpoilerTextNode.textNode.frame = giftMessageTextFrame
+
+                                    let giftMessageDustNode: InvisibleInkDustNode
+                                    if let current = strongSelf.giftMessageDustNode {
+                                        giftMessageDustNode = current
+                                    } else {
+                                        giftMessageDustNode = InvisibleInkDustNode(textNode: giftMessageSpoilerTextNode.textNode, enableAnimations: item.context.sharedContext.energyUsageSettings.fullTranslucency)
+                                        strongSelf.giftMessageDustNode = giftMessageDustNode
+                                        strongSelf.insertSubnode(giftMessageDustNode, aboveSubnode: giftMessageSpoilerTextNode.textNode)
+                                    }
+                                    giftMessageDustNode.frame = giftMessageTextFrame.insetBy(dx: -3.0, dy: -3.0).offsetBy(dx: 0.0, dy: 1.0)
+                                    giftMessageDustNode.update(size: giftMessageDustNode.frame.size, color: primaryTextColor, textColor: primaryTextColor, rects: giftMessageTextLayout.spoilers.map { $0.1.offsetBy(dx: 3.0, dy: 3.0).insetBy(dx: 1.0, dy: 1.0) }, wordRects: giftMessageTextLayout.spoilerWords.map { $0.1.offsetBy(dx: 3.0, dy: 3.0).insetBy(dx: 1.0, dy: 1.0) })
+                                } else if let giftMessageDustNode = strongSelf.giftMessageDustNode {
+                                    giftMessageDustNode.removeFromSupernode()
+                                    strongSelf.giftMessageDustNode = nil
+                                }
+                            } else {
+                                strongSelf.removeGiftMessageTextSelection(animated: false)
+                                strongSelf.giftMessageBackgroundNode.isHidden = true
+                                strongSelf.giftMessageAvatarNode.isHidden = true
+                                strongSelf.giftMessageTextNode.textNode.isHidden = true
+                                if let giftMessageDustNode = strongSelf.giftMessageDustNode {
+                                    giftMessageDustNode.removeFromSupernode()
+                                    strongSelf.giftMessageDustNode = nil
+                                }
+                            }
                             
                             if !subtitleLayout.spoilers.isEmpty {
                                 let spoilerSubtitleNode = spoilerSubtitleApply(TextNodeWithEntities.Arguments(
@@ -1086,6 +1722,13 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             let attributeSpacing: CGFloat = 6.0
                             let attributeVerticalSpacing: CGFloat = 22.0
                             var attributeMidpoints: [CGFloat] = []
+
+                            strongSelf.modelTitleTextNode.isHidden = modelTitleLayoutAndApply == nil
+                            strongSelf.modelValueTextNode.isHidden = modelValueLayoutAndApply == nil
+                            strongSelf.backdropTitleTextNode.isHidden = backdropTitleLayoutAndApply == nil
+                            strongSelf.backdropValueTextNode.isHidden = backdropValueLayoutAndApply == nil
+                            strongSelf.symbolTitleTextNode.isHidden = symbolTitleLayoutAndApply == nil
+                            strongSelf.symbolValueTextNode.isHidden = symbolValueLayoutAndApply == nil
                             
                             func appendAttributeMidpoint(titleLayout: TextNodeLayout?, valueLayout: TextNodeLayout?) {
                                 if let titleLayout, let valueLayout {
@@ -1157,7 +1800,9 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
  
                             var buttonSize = CGSize(width: buttonTitleLayout.size.width + 38.0, height: 34.0)
                             var buttonOriginY = clippingTextFrame.maxY + 10.0
-                            if modelTitleLayoutAndApply != nil {
+                            if let giftMessageBubbleSize {
+                                buttonOriginY = clippingTextFrame.maxY + attributesOffsetY + 15.0 + giftMessageBubbleSize.height + 18.0
+                            } else if modelTitleLayoutAndApply != nil {
                                 buttonOriginY = clippingTextFrame.maxY + attributesOffsetY + 80.0
                             }
                             strongSelf.buttonTitleNode.frame = CGRect(origin: CGPoint(x: 19.0, y: 8.0), size: buttonTitleLayout.size)
@@ -1215,7 +1860,9 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             
                             if ribbonTextLayout.size.width > 0.0 {
                                 if strongSelf.ribbonBackgroundNode.image == nil {
-                                    if let uniqueBackgroundColor {
+                                    if let customRibbonColors {
+                                        strongSelf.ribbonBackgroundNode.image = generateGradientTintedImage(image: UIImage(bundleImageName: "Premium/GiftRibbon"), colors: customRibbonColors, direction: .mirroredDiagonal)
+                                    } else if let uniqueBackgroundColor {
                                         let colors = [
                                             uniqueBackgroundColor.withMultiplied(hue: 0.97, saturation: 1.45, brightness: 0.89),
                                             uniqueBackgroundColor.withMultiplied(hue: 1.01, saturation: 1.22, brightness: 1.04)
@@ -1244,6 +1891,33 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 
                                 strongSelf.mediaBackgroundContent = backgroundContent
                                 strongSelf.insertSubnode(backgroundContent, at: 0)
+                            }
+                            
+                            if isBubbleless {
+                                strongSelf.hidesPlatesWithoutBubbles = true
+                                strongSelf.mediaBackgroundContent?.isHidden = isBubblelessOutlinedGift
+                            } else if strongSelf.hidesPlatesWithoutBubbles {
+                                strongSelf.hidesPlatesWithoutBubbles = false
+                                strongSelf.mediaBackgroundContent?.isHidden = false
+                                strongSelf.backgroundNode?.isHidden = false
+                            }
+                            if isBubblelessOutlinedGift {
+                                let outlineNode: ASDisplayNode
+                                if let current = strongSelf.bubblelessOutlineNode {
+                                    outlineNode = current
+                                } else {
+                                    outlineNode = ASDisplayNode()
+                                    outlineNode.isLayerBacked = true
+                                    outlineNode.cornerRadius = chatMessageBubblelessGiftOutlineRadius
+                                    outlineNode.borderWidth = 1.0
+                                    strongSelf.bubblelessOutlineNode = outlineNode
+                                    strongSelf.insertSubnode(outlineNode, at: 0)
+                                }
+                                outlineNode.borderColor = item.presentationData.theme.theme.chat.message.incoming.bubble.withoutWallpaper.stroke.cgColor
+                                animation.animator.updateFrame(layer: outlineNode.layer, frame: mediaBackgroundFrame, completion: nil)
+                            } else if let outlineNode = strongSelf.bubblelessOutlineNode {
+                                strongSelf.bubblelessOutlineNode = nil
+                                outlineNode.removeFromSupernode()
                             }
                             
                             if let backgroundContent = strongSelf.mediaBackgroundContent {
@@ -1306,6 +1980,31 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 }
                             }
                             
+                            if let uniqueGift {
+                                let iconSize = CGSize(width: 94.0, height: 94.0)
+                                let _ = strongSelf.giftIcon.update(
+                                    transition: .immediate,
+                                    component: AnyComponent(GiftItemComponent(
+                                        context: item.context,
+                                        theme: item.presentationData.theme.theme,
+                                        strings: item.presentationData.strings,
+                                        peer: nil,
+                                        subject: .uniqueGift(gift: uniqueGift, price: nil),
+                                        mode: .thumbnail
+                                    )),
+                                    environment: {},
+                                    containerSize: iconSize
+                                )
+                                if let giftIconView = strongSelf.giftIcon.view {
+                                    if giftIconView.superview == nil {
+                                       // backgroundView.layer.cornerRadius = 20.0
+                                        //backgroundView.clipsToBounds = true
+                                        strongSelf.view.addSubview(giftIconView)
+                                    }
+                                    giftIconView.frame = CGRect(origin: CGPoint(x: mediaBackgroundFrame.minX + floorToScreenPixels((mediaBackgroundFrame.width - iconSize.width) / 2.0), y: mediaBackgroundFrame.minY + 17.0), size: iconSize)
+                                }
+                            }
+                            
                             let baseBackgroundFrame = labelFrame.offsetBy(dx: 0.0, dy: -11.0)
                             if let (offset, image) = backgroundMaskImage {
                                 if strongSelf.backgroundNode == nil {
@@ -1328,6 +2027,11 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                                 }
 
                                 if let backgroundNode = strongSelf.backgroundNode {
+                                    if isBubbleless {
+                                        // Without bubbles the line above the gift is gray text on the page, as service
+                                        // messages are, without a plate.
+                                        backgroundNode.isHidden = true
+                                    }
                                     animation.animator.updateFrame(layer: backgroundNode.layer, frame: CGRect(origin: CGPoint(x: baseBackgroundFrame.minX + offset.x, y: baseBackgroundFrame.minY + offset.y), size: image.size), completion: nil)
                                 }
                                 strongSelf.backgroundMaskNode.image = image
@@ -1354,11 +2058,13 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
                             switch strongSelf.visibility {
                             case .none:
                                 strongSelf.subtitleNode.visibilityRect = nil
+                                strongSelf.giftMessageTextNode.visibilityRect = nil
                             case let .visible(_, subRect):
                                 var subRect = subRect
                                 subRect.origin.x = 0.0
                                 subRect.size.width = 10000.0
                                 strongSelf.subtitleNode.visibilityRect = subRect
+                                strongSelf.giftMessageTextNode.visibilityRect = subRect
                             }
                         }
                     })
@@ -1370,35 +2076,9 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
     override public func updateAbsoluteRect(_ rect: CGRect, within containerSize: CGSize) {
         self.absoluteRect = (rect, containerSize)
         
-        if let mediaBackgroundContent = self.mediaBackgroundContent {
-            var backgroundFrame = mediaBackgroundContent.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += rect.minY
-            mediaBackgroundContent.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-        }
-        
         self.placeholderNode.updateAbsoluteRect(CGRect(origin: CGPoint(x: rect.minX + self.placeholderNode.frame.minX, y: rect.minY + self.placeholderNode.frame.minY), size: self.placeholderNode.frame.size), within: containerSize)
-
-        if let backgroundNode = self.backgroundNode {
-            var backgroundFrame = backgroundNode.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += rect.minY
-            backgroundNode.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-        }
     }
 
-    override public func applyAbsoluteOffset(value: CGPoint, animationCurve: ContainedViewLayoutTransitionCurve, duration: Double) {
-        if let backgroundNode = self.backgroundNode {
-            backgroundNode.offset(value: value, animationCurve: animationCurve, duration: duration)
-        }
-    }
-
-    override public func applyAbsoluteOffsetSpring(value: CGFloat, duration: Double, damping: CGFloat) {
-        if let backgroundNode = self.backgroundNode {
-            backgroundNode.offsetSpring(value: value, duration: duration, damping: damping)
-        }
-    }
-    
     override public func updateTouchesAtPoint(_ point: CGPoint?) {
         if let item = self.item {
             var rects: [(CGRect, CGRect)]?
@@ -1482,6 +2162,12 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
             return ChatMessageBubbleContentTapAction(content: .custom({ [weak self] in
                 self?.expandPressed()
             }))
+        } else if let item = self.item, item.attributes.isGiftMessageComposerPreview, self.isGiftMessagePlaceholder, !self.giftMessageBackgroundNode.isHidden, self.giftMessageBackgroundNode.frame.contains(point) {
+            return ChatMessageBubbleContentTapAction(content: .custom({
+                item.controllerInteraction.updateInputMode { _ in .text }
+            }))
+        } else if self.item?.attributes.isGiftMessageComposerPreview == true {
+            return ChatMessageBubbleContentTapAction(content: .ignore)
         } else if let backgroundNode = self.backgroundNode, backgroundNode.frame.contains(point) {
             return ChatMessageBubbleContentTapAction(content: .openMessage)
         } else if self.mediaBackgroundContent?.frame.contains(point) == true {
@@ -1508,14 +2194,16 @@ public class ChatMessageGiftBubbleContentNode: ChatMessageBubbleContentNode {
         }
         self.buttonIconNode?.visibility = isPlaying
         
-        if isPlaying && self.setupTimestamp == nil {
+        if isPlaying && self.hasAnimationSource && self.setupTimestamp == nil {
             self.setupTimestamp = CACurrentMediaTime()
         }
         
-        if isPlaying {
+        if isPlaying && self.hasAnimationSource {
             var alreadySeen = true
             
-            if item.message.flags.contains(.Incoming) {
+            if let action = item.message.media.first(where: { $0 is TelegramMediaAction }) as? TelegramMediaAction, case .setChatTheme = action.action {
+                
+            } else if item.message.flags.contains(.Incoming) {
                 if let unreadRange = item.controllerInteraction.unreadMessageRange[UnreadMessageRangeKey(peerId: item.message.id.peerId, namespace: item.message.id.namespace)] {
                     if unreadRange.contains(item.message.id.id) {
                         alreadySeen = false

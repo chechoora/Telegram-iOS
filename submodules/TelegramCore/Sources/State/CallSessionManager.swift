@@ -2,7 +2,7 @@ import Foundation
 import Postbox
 import MtProtoKit
 import SwiftSignalKit
-import TelegramApi
+internal import TelegramApi
 
 private let minLayer: Int32 = 65
 
@@ -53,7 +53,7 @@ public struct CallId: Equatable  {
     }
 }
 
-public struct GroupCallReference: Equatable {
+public struct GroupCallReference: Codable, Equatable {
     public var id: Int64
     public var accessHash: Int64
     
@@ -66,7 +66,8 @@ public struct GroupCallReference: Equatable {
 extension GroupCallReference {
     init?(_ apiGroupCall: Api.InputGroupCall) {
         switch apiGroupCall {
-        case let .inputGroupCall(id, accessHash):
+        case let .inputGroupCall(inputGroupCallData):
+            let (id, accessHash) = (inputGroupCallData.id, inputGroupCallData.accessHash)
             self.init(id: id, accessHash: accessHash)
         case .inputGroupCallSlug, .inputGroupCallInviteMessage:
             return nil
@@ -74,7 +75,7 @@ extension GroupCallReference {
     }
     
     var apiInputGroupCall: Api.InputGroupCall {
-        return .inputGroupCall(id: self.id, accessHash: self.accessHash)
+        return .inputGroupCall(.init(id: self.id, accessHash: self.accessHash))
     }
 }
 
@@ -329,10 +330,12 @@ public enum CallSessionConnection: Equatable {
 
 private func parseConnection(_ apiConnection: Api.PhoneConnection) -> CallSessionConnection {
     switch apiConnection {
-    case let .phoneConnection(flags, id, ip, ipv6, port, peerTag):
+    case let .phoneConnection(phoneConnectionData):
+        let (flags, id, ip, ipv6, port, peerTag) = (phoneConnectionData.flags, phoneConnectionData.id, phoneConnectionData.ip, phoneConnectionData.ipv6, phoneConnectionData.port, phoneConnectionData.peerTag)
         let isTcp = (flags & (1 << 0)) != 0
         return .reflector(CallSessionConnection.Reflector(id: id, ip: ip, ipv6: ipv6, isTcp: isTcp, port: port, peerTag: peerTag.makeData()))
-    case let .phoneConnectionWebrtc(flags, id, ip, ipv6, port, username, password):
+    case let .phoneConnectionWebrtc(phoneConnectionWebrtcData):
+        let (flags, id, ip, ipv6, port, username, password) = (phoneConnectionWebrtcData.flags, phoneConnectionWebrtcData.id, phoneConnectionWebrtcData.ip, phoneConnectionWebrtcData.ipv6, phoneConnectionWebrtcData.port, phoneConnectionWebrtcData.username, phoneConnectionWebrtcData.password)
         return .webRtcReflector(CallSessionConnection.WebRtcReflector(
             id: id,
             hasStun: (flags & (1 << 1)) != 0,
@@ -751,7 +754,7 @@ private final class CallSessionManagerContext {
             self.contexts[internalId] = context
             let queue = self.queue
             
-            let requestSignal: Signal<Api.Bool, MTRpcError> = self.network.request(Api.functions.phone.receivedCall(peer: .inputPhoneCall(id: stableId, accessHash: accessHash)))
+            let requestSignal: Signal<Api.Bool, MTRpcError> = self.network.request(Api.functions.phone.receivedCall(peer: .inputPhoneCall(.init(id: stableId, accessHash: accessHash))))
             
             context.acknowledgeIncomingCallDisposable.set(requestSignal.start(error: { [weak self] _ in
                 queue.async {
@@ -834,7 +837,7 @@ private final class CallSessionManagerContext {
                     case .hangUp:
                         internalReason = .hangUp(0)
                     case .disconnect:
-                        internalReason = .disconnect
+                        internalReason = .disconnect(0)
                     case .missed:
                         internalReason = .missed
                     }
@@ -843,13 +846,17 @@ private final class CallSessionManagerContext {
                     dropData = (id, accessHash, .abort)
                     disposable.dispose()
                 case let .active(id, accessHash, beginTimestamp, _, _, _, _, _, _, _, _, _):
-                    let duration = max(0, Int32(CFAbsoluteTimeGetCurrent()) - beginTimestamp)
+                    // `beginTimestamp` is the server's `phoneCall.start_date`, i.e. a Unix
+                    // timestamp, so it has to be subtracted from server-synced Unix time.
+                    // `CFAbsoluteTimeGetCurrent()` is relative to 2001 and left this difference
+                    // permanently negative, so every duration this client reported was clamped to 0.
+                    let duration = max(0, self.network.getApproximateRemoteTimestamp() - beginTimestamp)
                     let internalReason: DropCallSessionReason
                     switch reason {
                     case .busy, .hangUp:
                         internalReason = .hangUp(duration)
                     case .disconnect:
-                        internalReason = .disconnect
+                        internalReason = .disconnect(duration)
                     case .missed:
                         internalReason = .missed
                     }
@@ -869,7 +876,7 @@ private final class CallSessionManagerContext {
                     case .busy, .hangUp:
                         internalReason = .missed
                     case .disconnect:
-                        internalReason = .disconnect
+                        internalReason = .disconnect(0)
                     case .missed:
                         internalReason = .missed
                     }
@@ -1018,7 +1025,7 @@ private final class CallSessionManagerContext {
         if let context = self.contexts[internalId] {
             switch context.state {
             case let .active(id, accessHash, _, _, _, _, _, _, _, _, _, _):
-                context.signalingDisposables.add(self.network.request(Api.functions.phone.sendSignalingData(peer: .inputPhoneCall(id: id, accessHash: accessHash), data: Buffer(data: data))).start())
+                context.signalingDisposables.add(self.network.request(Api.functions.phone.sendSignalingData(peer: .inputPhoneCall(.init(id: id, accessHash: accessHash)), data: Buffer(data: data))).start())
             default:
                 break
             }
@@ -1073,63 +1080,68 @@ private final class CallSessionManagerContext {
         switch call {
         case .phoneCallEmpty:
             break
-        case let .phoneCallAccepted(_, id, _, _, _, _, gB, remoteProtocol):
+        case let .phoneCallAccepted(phoneCallAcceptedData):
+            let (id, gB, remoteProtocol) = (phoneCallAcceptedData.id, phoneCallAcceptedData.gB, phoneCallAcceptedData.protocol)
             let remoteVersions: [String]
             switch remoteProtocol {
-            case let .phoneCallProtocol(_, _, _, versions):
+            case let .phoneCallProtocol(phoneCallProtocolData):
+                let versions = phoneCallProtocolData.libraryVersions
                 remoteVersions = versions
             }
             if let internalId = self.contextIdByStableId[id] {
-                guard let selectedVersions = selectVersionOnAccept(localVersions: self.versions, remoteVersions: remoteVersions) else {
-                    self.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
-                    return
-                }
-                
-                if let context = self.contexts[internalId] {
-                    switch context.state {
-                        case let .requested(_, accessHash, a, gA, config, _):
-                            let p = config.p.makeData()
-                            if !MTCheckIsSafeGAOrB(self.network.encryptionProvider, gA, p) {
-                                self.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
-                            }
-                            var key = MTExp(self.network.encryptionProvider, gB.makeData(), a, p)!
-                            
-                            if key.count > 256 {
-                                key.count = 256
-                            } else  {
-                                while key.count < 256 {
-                                    key.insert(0, at: 0)
-                                }
-                            }
-                            
-                            let keyHash = MTSha1(key)
-                            
-                            var keyId: Int64 = 0
-                            keyHash.withUnsafeBytes { rawBytes -> Void in
-                                let bytes = rawBytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                                memcpy(&keyId, bytes.advanced(by: keyHash.count - 8), 8)
-                            }
-                            
-                            let keyVisualHash = MTSha256(key + gA)
-                            
-                            context.state = .confirming(id: id, accessHash: accessHash, key: key, keyId: keyId, keyVisualHash: keyVisualHash, disposable: (confirmCallSession(network: self.network, stableId: id, accessHash: accessHash, gA: gA, keyFingerprint: keyId, maxLayer: self.maxLayer, versions: selectedVersions) |> deliverOnMainQueue).start(next: { [weak self] updatedCall in
-                                if let strongSelf = self, let context = strongSelf.contexts[internalId], case .confirming = context.state {
-                                    if let updatedCall = updatedCall {
-                                        strongSelf.updateSession(updatedCall, completion: { _ in })
-                                    } else {
-                                        strongSelf.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
+                if let selectedVersions = selectVersionOnAccept(localVersions: self.versions, remoteVersions: remoteVersions) {
+                    if let context = self.contexts[internalId] {
+                        switch context.state {
+                            case let .requested(_, accessHash, a, gA, config, _):
+                                let p = config.p.makeData()
+                                let gBData = gB.makeData()
+                                
+                                if !MTCheckIsSafeGAOrB(self.network.encryptionProvider, gBData, p) {
+                                    self.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
+                                } else {
+                                    var key = MTExp(self.network.encryptionProvider, gBData, a, p)!
+                                    
+                                    if key.count > 256 {
+                                        key.count = 256
+                                    } else  {
+                                        while key.count < 256 {
+                                            key.insert(0, at: 0)
+                                        }
                                     }
+                                    
+                                    let keyHash = MTSha1(key)
+                                    
+                                    var keyId: Int64 = 0
+                                    keyHash.withUnsafeBytes { rawBytes -> Void in
+                                        let bytes = rawBytes.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                                        memcpy(&keyId, bytes.advanced(by: keyHash.count - 8), 8)
+                                    }
+                                    
+                                    let keyVisualHash = MTSha256(key + gA)
+                                    
+                                    context.state = .confirming(id: id, accessHash: accessHash, key: key, keyId: keyId, keyVisualHash: keyVisualHash, disposable: (confirmCallSession(network: self.network, stableId: id, accessHash: accessHash, gA: gA, keyFingerprint: keyId, maxLayer: self.maxLayer, versions: selectedVersions) |> deliverOnMainQueue).start(next: { [weak self] updatedCall in
+                                        if let strongSelf = self, let context = strongSelf.contexts[internalId], case .confirming = context.state {
+                                            if let updatedCall = updatedCall {
+                                                strongSelf.updateSession(updatedCall, completion: { _ in })
+                                            } else {
+                                                strongSelf.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
+                                            }
+                                        }
+                                    }))
+                                    self.contextUpdated(internalId: internalId)
                                 }
-                            }))
-                            self.contextUpdated(internalId: internalId)
-                        default:
-                            self.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
+                            default:
+                                self.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
+                        }
+                    } else {
+                        assertionFailure()
                     }
                 } else {
-                    assertionFailure()
+                    self.drop(internalId: internalId, reason: .disconnect, debugLog: .single(nil))
                 }
             }
-        case let .phoneCallDiscarded(flags, id, reason, _):
+        case let .phoneCallDiscarded(phoneCallDiscardedData):
+            let (flags, id, reason) = (phoneCallDiscardedData.flags, phoneCallDiscardedData.id, phoneCallDiscardedData.reason)
             let reportRating = (flags & (1 << 2)) != 0
             let sendDebugLogs = (flags & (1 << 3)) != 0
             if let internalId = self.contextIdByStableId[id] {
@@ -1145,7 +1157,8 @@ private final class CallSessionManagerContext {
                             parsedReason = .ended(.hungUp)
                         case .phoneCallDiscardReasonMissed:
                             parsedReason = .ended(.missed)
-                        case let .phoneCallDiscardReasonMigrateConferenceCall(slug):
+                        case let .phoneCallDiscardReasonMigrateConferenceCall(phoneCallDiscardReasonMigrateConferenceCallData):
+                            let slug = phoneCallDiscardReasonMigrateConferenceCallData.slug
                             parsedReason = .ended(.switchedToConference(slug: slug))
                         }
                     } else {
@@ -1185,7 +1198,8 @@ private final class CallSessionManagerContext {
                     //assertionFailure()
                 }
             }
-        case let .phoneCall(flags, id, _, _, _, _, gAOrB, keyFingerprint, callProtocol, connections, startDate, customParameters):
+        case let .phoneCall(phoneCallData):
+            let (flags, id, gAOrB, keyFingerprint, callProtocol, connections, startDate, customParameters) = (phoneCallData.flags, phoneCallData.id, phoneCallData.gAOrB, phoneCallData.keyFingerprint, phoneCallData.protocol, phoneCallData.connections, phoneCallData.startDate, phoneCallData.customParameters)
             let allowsP2P = (flags & (1 << 5)) != 0
             let supportsConferenceCalls = (flags & (1 << 8)) != 0
             if let internalId = self.contextIdByStableId[id] {
@@ -1200,19 +1214,21 @@ private final class CallSessionManagerContext {
                             if let (key, calculatedKeyId, keyVisualHash) = self.makeSessionEncryptionKey(config: config, gAHash: gAHash, b: b, gA: gAOrB.makeData()) {
                                 if keyFingerprint == calculatedKeyId {
                                     switch callProtocol {
-                                        case let .phoneCallProtocol(_, _, maxLayer, versions):
+                                        case let .phoneCallProtocol(phoneCallProtocolData):
+                                            let (maxLayer, versions) = (phoneCallProtocolData.maxLayer, phoneCallProtocolData.libraryVersions)
                                             if !versions.isEmpty {
                                                 var customParametersValue: String?
                                                 switch customParameters {
                                                 case .none:
                                                     break
-                                                case let .dataJSON(data):
+                                                case let .dataJSON(dataJSONData):
+                                                    let data = dataJSONData.data
                                                     customParametersValue = data
                                                 }
-                                                
+
                                                 let isVideoPossible = self.videoVersions().contains(where: { versions.contains($0) })
                                                 context.isVideoPossible = isVideoPossible
-                                                
+
                                                 context.state = .active(id: id, accessHash: accessHash, beginTimestamp: startDate, key: key, keyId: calculatedKeyId, keyVisualHash: keyVisualHash, connections: parseConnectionSet(primary: connections.first!, alternative: Array(connections[1...])), maxLayer: maxLayer, version: versions[0], customParameters: customParametersValue, allowsP2P: allowsP2P, supportsConferenceCalls: supportsConferenceCalls)
                                                 self.contextUpdated(internalId: internalId)
                                             } else {
@@ -1227,19 +1243,21 @@ private final class CallSessionManagerContext {
                             }
                         case let .confirming(id, accessHash, key, keyId, keyVisualHash, _):
                             switch callProtocol {
-                                case let .phoneCallProtocol(_, _, maxLayer, versions):
+                                case let .phoneCallProtocol(phoneCallProtocolData):
+                                    let (maxLayer, versions) = (phoneCallProtocolData.maxLayer, phoneCallProtocolData.libraryVersions)
                                     if !versions.isEmpty {
                                         var customParametersValue: String?
                                         switch customParameters {
                                         case .none:
                                             break
-                                        case let .dataJSON(data):
+                                        case let .dataJSON(dataJSONData):
+                                            let data = dataJSONData.data
                                             customParametersValue = data
                                         }
-                                        
+
                                         let isVideoPossible = self.videoVersions().contains(where: { versions.contains($0) })
                                         context.isVideoPossible = isVideoPossible
-                                        
+
                                         context.state = .active(id: id, accessHash: accessHash, beginTimestamp: startDate, key: key, keyId: keyId, keyVisualHash: keyVisualHash, connections: parseConnectionSet(primary: connections.first!, alternative: Array(connections[1...])), maxLayer: maxLayer, version: versions[0], customParameters: customParametersValue, allowsP2P: allowsP2P, supportsConferenceCalls: supportsConferenceCalls)
                                         self.contextUpdated(internalId: internalId)
                                     } else {
@@ -1251,11 +1269,13 @@ private final class CallSessionManagerContext {
                     assertionFailure()
                 }
             }
-        case let .phoneCallRequested(flags, id, accessHash, date, adminId, _, gAHash, requestedProtocol):
+        case let .phoneCallRequested(phoneCallRequestedData):
+            let (flags, id, accessHash, date, adminId, gAHash, requestedProtocol) = (phoneCallRequestedData.flags, phoneCallRequestedData.id, phoneCallRequestedData.accessHash, phoneCallRequestedData.date, phoneCallRequestedData.adminId, phoneCallRequestedData.gAHash, phoneCallRequestedData.protocol)
             let isVideo = (flags & (1 << 6)) != 0
             let versions: [String]
             switch requestedProtocol {
-            case let .phoneCallProtocol(_, _, _, libraryVersions):
+            case let .phoneCallProtocol(phoneCallProtocolData):
+                let libraryVersions = phoneCallProtocolData.libraryVersions
                 versions = libraryVersions
             }
             if self.contextIdByStableId[id] == nil {
@@ -1276,7 +1296,8 @@ private final class CallSessionManagerContext {
                     }
                 }
             }
-        case let .phoneCallWaiting(_, id, _, _, _, _, _, receiveDate):
+        case let .phoneCallWaiting(phoneCallWaitingData):
+            let (id, receiveDate) = (phoneCallWaitingData.id, phoneCallWaitingData.receiveDate)
             if let internalId = self.contextIdByStableId[id] {
                 if let context = self.contexts[internalId] {
                     switch context.state {
@@ -1349,7 +1370,13 @@ private final class CallSessionManagerContext {
     }
     
     private func makeSessionEncryptionKey(config: SecretChatEncryptionConfig, gAHash: Data, b: Data, gA: Data) -> (key: Data, keyId: Int64, keyVisualHash: Data)? {
-        var key = MTExp(self.network.encryptionProvider, gA, b, config.p.makeData())!
+        let p = config.p.makeData()
+        
+        if !MTCheckIsSafeGAOrB(self.network.encryptionProvider, gA, p) {
+            return nil
+        }
+        
+        var key = MTExp(self.network.encryptionProvider, gA, b, p)!
         
         if key.count > 256 {
             key.count = 256
@@ -1406,10 +1433,6 @@ private final class CallSessionManagerContext {
             return nil
         }
     }
-}
-
-public enum CallRequestError {
-    case generic
 }
 
 public final class CallSessionManager {
@@ -1598,7 +1621,7 @@ private func acceptCallSession(accountPeerId: PeerId, postbox: Postbox, network:
             return .single(.failed)
         }
                 
-        return network.request(Api.functions.phone.acceptCall(peer: .inputPhoneCall(id: stableId, accessHash: accessHash), gB: Buffer(data: gb), protocol: .phoneCallProtocol(flags: (1 << 0) | (1 << 1), minLayer: minLayer, maxLayer: maxLayer, libraryVersions: versions)))
+        return network.request(Api.functions.phone.acceptCall(peer: .inputPhoneCall(.init(id: stableId, accessHash: accessHash)), gB: Buffer(data: gb), protocol: .phoneCallProtocol(.init(flags: (1 << 0) | (1 << 1), minLayer: minLayer, maxLayer: maxLayer, libraryVersions: versions))))
         |> map(Optional.init)
         |> `catch` { _ -> Signal<Api.phone.PhoneCall?, NoError> in
             return .single(nil)
@@ -1607,7 +1630,8 @@ private func acceptCallSession(accountPeerId: PeerId, postbox: Postbox, network:
             if let call = call {
                 return postbox.transaction { transaction -> AcceptCallResult in
                     switch call {
-                    case let .phoneCall(phoneCall, users):
+                    case let .phoneCall(phoneCallData):
+                        let (phoneCall, users) = (phoneCallData.phoneCall, phoneCallData.users)
                         updatePeers(transaction: transaction, accountPeerId: accountPeerId, peers: AccumulatedPeers(users: users))
                         
                         switch phoneCall {
@@ -1615,19 +1639,22 @@ private func acceptCallSession(accountPeerId: PeerId, postbox: Postbox, network:
                             return .failed
                         case .phoneCallWaiting:
                             return .success(.waiting(config: config))
-                        case let .phoneCall(flags, id, _, _, _, _, gAOrB, _, callProtocol, connections, startDate, customParameters):
+                        case let .phoneCall(phoneCallData):
+                            let (flags, id, gAOrB, callProtocol, connections, startDate, customParameters) = (phoneCallData.flags, phoneCallData.id, phoneCallData.gAOrB, phoneCallData.protocol, phoneCallData.connections, phoneCallData.startDate, phoneCallData.customParameters)
                             if id == stableId {
                                 switch callProtocol{
-                                    case let .phoneCallProtocol(_, _, maxLayer, versions):
+                                    case let .phoneCallProtocol(phoneCallProtocolData):
+                                        let (maxLayer, versions) = (phoneCallProtocolData.maxLayer, phoneCallProtocolData.libraryVersions)
                                         if !versions.isEmpty {
                                             var customParametersValue: String?
                                             switch customParameters {
                                             case .none:
                                                 break
-                                            case let .dataJSON(data):
+                                            case let .dataJSON(dataJSONData):
+                                                let data = dataJSONData.data
                                                 customParametersValue = data
                                             }
-                                            
+
                                             return .success(.call(config: config, gA: gAOrB.makeData(), timestamp: startDate, connections: parseConnectionSet(primary: connections.first!, alternative: Array(connections[1...])), maxLayer: maxLayer, version: versions[0], customParameters: customParametersValue, allowsP2P: (flags & (1 << 5)) != 0, supportsConferenceCalls: (flags & (1 << 8)) != 0))
                                         } else {
                                             return .failed
@@ -1672,14 +1699,17 @@ private func requestCallSession(postbox: Postbox, network: Network, peerId: Peer
                     callFlags |= 1 << 0
                 }
                 
-                return network.request(Api.functions.phone.requestCall(flags: callFlags, userId: inputUser, randomId: Int32(bitPattern: arc4random()), gAHash: Buffer(data: gAHash), protocol: .phoneCallProtocol(flags: (1 << 0) | (1 << 1), minLayer: minLayer, maxLayer: maxLayer, libraryVersions: versions)))
+                return network.request(Api.functions.phone.requestCall(flags: callFlags, userId: inputUser, randomId: Int32(bitPattern: arc4random()), gAHash: Buffer(data: gAHash), protocol: .phoneCallProtocol(.init(flags: (1 << 0) | (1 << 1), minLayer: minLayer, maxLayer: maxLayer, libraryVersions: versions))))
                 |> map { result -> RequestCallSessionResult in
                     switch result {
-                        case let .phoneCall(phoneCall, _):
+                        case let .phoneCall(phoneCallData):
+                            let (phoneCall, _) = (phoneCallData.phoneCall, phoneCallData.users)
                             switch phoneCall {
-                                case let .phoneCallRequested(_, id, accessHash, _, _, _, _, _):
+                                case let .phoneCallRequested(phoneCallRequestedData):
+                                    let (id, accessHash) = (phoneCallRequestedData.id, phoneCallRequestedData.accessHash)
                                     return .success(id: id, accessHash: accessHash, config: config, gA: ga, remoteConfirmationTimestamp: nil)
-                                case let .phoneCallWaiting(_, id, accessHash, _, _, _, _, receiveDate):
+                                case let .phoneCallWaiting(phoneCallWaitingData):
+                                    let (id, accessHash, receiveDate) = (phoneCallWaitingData.id, phoneCallWaitingData.accessHash, phoneCallWaitingData.receiveDate)
                                     return .success(id: id, accessHash: accessHash, config: config, gA: ga, remoteConfirmationTimestamp: receiveDate)
                                 default:
                                     return .failed(.generic)
@@ -1709,7 +1739,7 @@ private func requestCallSession(postbox: Postbox, network: Network, peerId: Peer
 }
 
 private func confirmCallSession(network: Network, stableId: CallSessionStableId, accessHash: Int64, gA: Data, keyFingerprint: Int64, maxLayer: Int32, versions: [String]) -> Signal<Api.PhoneCall?, NoError> {
-    return network.request(Api.functions.phone.confirmCall(peer: Api.InputPhoneCall.inputPhoneCall(id: stableId, accessHash: accessHash), gA: Buffer(data: gA), keyFingerprint: keyFingerprint, protocol: .phoneCallProtocol(flags: (1 << 0) | (1 << 1), minLayer: minLayer, maxLayer: maxLayer, libraryVersions: versions)))
+    return network.request(Api.functions.phone.confirmCall(peer: Api.InputPhoneCall.inputPhoneCall(.init(id: stableId, accessHash: accessHash)), gA: Buffer(data: gA), keyFingerprint: keyFingerprint, protocol: .phoneCallProtocol(.init(flags: (1 << 0) | (1 << 1), minLayer: minLayer, maxLayer: maxLayer, libraryVersions: versions))))
         |> map(Optional.init)
         |> `catch` { _ -> Signal<Api.phone.PhoneCall?, NoError> in
             return .single(nil)
@@ -1717,7 +1747,8 @@ private func confirmCallSession(network: Network, stableId: CallSessionStableId,
         |> map { result -> Api.PhoneCall? in
             if let result = result {
                 switch result {
-                    case let .phoneCall(phoneCall, _):
+                    case let .phoneCall(phoneCallData):
+                        let (phoneCall, _) = (phoneCallData.phoneCall, phoneCallData.users)
                         return phoneCall
                 }
             } else {
@@ -1730,7 +1761,7 @@ private enum DropCallSessionReason {
     case abort
     case hangUp(Int32)
     case busy
-    case disconnect
+    case disconnect(Int32)
     case missed
     case switchToConference(slug: String)
 }
@@ -1746,12 +1777,13 @@ private func dropCallSession(network: Network, addUpdates: @escaping (Api.Update
         mappedReason = .phoneCallDiscardReasonHangup
     case .busy:
         mappedReason = .phoneCallDiscardReasonBusy
-    case .disconnect:
+    case let .disconnect(value):
+        duration = value
         mappedReason = .phoneCallDiscardReasonDisconnect
     case .missed:
         mappedReason = .phoneCallDiscardReasonMissed
     case let .switchToConference(slug):
-        mappedReason = .phoneCallDiscardReasonMigrateConferenceCall(slug: slug)
+        mappedReason = .phoneCallDiscardReasonMigrateConferenceCall(.init(slug: slug))
     }
     
     var callFlags: Int32 = 0
@@ -1759,7 +1791,7 @@ private func dropCallSession(network: Network, addUpdates: @escaping (Api.Update
         callFlags |= 1 << 0
     }
     
-    return network.request(Api.functions.phone.discardCall(flags: callFlags, peer: Api.InputPhoneCall.inputPhoneCall(id: stableId, accessHash: accessHash), duration: duration, reason: mappedReason, connectionId: 0))
+    return network.request(Api.functions.phone.discardCall(flags: callFlags, peer: Api.InputPhoneCall.inputPhoneCall(.init(id: stableId, accessHash: accessHash)), duration: duration, reason: mappedReason, connectionId: 0))
     |> map(Optional.init)
     |> `catch` { _ -> Signal<Api.Updates?, NoError> in
         return .single(nil)
@@ -1769,12 +1801,15 @@ private func dropCallSession(network: Network, addUpdates: @escaping (Api.Update
         var sendDebugLogs: Bool = false
         if let updates = updates {
             switch updates {
-                case .updates(let updates, _, _, _, _):
+                case let .updates(updatesData):
+                    let updates = updatesData.updates
                     for update in updates {
                         switch update {
-                            case .updatePhoneCall(let phoneCall):
+                            case let .updatePhoneCall(updatePhoneCallData):
+                                let phoneCall = updatePhoneCallData.phoneCall
                                 switch phoneCall {
-                                    case let .phoneCallDiscarded(flags, _, _, _):
+                                    case let .phoneCallDiscarded(phoneCallDiscardedData):
+                                        let flags = phoneCallDiscardedData.flags
                                         reportRating = (flags & (1 << 2)) != 0
                                         sendDebugLogs = (flags & (1 << 3)) != 0
                                     default:

@@ -49,6 +49,9 @@ submodules/MtProtoKit/TON/macOS/lib/fift/Lisp.fif
 submodules/MtProtoKit/TON/macOS/lib/fift/Lists.fif
 submodules/MtProtoKit/TON/macOS/lib/fift/Stack.fif
 submodules/MtProtoKit/TON/macOS/lib/fift/TonUtil.fif
+# bazel's per-workspace convenience symlinks, incl. `bazel-<worktree-dir>` (machine-specific:
+# it points into the output base, which moved wholesale with the Bazel 9.2.0 migration).
+/bazel-*
 bazel-bin
 bazel-bin/*
 bazel-genfiles
@@ -69,9 +72,7 @@ submodules/OpusBinding/SharedHeaders/*
 submodules/FFMpegBinding/SharedHeaders/*
 submodules/OpenSSLEncryptionProvider/SharedHeaders/*
 submodules/TelegramCore/FlatSerialization/Sources/*
-buildServer.json
 .build/**
-Telegram.LSP.json
 **/.build/**
 spm-files
 
@@ -80,3 +81,18 @@ build-system/my-codesining
 build-system/my-appstore-configuration.json
 build-system/Make/GenerateProfiles.py
 third-party/dav1d/dav1d
+/.claude/
+**/.claude/settings.local.json
+/buildbox/*
+**/node_modules/
+tools/sim-watcher/dist/
+.mcp.json
+# Generated from swift_scheme.tl by generate-swiftpm.sh for SwiftPM builds (Bazel generates its own).
+submodules/TelegramApi/Sources/SwiftPMGenerated/
+submodules/TelegramApi/ObjC/SwiftPMGenerated/
+submodules/TelegramApi/Tests/SwiftPMGenerated/
+/Telegram.app/
+build/accessibility/
+
+# The Lean sync core's SwiftPM copy of its generated sources (submodules/TelegramCore/SyncCore/generate-swiftpm.sh).
+submodules/TelegramCore/Sources/State/Core/SwiftPMGenerated/

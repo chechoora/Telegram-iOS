@@ -4,11 +4,16 @@ import Display
 import ComponentFlow
 import SwiftSignalKit
 import TelegramCore
+import TelegramPresentationData
 import Photos
 import LocalMediaResources
 import CameraButtonComponent
 import UIKitRuntimeUtils
 import AccountContext
+import GlassBackgroundComponent
+import GlassBarButtonComponent
+import BundleIconComponent
+import ActivityIndicator
 
 enum ShutterButtonState: Equatable {
     case disabled
@@ -17,9 +22,21 @@ enum ShutterButtonState: Equatable {
     case stopRecording
     case holdRecording(progress: Float)
     case transition
+    case live(active: Bool, progress: Bool)
 }
 
-private let maximumShutterSize = CGSize(width: 96.0, height: 96.0)
+let maximumShutterSize = CGSize(width: 96.0, height: 96.0)
+
+struct CaptureControlsBottomRowPlacement: Equatable {
+    var sideInset: CGFloat
+    var topInset: CGFloat
+
+    init(rowCenterOffsetFromShutter: CGFloat, buttonSideCenterInset: CGFloat) {
+        let buttonSide: CGFloat = 48.0
+        self.sideInset = buttonSideCenterInset - buttonSide / 2.0
+        self.topInset = rowCenterOffsetFromShutter - maximumShutterSize.height / 2.0 - buttonSide / 2.0
+    }
+}
 
 private extension SimpleShapeLayer {
     func animateStrokeStart(from: CGFloat, to: CGFloat, duration: Double, delay: Double = 0.0, timingFunction: String = CAMediaTimingFunctionName.easeInEaseOut.rawValue, removeOnCompletion: Bool = true, completion: ((Bool) -> ())? = nil) {
@@ -32,6 +49,7 @@ private extension SimpleShapeLayer {
 }
 
 private final class ShutterButtonContentComponent: Component {
+    let strings: PresentationStrings
     let isTablet: Bool
     let hasAppeared: Bool
     let tintColor: UIColor
@@ -44,6 +62,7 @@ private final class ShutterButtonContentComponent: Component {
     let updateOffsetY: ActionSlot<(CGFloat, ComponentTransition)>
     
     init(
+        strings: PresentationStrings,
         isTablet: Bool,
         hasAppeared: Bool,
         tintColor: UIColor,
@@ -55,6 +74,7 @@ private final class ShutterButtonContentComponent: Component {
         updateOffsetX: ActionSlot<(CGFloat, ComponentTransition)>,
         updateOffsetY: ActionSlot<(CGFloat, ComponentTransition)>
     ) {
+        self.strings = strings
         self.isTablet = isTablet
         self.hasAppeared = hasAppeared
         self.tintColor = tintColor
@@ -95,11 +115,17 @@ private final class ShutterButtonContentComponent: Component {
     final class View: UIView {
         private var component: ShutterButtonContentComponent?
         
+        private let backgroundView = GlassBackgroundView()
+        
         private let underRingLayer = SimpleShapeLayer()
         private let ringLayer = SimpleShapeLayer()
         var blobView: ShutterBlobView?
         private let innerLayer = SimpleShapeLayer()
         private let progressLayer = SimpleShapeLayer()
+        
+        private let chromeView = UIImageView()
+        private let label = ComponentView<Empty>()
+        private var activityIndicator: ActivityIndicator?
         
         private let checkLayer = SimpleLayer()
         private let checkLayerMask = SimpleShapeLayer()
@@ -107,6 +133,9 @@ private final class ShutterButtonContentComponent: Component {
         
         init() {
             super.init(frame: CGRect())
+            
+            self.backgroundView.isUserInteractionEnabled = false
+            self.addSubview(self.backgroundView)
                         
             self.layer.allowsGroupOpacity = true
             
@@ -139,9 +168,11 @@ private final class ShutterButtonContentComponent: Component {
             self.checkLayer.isHidden = true
             
             self.layer.addSublayer(self.innerLayer)
-            self.layer.addSublayer(self.underRingLayer)
-            self.layer.addSublayer(self.ringLayer)
+            //self.layer.addSublayer(self.underRingLayer)
+            //self.layer.addSublayer(self.ringLayer)
             self.layer.addSublayer(self.progressLayer)
+            
+            self.chromeView.alpha = 0.9
         }
 
         required init?(coder aDecoder: NSCoder) {
@@ -152,11 +183,26 @@ private final class ShutterButtonContentComponent: Component {
             guard let blobView = self.blobView, let component = self.component else {
                 return
             }
-            let scale: CGFloat = isHighlighted ? 0.8 : 1.0
-            let transition = ComponentTransition(animation: .curve(duration: 0.3, curve: .easeInOut))
-            transition.setTransform(view: blobView, transform: CATransform3DMakeScale(scale, scale, 1.0))
-            if component.collageProgress > 1.0 - .ulpOfOne {
-                transition.setTransform(layer: self.ringLayer, transform: CATransform3DMakeScale(scale, scale, 1.0))
+            
+            if case .live = component.blobState {
+                let transition = ComponentTransition(animation: .curve(duration: isHighlighted ? 0.25 : 0.35, curve: .spring))
+                let scale: CGFloat = isHighlighted ? 1.05 : 1.0
+                transition.setScale(view: blobView, scale: scale)
+                transition.setScale(view: self.chromeView, scale: scale)
+                if let labelView = self.label.view {
+                    transition.setScale(view: labelView, scale: scale)
+                }
+            } else {
+                let scale: CGFloat = isHighlighted ? 0.8 : 1.0
+                let transition = ComponentTransition(animation: .curve(duration: 0.3, curve: .easeInOut))
+                transition.setTransform(view: blobView, transform: CATransform3DMakeScale(scale, scale, 1.0))
+                transition.setTransform(view: self.chromeView, transform: CATransform3DMakeScale(scale, scale, 1.0))
+                if let labelView = self.label.view {
+                    transition.setTransform(view: labelView, transform: CATransform3DMakeScale(scale, scale, 1.0))
+                }
+                if component.collageProgress > 1.0 - .ulpOfOne {
+                    transition.setTransform(layer: self.ringLayer, transform: CATransform3DMakeScale(scale, scale, 1.0))
+                }
             }
         }
         
@@ -165,8 +211,9 @@ private final class ShutterButtonContentComponent: Component {
             self.component = component
             
             if component.hasAppeared && self.blobView == nil {
-                self.blobView = ShutterBlobView(test: false)
-                self.addSubview(self.blobView!)
+                self.blobView = ShutterBlobView()
+                self.insertSubview(self.blobView!, aboveSubview: self.backgroundView)
+                self.insertSubview(self.chromeView, aboveSubview: self.blobView!)
                 
                 self.layer.addSublayer(self.checkLayer)
                 
@@ -215,12 +262,17 @@ private final class ShutterButtonContentComponent: Component {
                     }
                 }
             }
-                        
+            
             var innerColor: UIColor
             let innerSize: CGSize
             var ringSize: CGSize
             var ringWidth: CGFloat = 3.0
             var recordingProgress: Float?
+            var glassAlpha: CGFloat = 1.0
+            var chromeAlpha: CGFloat = 0.0
+            var chromeSize = CGSize(width: 60.0, height: 60.0)
+            var labelAlpha: CGFloat = 0.0
+            var hasProgress = false
             switch component.shutterState {
             case .generic, .disabled:
                 innerColor = component.tintColor
@@ -244,6 +296,15 @@ private final class ShutterButtonContentComponent: Component {
                 innerSize = CGSize(width: 60.0, height: 60.0)
                 ringSize = CGSize(width: 68.0, height: 68.0)
                 recordingProgress = 0.0
+            case let .live(_, progress):
+                innerColor = UIColor(rgb: 0xff375f)
+                innerSize = CGSize(width: 52.0, height: 52.0)
+                ringSize = CGSize(width: 60.0, height: 60.0)
+                glassAlpha = 0.0
+                chromeAlpha = 0.65
+                labelAlpha = progress ? 0.0 : 1.0
+                chromeSize = CGSize(width: 297.0, height: 53.0 - UIScreenPixel)
+                hasProgress = progress
             }
             
             if component.collageProgress > 1.0 - .ulpOfOne {
@@ -254,6 +315,70 @@ private final class ShutterButtonContentComponent: Component {
                 ringSize = CGSize(width: 74.0, height: 74.0)
                 ringWidth = 5.0
             }
+            
+            // Live-stream chrome and text are invisible in photo/video mode.
+            if chromeAlpha > 0.0 && self.chromeView.image == nil {
+                self.chromeView.image = GlassBackgroundView.generateForegroundImage(size: CGSize(width: 52.0, height: 52.0), isDark: false, fillColor: .clear)
+            }
+            if labelAlpha > 0.0 || self.label.view != nil {
+                let labelSize = self.label.update(
+                    transition: .immediate,
+                    component: AnyComponent(
+                        Text(text: component.strings.Camera_LiveStream_StartLiveStream, font: Font.semibold(17.0), color: .white)
+                    ),
+                    environment: {},
+                    containerSize: availableSize
+                )
+                let labelFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((maximumShutterSize.width - labelSize.width) / 2.0), y: floorToScreenPixels((maximumShutterSize.height - labelSize.height) / 2.0)), size: labelSize)
+                if let labelView = self.label.view {
+                    if labelView.superview == nil {
+                        labelView.alpha = 0.0
+                        labelView.isUserInteractionEnabled = false
+                        self.addSubview(labelView)
+                    }
+                    labelView.frame = labelFrame
+                }
+            }
+
+            transition.setAlpha(view: self.chromeView, alpha: chromeAlpha)
+            
+            if let labelView = self.label.view {
+                if labelAlpha != labelView.alpha {
+                    if labelAlpha > 0.0 {
+                        transition.animateBlur(layer: labelView.layer, fromRadius: 10.0, toRadius: 0.0)
+                    } else {
+                        transition.animateBlur(layer: labelView.layer, fromRadius: 0.0, toRadius: 10.0)
+                    }
+                }
+                transition.setAlpha(view: labelView, alpha: labelAlpha)
+            }
+            
+            if hasProgress {
+                let activityIndicator: ActivityIndicator
+                var activityIndicatorTransition = transition
+                if let current = self.activityIndicator {
+                    activityIndicator = current
+                } else {
+                    activityIndicatorTransition = .immediate
+                    activityIndicator = ActivityIndicator(type: .custom(.white, 22.0, 2.0, true))
+                    activityIndicator.view.alpha = 0.0
+                    self.activityIndicator = activityIndicator
+                    self.addSubview(activityIndicator.view)
+                }
+                let indicatorSize = CGSize(width: 22.0, height: 22.0)
+                transition.setAlpha(view: activityIndicator.view, alpha: 1.0)
+                
+                let indicatorFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((maximumShutterSize.width - indicatorSize.width) / 2.0), y: floorToScreenPixels((maximumShutterSize.height - indicatorSize.height) / 2.0)), size: indicatorSize)
+                activityIndicatorTransition.setFrame(view: activityIndicator.view, frame: indicatorFrame)
+            } else if let activityIndicator = self.activityIndicator {
+                self.activityIndicator = nil
+                transition.setAlpha(view: activityIndicator.view, alpha: 0.0, completion: { [weak activityIndicator] _ in
+                    activityIndicator?.view.removeFromSuperview()
+                })
+            }
+            
+            let buttonFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((maximumShutterSize.width - chromeSize.width) / 2.0), y: floorToScreenPixels((maximumShutterSize.height - chromeSize.height) / 2.0)), size: chromeSize)
+            transition.setFrame(view: self.chromeView, frame: buttonFrame)
             
             if component.collageProgress > 1.0 - .ulpOfOne {
                 self.blobView?.isHidden = true
@@ -341,6 +466,10 @@ private final class ShutterButtonContentComponent: Component {
             self.progressLayer.strokeEnd = CGFloat(recordingProgress ?? 0.0) * totalProgress
             self.progressLayer.animateStrokeEnd(from: previousValue, to: self.progressLayer.strokeEnd, duration: 0.33)
             
+            let backgroundFrame = buttonFrame.insetBy(dx: -6.0, dy: -6.0)
+            self.backgroundView.update(size: backgroundFrame.size, cornerRadius: backgroundFrame.height * 0.5, isDark: true, tintColor: .init(kind: .custom(style: .default, color: UIColor(white: 0.0, alpha: 0.5))), isVisible: glassAlpha > 0.0, transition: transition)
+            transition.setFrame(view: self.backgroundView, frame: backgroundFrame)
+                        
             return maximumShutterSize
         }
     }
@@ -537,19 +666,47 @@ final class LockContentComponent: Component {
     }
 }
 
+private func captureControlsBottomGlassButton(content: AnyComponentWithIdentity<Empty>, action: @escaping (UIView) -> Void, accessibility: ComponentAccessibility? = nil) -> GlassBarButtonComponent {
+    return GlassBarButtonComponent(
+        size: CGSize(width: cameraScreenBottomButtonSize, height: cameraScreenBottomButtonSize),
+        backgroundColor: nil,
+        isDark: true,
+        state: .glass,
+        component: content,
+        action: action,
+        accessibility: accessibility
+    )
+}
+
+private let galleryImageQueue = Queue(name: "CameraGalleryThumbnail")
+private let cachedGalleryImage = Atomic<UIImage?>(value: nil)
+
 private func lastStateImage() -> UIImage {
+    if let image = cachedGalleryImage.with({ $0 }) {
+        return image
+    }
     let imagePath = NSTemporaryDirectory() + "galleryImage.jpg"
     if let data = try? Data(contentsOf: URL(fileURLWithPath: imagePath)), let image = UIImage(data: data) {
-        return image
+        let preparedImage: UIImage
+        if #available(iOS 15.0, *) {
+            preparedImage = image.preparingForDisplay() ?? image
+        } else {
+            preparedImage = image
+        }
+        _ = cachedGalleryImage.swap(preparedImage)
+        return preparedImage
     } else {
         return UIImage(bundleImageName: "Camera/Placeholder")!
     }
 }
 
 private func saveLastStateImage(_ image: UIImage) {
-    let imagePath = NSTemporaryDirectory() + "galleryImage.jpg"
-    if let data = image.jpegData(compressionQuality: 0.6) {
-        try? data.write(to: URL(fileURLWithPath: imagePath))
+    galleryImageQueue.async {
+        _ = cachedGalleryImage.swap(image)
+        let imagePath = NSTemporaryDirectory() + "galleryImage.jpg"
+        if let data = image.jpegData(compressionQuality: 0.6) {
+            try? data.write(to: URL(fileURLWithPath: imagePath))
+        }
     }
 }
 
@@ -563,17 +720,23 @@ final class CaptureControlsComponent: Component {
     }
     
     let context: AccountContext
+    let strings: PresentationStrings
     let isTablet: Bool
     let isSticker: Bool
     let hasGallery: Bool
+    let isChat: Bool
+    let holdMinimumPressDuration: Double
     let hasAppeared: Bool
     let hasAccess: Bool
     let hideControls: Bool
+    let controlsBottomInset: CGFloat
+    let bottomRowPlacement: CaptureControlsBottomRowPlacement?
     let collageProgress: Float
     let collageCount: Int?
     let tintColor: UIColor
     let shutterState: ShutterButtonState
     let lastGalleryAsset: PHAsset?
+    let chatTrailingButton: CameraScreenChatTrailingButton?
     let resolvedCodePeer: EnginePeer?
     let tag: AnyObject?
     let galleryButtonTag: AnyObject?
@@ -582,7 +745,11 @@ final class CaptureControlsComponent: Component {
     let shutterReleased: () -> Void
     let lockRecording: () -> Void
     let flipTapped: () -> Void
+    let showsCloseButton: Bool
+    let closeTapped: () -> Void
+    let chatDoneTapped: () -> Void
     let galleryTapped: () -> Void
+    let settingsTapped: () -> Void
     let swipeHintUpdated: (SwipeHint) -> Void
     let zoomUpdated: (CGFloat) -> Void
     let flipAnimationAction: ActionSlot<Void>
@@ -590,17 +757,23 @@ final class CaptureControlsComponent: Component {
     
     init(
         context: AccountContext,
+        strings: PresentationStrings,
         isTablet: Bool,
         isSticker: Bool,
         hasGallery: Bool,
+        isChat: Bool = false,
+        holdMinimumPressDuration: Double = 0.3,
         hasAppeared: Bool,
         hasAccess: Bool,
         hideControls: Bool,
+        controlsBottomInset: CGFloat,
+        bottomRowPlacement: CaptureControlsBottomRowPlacement? = nil,
         collageProgress: Float,
         collageCount: Int?,
         tintColor: UIColor,
         shutterState: ShutterButtonState,
         lastGalleryAsset: PHAsset?,
+        chatTrailingButton: CameraScreenChatTrailingButton? = nil,
         resolvedCodePeer: EnginePeer?,
         tag: AnyObject?,
         galleryButtonTag: AnyObject?,
@@ -609,24 +782,34 @@ final class CaptureControlsComponent: Component {
         shutterReleased: @escaping () -> Void,
         lockRecording: @escaping () -> Void,
         flipTapped: @escaping () -> Void,
+        showsCloseButton: Bool = false,
+        closeTapped: @escaping () -> Void = {},
+        chatDoneTapped: @escaping () -> Void = {},
         galleryTapped: @escaping () -> Void,
+        settingsTapped: @escaping () -> Void,
         swipeHintUpdated: @escaping (SwipeHint) -> Void,
         zoomUpdated: @escaping (CGFloat) -> Void,
         flipAnimationAction: ActionSlot<Void>,
         openResolvedPeer: @escaping (EnginePeer) -> Void
     ) {
         self.context = context
+        self.strings = strings
         self.isTablet = isTablet
         self.isSticker = isSticker
         self.hasGallery = hasGallery
+        self.isChat = isChat
+        self.holdMinimumPressDuration = holdMinimumPressDuration
         self.hasAppeared = hasAppeared
         self.hasAccess = hasAccess
         self.hideControls = hideControls
+        self.controlsBottomInset = controlsBottomInset
+        self.bottomRowPlacement = bottomRowPlacement
         self.collageProgress = collageProgress
         self.collageCount = collageCount
         self.tintColor = tintColor
         self.shutterState = shutterState
         self.lastGalleryAsset = lastGalleryAsset
+        self.chatTrailingButton = chatTrailingButton
         self.resolvedCodePeer = resolvedCodePeer
         self.tag = tag
         self.galleryButtonTag = galleryButtonTag
@@ -635,7 +818,11 @@ final class CaptureControlsComponent: Component {
         self.shutterReleased = shutterReleased
         self.lockRecording = lockRecording
         self.flipTapped = flipTapped
+        self.showsCloseButton = showsCloseButton
+        self.closeTapped = closeTapped
+        self.chatDoneTapped = chatDoneTapped
         self.galleryTapped = galleryTapped
+        self.settingsTapped = settingsTapped
         self.swipeHintUpdated = swipeHintUpdated
         self.zoomUpdated = zoomUpdated
         self.flipAnimationAction = flipAnimationAction
@@ -655,6 +842,12 @@ final class CaptureControlsComponent: Component {
         if lhs.hasGallery != rhs.hasGallery {
             return false
         }
+        if lhs.isChat != rhs.isChat {
+            return false
+        }
+        if lhs.holdMinimumPressDuration != rhs.holdMinimumPressDuration {
+            return false
+        }
         if lhs.hasAppeared != rhs.hasAppeared {
             return false
         }
@@ -662,6 +855,12 @@ final class CaptureControlsComponent: Component {
             return false
         }
         if lhs.hideControls != rhs.hideControls {
+            return false
+        }
+        if lhs.bottomRowPlacement != rhs.bottomRowPlacement {
+            return false
+        }
+        if lhs.controlsBottomInset != rhs.controlsBottomInset {
             return false
         }
         if lhs.collageProgress != rhs.collageProgress {
@@ -677,6 +876,12 @@ final class CaptureControlsComponent: Component {
             return false
         }
         if lhs.lastGalleryAsset?.localIdentifier != rhs.lastGalleryAsset?.localIdentifier {
+            return false
+        }
+        if lhs.showsCloseButton != rhs.showsCloseButton {
+            return false
+        }
+        if lhs.chatTrailingButton != rhs.chatTrailingButton {
             return false
         }
         if lhs.resolvedCodePeer != rhs.resolvedCodePeer {
@@ -714,9 +919,23 @@ final class CaptureControlsComponent: Component {
         }
         
         override init() {
-            self.cachedAssetImage = ("", lastStateImage())
-            
+            let cachedImage = cachedGalleryImage.with({ $0 })
+            self.cachedAssetImage = ("", cachedImage ?? UIImage(bundleImageName: "Camera/Placeholder")!)
+
             super.init()
+
+            if cachedImage == nil {
+                galleryImageQueue.async { [weak self] in
+                    let image = lastStateImage()
+                    Queue.mainQueue().async { [weak self] in
+                        guard let self, self.cachedAssetImage?.0 == "" else {
+                            return
+                        }
+                        self.cachedAssetImage = ("", image)
+                        self.updated(transition: .immediate)
+                    }
+                }
+            }
         }
         
         deinit {
@@ -738,14 +957,78 @@ final class CaptureControlsComponent: Component {
         private let zoomView = ComponentView<Empty>()
         private let lockView = ComponentView<Empty>()
         private let galleryButtonView = ComponentView<Empty>()
+        private var galleryButtonChromeView = UIImageView()
+        
         private let shutterButtonView = ComponentView<Empty>()
+        
         private let flipButtonView = ComponentView<Empty>()
+        
+        private let bottomContainerView = GlassBackgroundContainerView()
+        private let bottomSettingsButton = ComponentView<Empty>()
+        private let bottomFlipButton = ComponentView<Empty>()
+        private var previousChatTrailingButton: CameraScreenChatTrailingButton?
+        private var bottomCloseButton: ComponentView<Empty>?
+        private var bottomFlipButtonUnderlay: UIView?
+        private var bottomCloseButtonUnderlay: UIView?
+        private var bottomSettingsButtonUnderlay: UIView?
+        private var galleryGlassView: GlassBackgroundView?
+        private var containerScale: CameraScreenContainerScale?
+        private var originInContainer: CGPoint = .zero
+        private var galleryUnderlay: UIView?
+        private var galleryGlassFrame: CGRect?
+        private(set) var isHandedOffToEditor = false
+
+        var bottomFlipButtonSlotView: UIView? {
+            return self.bottomFlipButton.view
+        }
+
+        var bottomCloseButtonView: UIView? {
+            return self.bottomCloseButton?.view
+        }
+
+        private var bottomSettingsButtonIsHidden: Bool = false
+        
+        private func updateBottomButtonUnderlay(_ current: UIView?, frame: CGRect, isHidden: Bool, transition: ComponentTransition) -> UIView? {
+            let underlay: UIView
+            if let current {
+                underlay = current
+            } else {
+                underlay = UIView()
+                underlay.isUserInteractionEnabled = false
+                underlay.backgroundColor = UIColor(rgb: 0xffffff, alpha: cameraScreenModeControlUnderlayAlpha)
+                underlay.clipsToBounds = true
+                self.insertSubview(underlay, belowSubview: self.bottomContainerView)
+            }
+            underlay.layer.cornerRadius = frame.height * 0.5
+            transition.setBounds(view: underlay, bounds: CGRect(origin: .zero, size: frame.size))
+            transition.setPosition(view: underlay, position: frame.center)
+            transition.setTransform(view: underlay, transform: self.counterTransform(center: frame.center, scale: isHidden ? 0.01 : 1.0))
+            transition.setAlpha(view: underlay, alpha: isHidden ? 0.0 : 1.0)
+            return underlay
+        }
+
+        private func counterTransform(center: CGPoint, scale: CGFloat) -> CATransform3D {
+            let counter = self.containerScale?.counterTransform(at: CGPoint(x: center.x + self.originInContainer.x, y: center.y + self.originInContainer.y)) ?? .identity
+            return CATransform3DConcat(CATransform3DMakeScale(counter.scale * scale, counter.scale * scale, 1.0), CATransform3DMakeTranslation(counter.translation.x, counter.translation.y, 0.0))
+        }
+
+        func updateContainerScale(_ containerScale: CameraScreenContainerScale?, originInContainer: CGPoint, transition: ContainedViewLayoutTransition) {
+            self.containerScale = containerScale
+            self.originInContainer = originInContainer
+            cameraScreenUpdateSublayerTransform(layer: self.bottomContainerView.layer, transform: self.counterTransform(center: self.bottomContainerView.center, scale: 1.0), transition: transition)
+            for underlay in [self.galleryUnderlay, self.bottomFlipButtonUnderlay, self.bottomCloseButtonUnderlay, self.bottomSettingsButtonUnderlay].compactMap({ $0 }) {
+                let hiddenScale: CGFloat = underlay.alpha > 0.0 ? 1.0 : 0.01
+                transition.updateTransform(layer: underlay.layer, transform: self.counterTransform(center: underlay.center, scale: hiddenScale))
+            }
+        }
         
         private let leftGuide = SimpleLayer()
         private let rightGuide = SimpleLayer()
         
         private let shutterUpdateOffsetX = ActionSlot<(CGFloat, ComponentTransition)>()
         private let shutterUpdateOffsetY = ActionSlot<(CGFloat, ComponentTransition)>()
+        private let flipButtonAnimationAction = ActionSlot<Void>()
+        private let bottomFlipButtonAnimationAction = ActionSlot<Void>()
         
         private let shutterHightlightedAction = ActionSlot<Bool>()
         
@@ -755,6 +1038,9 @@ final class CaptureControlsComponent: Component {
         
         private var wasBanding: Bool?
         private var panBlobState: ShutterBlobView.BlobState?
+        
+        private var panGestureRecognizer: UIPanGestureRecognizer?
+        private var pressGestureRecognizer: UILongPressGestureRecognizer?
         
         private let hapticFeedback = HapticFeedback()
         
@@ -776,6 +1062,12 @@ final class CaptureControlsComponent: Component {
             
             self.layer.addSublayer(self.leftGuide)
             self.layer.addSublayer(self.rightGuide)
+            
+            self.addSubview(self.bottomContainerView)
+            
+            self.galleryButtonChromeView.layer.compositingFilter = "overlayBlendMode"
+            self.galleryButtonChromeView.alpha = 0.8
+            self.galleryButtonChromeView.image = GlassBackgroundView.generateForegroundImage(size: CGSize(width: 48.0, height: 48.0), isDark: false, fillColor: .clear)
         }
 
         required init?(coder aDecoder: NSCoder) {
@@ -820,8 +1112,8 @@ final class CaptureControlsComponent: Component {
                         component.lockRecording()
                         
                         var blobOffset: CGFloat = 0.0
-                        if let galleryButton = self.galleryButtonView.view {
-                            blobOffset = galleryButton.center.x - self.frame.width / 2.0
+                        if let lockView = self.lockView.view {
+                            blobOffset = lockView.center.x - self.frame.width / 2.0
                         }
                         self.updateShutterOffsetX(blobOffset, transition: .spring(duration: 0.35))
                         
@@ -919,8 +1211,8 @@ final class CaptureControlsComponent: Component {
                     self.wasBanding = isBanding
                     scheduledYOffsetUpdate = (blobOffset, transition)
                 } else {
-                    if let galleryButton = self.galleryButtonView.view, let flipButton = self.flipButtonView.view {
-                        blobOffset = max(galleryButton.center.x, min(flipButton.center.x, location.x))
+                    if let lockView = self.lockView.view, let flipButton = self.flipButtonView.view {
+                        blobOffset = max(lockView.center.x, min(flipButton.center.x, location.x))
                     }
                     blobOffset -= self.frame.width / 2.0
                     var isBanding = false
@@ -1001,9 +1293,128 @@ final class CaptureControlsComponent: Component {
             return true
         }
         
-        private var animatedOut = false
+        var isBottomRowVisible: Bool {
+            if self.isHandedOffToEditor || self.bottomContainerView.alpha <= 0.0 {
+                return false
+            }
+            if let view = self.galleryButtonView.view, view.superview != nil, view.alpha > 0.0 {
+                return true
+            }
+            if let view = self.bottomCloseButton?.view, view.alpha > 0.0 {
+                return true
+            }
+            return false
+        }
+
+        func editorHandoffSlots() -> (left: CameraScreenEditorHandoffSlot?, right: CameraScreenEditorHandoffSlot?) {
+            var left: CameraScreenEditorHandoffSlot?
+            if let galleryGlassFrame = self.galleryGlassFrame, let galleryButtonView = self.galleryButtonView.view, galleryButtonView.superview != nil, galleryButtonView.alpha > 0.0 {
+                var contentViews: [UIView] = []
+                if let snapshot = galleryButtonView.snapshotView(afterScreenUpdates: false) {
+                    snapshot.frame = galleryButtonView.convert(galleryButtonView.bounds, to: self).offsetBy(dx: -galleryGlassFrame.minX, dy: -galleryGlassFrame.minY)
+                    contentViews.append(snapshot)
+                }
+                left = CameraScreenEditorHandoffSlot(frame: self.convert(galleryGlassFrame, to: nil), hasGlass: true, contentViews: contentViews)
+            } else if let closeView = self.bottomCloseButton?.view, closeView.alpha > 0.0 {
+                left = CameraScreenEditorHandoffSlot(frame: closeView.convert(closeView.bounds, to: nil), hasGlass: true, contentViews: [cameraScreenHandoffIconView(name: "Navigation/Close", size: closeView.bounds.size)])
+            }
+            var right: CameraScreenEditorHandoffSlot?
+            if let flipView = self.bottomFlipButton.view, flipView.superview != nil, flipView.alpha > 0.0 {
+                let iconName: String
+                if let chatTrailingButton = self.component?.chatTrailingButton, case .done = chatTrailingButton {
+                    iconName = "Navigation/Done"
+                } else {
+                    iconName = "Camera/FlipIcon"
+                }
+                right = CameraScreenEditorHandoffSlot(frame: flipView.convert(flipView.bounds, to: nil), hasGlass: true, contentViews: [cameraScreenHandoffIconView(name: iconName, size: flipView.bounds.size)])
+            }
+            return (left, right)
+        }
+
+        func editorReturnTargets() -> (left: CGRect?, right: CGRect?) {
+            var left: CGRect?
+            if let galleryGlassFrame = self.galleryGlassFrame, self.galleryButtonView.view?.superview != nil {
+                left = self.convert(galleryGlassFrame, to: nil)
+            } else if let closeView = self.bottomCloseButton?.view {
+                left = closeView.convert(closeView.bounds, to: nil)
+            }
+            var right: CGRect?
+            if let flipView = self.bottomFlipButton.view, flipView.superview != nil {
+                right = flipView.convert(flipView.bounds, to: nil)
+            }
+            return (left, right)
+        }
+
+        private var handedOffSideViews: [UIView] {
+            var views: [UIView] = [self.bottomContainerView]
+            if let view = self.galleryButtonView.view {
+                views.append(view)
+            }
+            views.append(contentsOf: [self.galleryUnderlay, self.bottomFlipButtonUnderlay, self.bottomCloseButtonUnderlay, self.bottomSettingsButtonUnderlay].compactMap { $0 })
+            return views
+        }
+
+        func animateShutterOutToEditor(transition: ComponentTransition) {
+            for view in [self.flipButtonView.view, self.shutterButtonView.view].compactMap({ $0 }) {
+                transition.setScale(view: view, scale: 0.1)
+                transition.setAlpha(view: view, alpha: 0.0)
+            }
+        }
+
+        func setHandedOffToEditor() {
+            self.isHandedOffToEditor = true
+            for view in self.handedOffSideViews {
+                view.layer.removeAllAnimations()
+                view.alpha = 0.0
+            }
+        }
+
+        func clearEditorHandoffStayingHidden() {
+            self.isHandedOffToEditor = false
+        }
+
+        func restoreFromEditorHandoff(transition: ComponentTransition, delay: Double) {
+            guard let component = self.component else {
+                return
+            }
+            self.isHandedOffToEditor = false
+            for view in [self.flipButtonView.view, self.shutterButtonView.view].compactMap({ $0 }) {
+                transition.setScale(view: view, scale: 1.0)
+            }
+            if let view = self.shutterButtonView.view {
+                transition.setAlpha(view: view, alpha: 1.0)
+            }
+            if let view = self.flipButtonView.view {
+                view.alpha = 0.0
+            }
+            var restored: [(UIView, CGFloat)] = [(self.bottomContainerView, 1.0)]
+            if let view = self.galleryButtonView.view {
+                restored.append((view, component.hideControls ? 0.0 : (component.tintColor.rgb == 0xffffff ? 1.0 : 0.6)))
+            }
+            let underlayPairs: [(UIView?, UIView?)] = [
+                (self.galleryUnderlay, self.galleryButtonView.view),
+                (self.bottomFlipButtonUnderlay, self.bottomFlipButton.view),
+                (self.bottomCloseButtonUnderlay, self.bottomCloseButton?.view),
+                (self.bottomSettingsButtonUnderlay, self.bottomSettingsButton.view)
+            ]
+            for (underlay, buttonView) in underlayPairs {
+                guard let underlay, let buttonView else {
+                    continue
+                }
+                ComponentTransition.immediate.setScale(view: underlay, scale: buttonView.alpha > 0.0 ? 1.0 : 0.01)
+                restored.append((underlay, buttonView.alpha > 0.0 ? 1.0 : 0.0))
+            }
+            for (view, alpha) in restored {
+                ComponentTransition.immediate.setScale(view: view, scale: 1.0)
+                view.alpha = alpha
+                if alpha > 0.0 {
+                    view.layer.animateAlpha(from: 0.0, to: alpha, duration: 0.2, delay: delay)
+                    cameraScreenAnimateBlur(layer: view.layer, fromRadius: cameraScreenEditorHandoffBlurRadius, toRadius: 0.0, delay: delay)
+                }
+            }
+        }
+
         func animateOutToEditor(transition: ComponentTransition) {
-            self.animatedOut = true
             
             if let view = self.galleryButtonView.view {
                 transition.setScale(view: view, scale: 0.1)
@@ -1019,10 +1430,21 @@ final class CaptureControlsComponent: Component {
                 transition.setScale(view: view, scale: 0.1)
                 transition.setAlpha(view: view, alpha: 0.0)
             }
+            
+            transition.setAlpha(view: self.bottomContainerView, alpha: 0.0)
+            if let view = self.bottomFlipButton.view {
+                transition.setScale(view: view, scale: 0.1)
+            }
+            if let view = self.bottomCloseButton?.view {
+                transition.setScale(view: view, scale: 0.1)
+            }
+            for underlay in [self.galleryUnderlay, self.bottomFlipButtonUnderlay, self.bottomCloseButtonUnderlay, self.bottomSettingsButtonUnderlay].compactMap({ $0 }) {
+                transition.setAlpha(view: underlay, alpha: 0.0)
+                transition.setScale(view: underlay, scale: 0.1)
+            }
         }
         
         func animateInFromEditor(transition: ComponentTransition) {
-            self.animatedOut = false
 
             guard let component = self.component else {
                 return
@@ -1046,6 +1468,27 @@ final class CaptureControlsComponent: Component {
                 transition.setScale(view: view, scale: 1.0)
                 transition.setAlpha(view: view, alpha: 1.0)
             }
+            
+            transition.setAlpha(view: self.bottomContainerView, alpha: 1.0)
+            if let view = self.bottomFlipButton.view {
+                transition.setScale(view: view, scale: 1.0)
+            }
+            if let view = self.bottomCloseButton?.view {
+                transition.setScale(view: view, scale: 1.0)
+            }
+            let underlayPairs: [(UIView?, UIView?)] = [
+                (self.galleryUnderlay, self.galleryButtonView.view),
+                (self.bottomFlipButtonUnderlay, self.bottomFlipButton.view),
+                (self.bottomCloseButtonUnderlay, self.bottomCloseButton?.view),
+                (self.bottomSettingsButtonUnderlay, self.bottomSettingsButton.view)
+            ]
+            for (underlay, buttonView) in underlayPairs {
+                guard let underlay, let buttonView else {
+                    continue
+                }
+                transition.setAlpha(view: underlay, alpha: buttonView.alpha)
+                transition.setScale(view: underlay, scale: buttonView.alpha > 0.0 ? 1.0 : 0.01)
+            }
         }
 
         func update(component: CaptureControlsComponent, state: State, availableSize: CGSize, transition: ComponentTransition) -> CGSize {
@@ -1062,6 +1505,8 @@ final class CaptureControlsComponent: Component {
             var isTransitioning = false
             var isRecording = false
             var isHolding = false
+            var isLiveStream = false
+            var isLiveActive = false
             if case .stopRecording = component.shutterState {
                 isRecording = true
             } else if case .holdRecording = component.shutterState {
@@ -1069,20 +1514,38 @@ final class CaptureControlsComponent: Component {
                 isHolding = true
             } else if case .transition = component.shutterState {
                 isTransitioning = true
+            } else if case let .live(active, _) = component.shutterState {
+                isLiveStream = true
+                isLiveActive = active
             }
                     
             let hideControls = component.hideControls
             
+            var bottomButtonSideInset: CGFloat = 16.0
+            var bottomButtonTopInset: CGFloat = 21.0
+            if component.controlsBottomInset < 0.0 {
+                bottomButtonSideInset = 9.0
+                bottomButtonTopInset = -2.0 - UIScreenPixel
+            }
+            if let bottomRowPlacement = component.bottomRowPlacement {
+                bottomButtonSideInset = bottomRowPlacement.sideInset
+                bottomButtonTopInset = bottomRowPlacement.topInset
+            }
+            
             let galleryButtonFrame: CGRect
+            let lockReferenceFrame: CGRect
             let gallerySize: CGSize
             if component.hasGallery {
                 let galleryCornerRadius: CGFloat
+                let galleryInset: CGFloat
                 if component.isTablet {
                     gallerySize = CGSize(width: 72.0, height: 72.0)
                     galleryCornerRadius = 16.0
+                    galleryInset = 0.0
                 } else {
-                    gallerySize = CGSize(width: 50.0, height: 50.0)
-                    galleryCornerRadius = 10.0
+                    galleryInset = cameraScreenGalleryThumbnailInset
+                    gallerySize = CGSize(width: 48.0 - galleryInset * 2.0, height: 48.0 - galleryInset * 2.0)
+                    galleryCornerRadius = gallerySize.height * 0.5
                 }
                 let galleryButtonId: String
                 if let (identifier, _) = state.cachedAssetImage, identifier == "" {
@@ -1105,9 +1568,11 @@ final class CaptureControlsComponent: Component {
                                 )
                             ),
                             tag: component.galleryButtonTag,
+                            animateScale: component.isTablet,
                             action: {
                                 component.galleryTapped()
-                            }
+                            },
+                            accessibility: ComponentAccessibility(label: component.strings.Attachment_Gallery)
                         )
                     ),
                     environment: {},
@@ -1115,29 +1580,84 @@ final class CaptureControlsComponent: Component {
                 )
                 if component.isTablet {
                     galleryButtonFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((size.width - galleryButtonSize.width) / 2.0), y: size.height - galleryButtonSize.height - 56.0), size: galleryButtonSize)
+                    lockReferenceFrame = .zero
                 } else {
-                    galleryButtonFrame = CGRect(origin: CGPoint(x: buttonSideInset, y: floorToScreenPixels((size.height - galleryButtonSize.height) / 2.0)), size: galleryButtonSize)
+                    galleryButtonFrame = CGRect(origin: CGPoint(x: bottomButtonSideInset + galleryInset, y: size.height + bottomButtonTopInset + galleryInset), size: galleryButtonSize)
+                    lockReferenceFrame = CGRect(origin: CGPoint(x: buttonSideInset, y: floorToScreenPixels((size.height - galleryButtonSize.height - galleryInset * 2.0) / 2.0)), size: CGSize(width: galleryButtonSize.width + galleryInset * 2.0, height: galleryButtonSize.height + galleryInset * 2.0))
                 }
                 if let galleryButtonView = self.galleryButtonView.view as? CameraButton.View {
                     galleryButtonView.contentView.clipsToBounds = true
                     galleryButtonView.contentView.layer.cornerRadius = galleryCornerRadius
-                    if galleryButtonView.superview == nil {
-                        self.addSubview(galleryButtonView)
+                    if self.galleryButtonChromeView.superview == nil {
+                        galleryButtonView.contentView.addSubview(self.galleryButtonChromeView)
                     }
-                    transition.setBounds(view: galleryButtonView, bounds: CGRect(origin: .zero, size: galleryButtonFrame.size))
-                    transition.setPosition(view: galleryButtonView, position: galleryButtonFrame.center)
+                    self.galleryButtonChromeView.frame = CGRect(origin: .zero, size: galleryButtonSize)
+                    self.galleryButtonChromeView.isHidden = !component.isTablet
                     
                     let normalAlpha = component.tintColor.rgb == 0xffffff ? 1.0 : 0.6
+                    let hidesGallery = isLiveStream || isRecording || isTransitioning || hideControls
                     
-                    transition.setScale(view: galleryButtonView, scale: isRecording || isTransitioning || hideControls ? 0.1 : 1.0)
-                    transition.setAlpha(view: galleryButtonView, alpha: isRecording || isTransitioning || hideControls ? 0.0 : normalAlpha)
+                    transition.setScale(view: galleryButtonView, scale: hidesGallery ? 0.1 : 1.0)
+                    transition.setAlpha(view: galleryButtonView, alpha: hidesGallery || self.isHandedOffToEditor ? 0.0 : normalAlpha)
+                    
+                    if component.isTablet {
+                        self.galleryGlassFrame = nil
+                        self.galleryGlassView?.removeFromSuperview()
+                        self.galleryGlassView = nil
+                        self.galleryUnderlay?.removeFromSuperview()
+                        self.galleryUnderlay = nil
+                    } else {
+                        let glassFrame = galleryButtonFrame.insetBy(dx: -galleryInset, dy: -galleryInset)
+                        self.galleryGlassFrame = glassFrame
+                        let glassView: GlassBackgroundView
+                        var glassTransition = transition
+                        if let current = self.galleryGlassView {
+                            glassView = current
+                        } else {
+                            glassView = GlassBackgroundView()
+                            self.galleryGlassView = glassView
+                            self.bottomContainerView.contentView.insertSubview(glassView, at: 0)
+                            glassTransition = .immediate
+                        }
+                        let localGlassFrame = glassFrame.offsetBy(dx: 0.0, dy: -size.height)
+                        glassTransition.setBounds(view: glassView, bounds: CGRect(origin: .zero, size: localGlassFrame.size))
+                        glassTransition.setPosition(view: glassView, position: localGlassFrame.center)
+                        glassView.update(size: localGlassFrame.size, cornerRadius: localGlassFrame.height * 0.5, isDark: true, tintColor: .init(kind: .panel), isInteractive: !hidesGallery, transition: glassTransition)
+                        glassTransition.setScale(view: glassView, scale: hidesGallery ? 0.1 : 1.0)
+                        glassTransition.setAlpha(view: glassView, alpha: hidesGallery ? 0.0 : 1.0)
+                        self.galleryUnderlay = self.updateBottomButtonUnderlay(self.galleryUnderlay, frame: glassFrame, isHidden: true, transition: transition)
+                    }
+                    
+                    let galleryParentView: UIView
+                    var galleryButtonPosition = galleryButtonFrame.center
+                    if !component.isTablet, let glassView = self.galleryGlassView {
+                        galleryParentView = glassView.contentView
+                        galleryButtonPosition = CGPoint(x: galleryInset + galleryButtonFrame.width * 0.5, y: galleryInset + galleryButtonFrame.height * 0.5)
+                    } else {
+                        galleryParentView = self
+                    }
+                    var galleryPositionTransition = transition
+                    if galleryButtonView.superview !== galleryParentView {
+                        galleryParentView.addSubview(galleryButtonView)
+                        galleryPositionTransition = .immediate
+                    }
+                    galleryPositionTransition.setBounds(view: galleryButtonView, bounds: CGRect(origin: .zero, size: galleryButtonFrame.size))
+                    galleryPositionTransition.setPosition(view: galleryButtonView, position: galleryButtonPosition)
                 }
             } else {
                 galleryButtonFrame = .zero
-                gallerySize = .zero
+                lockReferenceFrame = captureControlsLockReferenceFrameWithoutGallery(isChat: component.isChat, isTablet: component.isTablet, isSticker: component.isSticker, controlsHeight: size.height, sideInset: buttonSideInset)
+                gallerySize = lockReferenceFrame.size
             }
             
-            if !component.isTablet && component.hasAccess {
+            if !component.isTablet && (component.hasAccess || component.showsCloseButton) {
+                if !isLiveActive {
+                    component.flipAnimationAction.connect { [weak self] _ in
+                        self?.flipButtonAnimationAction.invoke(Void())
+                        self?.bottomFlipButtonAnimationAction.invoke(Void())
+                    }
+                }
+
                 let flipButtonOriginX = availableSize.width - 48.0 - buttonSideInset
                 let flipButtonMaskFrame: CGRect = CGRect(origin: CGPoint(x: availableSize.width / 2.0 - (flipButtonOriginX + 22.0) + 6.0 + self.shutterOffsetX, y: 8.0), size: CGSize(width: 32.0, height: 32.0))
                 
@@ -1149,7 +1669,7 @@ final class CaptureControlsComponent: Component {
                                 id: "flip",
                                 component: AnyComponent(
                                     FlipButtonContentComponent(
-                                        action: component.flipAnimationAction,
+                                        action: self.flipButtonAnimationAction,
                                         maskFrame: flipButtonMaskFrame,
                                         tintColor: component.tintColor
                                     )
@@ -1158,7 +1678,8 @@ final class CaptureControlsComponent: Component {
                             minSize: CGSize(width: 44.0, height: 44.0),
                             action: {
                                 component.flipTapped()
-                            }
+                            },
+                            accessibility: ComponentAccessibility(label: component.strings.VoiceOver_Camera_SwitchCamera)
                         )
                     ),
                     environment: {},
@@ -1172,13 +1693,161 @@ final class CaptureControlsComponent: Component {
                     transition.setBounds(view: flipButtonView, bounds: CGRect(origin: .zero, size: flipButtonFrame.size))
                     transition.setPosition(view: flipButtonView, position: flipButtonFrame.center)
                     
-                    transition.setScale(view: flipButtonView, scale: isTransitioning || hideControls ? 0.01 : 1.0)
-                    transition.setAlpha(view: flipButtonView, alpha: isTransitioning || hideControls ? 0.0 : 1.0)
+                    transition.setScale(view: flipButtonView, scale: !isRecording || isTransitioning || hideControls ? 0.01 : 1.0)
+                    transition.setAlpha(view: flipButtonView, alpha: !isRecording || isTransitioning || hideControls ? 0.0 : 1.0)
                 }
-            } else if let flipButtonView = self.flipButtonView.view {
-                flipButtonView.removeFromSuperview()
+                
+                let bottomContainerFrame = CGRect(origin: CGPoint(x: 0.0, y: size.height), size: CGSize(width: availableSize.width, height: 21.0 + 64.0))
+                self.bottomContainerView.frame = bottomContainerFrame
+                self.bottomContainerView.update(size: bottomContainerFrame.size, isDark: true, transition: .immediate)
+                
+                let bottomFlipButtonContent: AnyComponentWithIdentity<Empty>
+                let bottomFlipButtonAction: (UIView) -> Void
+                let bottomFlipButtonAccessibilityLabel: String
+                var bottomFlipButtonTransition: ComponentTransition = .immediate
+                if let chatTrailingButton = component.chatTrailingButton, case .done = chatTrailingButton {
+                    bottomFlipButtonContent = AnyComponentWithIdentity(id: "done", component: AnyComponent(
+                        BundleIconComponent(name: "Navigation/Done", tintColor: .white)
+                    ))
+                    bottomFlipButtonAction = { _ in
+                        component.chatDoneTapped()
+                    }
+                    bottomFlipButtonAccessibilityLabel = component.strings.Common_Done
+                } else {
+                    bottomFlipButtonContent = AnyComponentWithIdentity(id: "flip", component: AnyComponent(
+                        FlipButtonContentComponent(
+                            action: self.bottomFlipButtonAnimationAction,
+                            maskFrame: flipButtonMaskFrame,
+                            tintColor: component.tintColor
+                        )
+                    ))
+                    bottomFlipButtonAction = { _ in
+                        component.flipTapped()
+                    }
+                    bottomFlipButtonAccessibilityLabel = component.strings.VoiceOver_Camera_SwitchCamera
+                }
+                if let previousChatTrailingButton = self.previousChatTrailingButton, let chatTrailingButton = component.chatTrailingButton, previousChatTrailingButton != chatTrailingButton {
+                    bottomFlipButtonTransition = .spring(duration: 0.4)
+                }
+                self.previousChatTrailingButton = component.chatTrailingButton
+                
+                let bottomFlipButtonSize = self.bottomFlipButton.update(
+                    transition: bottomFlipButtonTransition,
+                    component: AnyComponent(
+                        captureControlsBottomGlassButton(content: bottomFlipButtonContent, action: bottomFlipButtonAction, accessibility: ComponentAccessibility(label: bottomFlipButtonAccessibilityLabel))
+                    ),
+                    environment: {},
+                    containerSize: availableSize
+                )
+                let bottomFlipButtonFrame = CGRect(origin: CGPoint(x: availableSize.width - bottomFlipButtonSize.width - bottomButtonSideInset, y: bottomButtonTopInset), size: bottomFlipButtonSize)
+                if let bottomFlipButtonView = self.bottomFlipButton.view {
+                    if bottomFlipButtonView.superview == nil {
+                        self.bottomContainerView.contentView.addSubview(bottomFlipButtonView)
+                    }
+                    transition.setBounds(view: bottomFlipButtonView, bounds: CGRect(origin: .zero, size: bottomFlipButtonFrame.size))
+                    transition.setPosition(view: bottomFlipButtonView, position: bottomFlipButtonFrame.center)
+                    
+                    let hidesBottomFlipButton = isRecording || isLiveActive || isTransitioning || hideControls || !component.hasAccess
+                    transition.setScale(view: bottomFlipButtonView, scale: hidesBottomFlipButton ? 0.01 : 1.0)
+                    transition.setAlpha(view: bottomFlipButtonView, alpha: hidesBottomFlipButton ? 0.0 : 1.0)
+                    bottomFlipButtonView.accessibilityElementsHidden = hidesBottomFlipButton
+                    self.bottomFlipButtonUnderlay = self.updateBottomButtonUnderlay(self.bottomFlipButtonUnderlay, frame: bottomFlipButtonFrame.offsetBy(dx: self.bottomContainerView.frame.minX, dy: self.bottomContainerView.frame.minY), isHidden: hidesBottomFlipButton || self.isHandedOffToEditor, transition: transition)
+                }
+                
+                if component.showsCloseButton {
+                    let bottomCloseButton: ComponentView<Empty>
+                    if let current = self.bottomCloseButton {
+                        bottomCloseButton = current
+                    } else {
+                        bottomCloseButton = ComponentView<Empty>()
+                        self.bottomCloseButton = bottomCloseButton
+                    }
+                    let bottomCloseButtonSize = bottomCloseButton.update(
+                        transition: .immediate,
+                        component: AnyComponent(
+                            captureControlsBottomGlassButton(
+                                content: AnyComponentWithIdentity(id: "close", component: AnyComponent(
+                                    BundleIconComponent(name: "Navigation/Close", tintColor: .white)
+                                )),
+                                action: { _ in
+                                    component.closeTapped()
+                                }
+                            )
+                        ),
+                        environment: {},
+                        containerSize: availableSize
+                    )
+                    let bottomCloseButtonFrame = CGRect(origin: CGPoint(x: bottomButtonSideInset, y: bottomButtonTopInset), size: bottomCloseButtonSize)
+                    if let bottomCloseButtonView = bottomCloseButton.view {
+                        if bottomCloseButtonView.superview == nil {
+                            self.bottomContainerView.contentView.addSubview(bottomCloseButtonView)
+                        }
+                        transition.setBounds(view: bottomCloseButtonView, bounds: CGRect(origin: .zero, size: bottomCloseButtonFrame.size))
+                        transition.setPosition(view: bottomCloseButtonView, position: bottomCloseButtonFrame.center)
+                        
+                        let hidesBottomCloseButton = isRecording || isTransitioning || hideControls
+                        transition.setScale(view: bottomCloseButtonView, scale: hidesBottomCloseButton ? 0.01 : 1.0)
+                        transition.setAlpha(view: bottomCloseButtonView, alpha: hidesBottomCloseButton ? 0.0 : 1.0)
+                        self.bottomCloseButtonUnderlay = self.updateBottomButtonUnderlay(self.bottomCloseButtonUnderlay, frame: bottomCloseButtonFrame.offsetBy(dx: self.bottomContainerView.frame.minX, dy: self.bottomContainerView.frame.minY), isHidden: hidesBottomCloseButton || self.isHandedOffToEditor, transition: transition)
+                    }
+                } else if let bottomCloseButton = self.bottomCloseButton {
+                    self.bottomCloseButton = nil
+                    bottomCloseButton.view?.removeFromSuperview()
+                    self.bottomCloseButtonUnderlay?.removeFromSuperview()
+                    self.bottomCloseButtonUnderlay = nil
+                }
+            } else {
+                if let flipButtonView = self.flipButtonView.view {
+                    flipButtonView.removeFromSuperview()
+                }
+                if let bottomFlipButtonView = self.bottomFlipButton.view {
+                    bottomFlipButtonView.removeFromSuperview()
+                }
             }
             
+            let hidesBottomSettingsButton = !isLiveStream || isLiveActive || isRecording || isTransitioning || hideControls
+            let bottomSettingsButtonSize = self.bottomSettingsButton.update(
+                transition: .immediate,
+                component: AnyComponent(
+                    captureControlsBottomGlassButton(
+                        content: AnyComponentWithIdentity(id: "settings", component: AnyComponent(
+                            BundleIconComponent(name: "Camera/Settings", tintColor: .white)
+                        )),
+                        action: { _ in
+                            component.settingsTapped()
+                        },
+                        accessibility: hidesBottomSettingsButton ? ComponentAccessibility(isHidden: true) : ComponentAccessibility(label: component.strings.Settings_Title)
+                    )
+                ),
+                environment: {},
+                containerSize: availableSize
+            )
+            let bottomSettingsButtonFrame = CGRect(origin: CGPoint(x: bottomButtonSideInset, y: bottomButtonTopInset), size: bottomSettingsButtonSize)
+            if let bottomSettingsButtonView = self.bottomSettingsButton.view {
+                if bottomSettingsButtonView.superview == nil {
+                    self.bottomContainerView.contentView.addSubview(bottomSettingsButtonView)
+                }
+                transition.setBounds(view: bottomSettingsButtonView, bounds: CGRect(origin: .zero, size: bottomSettingsButtonFrame.size))
+                transition.setPosition(view: bottomSettingsButtonView, position: bottomSettingsButtonFrame.center)
+                
+                transition.setScale(view: bottomSettingsButtonView, scale: hidesBottomSettingsButton ? 0.01 : 1.0)
+                // Out of the accessibility tree while it is scaled out (its inner button was still listed under the hidden
+                // glass view): hidden once it has faded out, shown again before it animates in. No visual change: it is
+                // transparent then.
+                self.bottomSettingsButtonIsHidden = hidesBottomSettingsButton
+                if !hidesBottomSettingsButton {
+                    bottomSettingsButtonView.isHidden = false
+                }
+                transition.setAlpha(view: bottomSettingsButtonView, alpha: hidesBottomSettingsButton ? 0.0 : 1.0, completion: { [weak self, weak bottomSettingsButtonView] _ in
+                    guard let self, let bottomSettingsButtonView, self.bottomSettingsButtonIsHidden else {
+                        return
+                    }
+                    bottomSettingsButtonView.isHidden = true
+                })
+                self.bottomSettingsButtonUnderlay = self.updateBottomButtonUnderlay(self.bottomSettingsButtonUnderlay, frame: bottomSettingsButtonFrame.offsetBy(dx: self.bottomContainerView.frame.minX, dy: self.bottomContainerView.frame.minY), isHidden: hidesBottomSettingsButton || self.isHandedOffToEditor, transition: transition)
+            }
+            
+            var hitTestEdgeInsets: UIEdgeInsets?
             var blobState: ShutterBlobView.BlobState
             switch component.shutterState {
             case .generic, .disabled:
@@ -1189,6 +1858,9 @@ final class CaptureControlsComponent: Component {
                 blobState = .stopVideo
             case .holdRecording:
                 blobState = self.panBlobState ?? .video
+            case .live:
+                blobState = .live
+                hitTestEdgeInsets = UIEdgeInsets(top: 0.0, left: -130.0, bottom: 0.0, right: -130.0)
             }
             
             let shutterButtonSize = self.shutterButtonView.update(
@@ -1197,6 +1869,7 @@ final class CaptureControlsComponent: Component {
                     Button(
                         content: AnyComponent(
                             ShutterButtonContentComponent(
+                                strings: component.strings,
                                 isTablet: component.isTablet,
                                 hasAppeared: component.hasAppeared,
                                 tintColor: component.tintColor,
@@ -1215,8 +1888,21 @@ final class CaptureControlsComponent: Component {
                             self?.shutterUpdateOffsetX.invoke((0.0, .immediate))
                             component.shutterTapped()
                         },
-                        highlightedAction: self.shutterHightlightedAction
-                    ).minSize(maximumShutterSize)
+                        highlightedAction: self.shutterHightlightedAction,
+                        accessibility: {
+                            // VoiceOver: the shutter by what its tap does in the current mode.
+                            switch component.shutterState {
+                            case .generic, .disabled:
+                                return ComponentAccessibility(label: component.strings.Common_TakePhoto, traits: component.shutterState == .disabled ? .notEnabled : [])
+                            case .video, .transition:
+                                return ComponentAccessibility(label: component.strings.VoiceOver_Camera_RecordVideo)
+                            case .stopRecording, .holdRecording:
+                                return ComponentAccessibility(label: component.strings.VoiceOver_Chat_Stop)
+                            case let .live(active, _):
+                                return ComponentAccessibility(label: active ? component.strings.Camera_LiveStream_End : component.strings.Camera_LiveStream_StartLiveStream)
+                            }
+                        }()
+                    ).minSize(maximumShutterSize).withHitTestEdgeInsets(hitTestEdgeInsets)
                 ),
                 environment: {},
                 containerSize: availableSize
@@ -1224,7 +1910,7 @@ final class CaptureControlsComponent: Component {
             let shutterButtonFrame = CGRect(origin: CGPoint(x: (availableSize.width - shutterButtonSize.width) / 2.0, y: (size.height - shutterButtonSize.height) / 2.0), size: shutterButtonSize)
 
             let guideSpacing: CGFloat = 9.0
-            let guideSize = CGSize(width: isHolding ? component.isTablet ? 84.0 : 60.0 : 0.0, height: 1.0 + UIScreenPixel)
+            let guideSize = CGSize(width: isHolding ? (component.isTablet ? 84.0 : 60.0) : 0.0, height: 1.0 + UIScreenPixel)
             let guideAlpha: CGFloat = isHolding ? 1.0 : 0.0
             
             let leftGuideFrame = CGRect(origin: CGPoint(x: shutterButtonFrame.minX - guideSpacing - guideSize.width, y: floorToScreenPixels((size.height - guideSize.height) / 2.0)), size: guideSize)
@@ -1294,7 +1980,7 @@ final class CaptureControlsComponent: Component {
                     lockMaskFrame = lockMaskFrame.offsetBy(dx: 0.0, dy: -8.0)
                 }
             } else {
-                lockFrame = galleryButtonFrame.insetBy(dx: (gallerySize.width - hintIconSize.width) / 2.0, dy: (gallerySize.height - hintIconSize.height) / 2.0)
+                lockFrame = lockReferenceFrame.insetBy(dx: (gallerySize.width - hintIconSize.width) / 2.0, dy: (gallerySize.height - hintIconSize.height) / 2.0)
                 lockMaskFrame = CGRect(origin: CGPoint(x: availableSize.width / 2.0 - lockFrame.midX - 9.0 + self.shutterOffsetX, y: -9.0), size: CGSize(width: 48.0, height: 48.0))
                 if self.panBlobState == .transientToLock {
                     lockMaskFrame = lockMaskFrame.offsetBy(dx: 8.0, dy: 0.0)
@@ -1357,7 +2043,9 @@ final class CaptureControlsComponent: Component {
                         minSize: hintIconSize,
                         action: {
                             component.lockRecording()
-                        }
+                        },
+                        // The hold-to-record lock, reached by dragging the shutter; the shutter's tap records and stops.
+                        accessibility: ComponentAccessibility(isHidden: true)
                     )
                 ),
                 environment: {},
@@ -1384,11 +2072,13 @@ final class CaptureControlsComponent: Component {
                     if !component.isSticker {
                         let panGestureRecognizer = UIPanGestureRecognizer(target: self, action: #selector(self.handlePan(_:)))
                         panGestureRecognizer.delegate = self
+                        self.panGestureRecognizer = panGestureRecognizer
                         shutterButtonView.addGestureRecognizer(panGestureRecognizer)
                         
                         let pressGestureRecognizer = UILongPressGestureRecognizer(target: self, action: #selector(self.handlePress(_:)))
-                        pressGestureRecognizer.minimumPressDuration = 0.3
+                        pressGestureRecognizer.minimumPressDuration = component.holdMinimumPressDuration
                         pressGestureRecognizer.delegate = self
+                        self.pressGestureRecognizer = pressGestureRecognizer
                         shutterButtonView.addGestureRecognizer(pressGestureRecognizer)
                     }
                     self.addSubview(shutterButtonView)
@@ -1396,11 +2086,14 @@ final class CaptureControlsComponent: Component {
                 let alpha: CGFloat = component.hasAccess ? 1.0 : 0.3
                 transition.setBounds(view: shutterButtonView, bounds: CGRect(origin: .zero, size: shutterButtonFrame.size))
                 transition.setPosition(view: shutterButtonView, position: shutterButtonFrame.center)
-                transition.setScale(view: shutterButtonView, scale: isTransitioning ? 0.01 : 1.0)
-                transition.setAlpha(view: shutterButtonView, alpha: isTransitioning ? 0.0 : alpha)
+                transition.setScale(view: shutterButtonView, scale: isTransitioning || isLiveActive ? 0.01 : 1.0)
+                transition.setAlpha(view: shutterButtonView, alpha: isTransitioning || isLiveActive ? 0.0 : alpha)
                 
                 shutterButtonView.isUserInteractionEnabled = component.hasAccess
             }
+            
+            self.panGestureRecognizer?.isEnabled = !isLiveStream
+            self.pressGestureRecognizer?.isEnabled = !isLiveStream
             
             if let buttonView = self.flipButtonView.view as? CameraButton.View, let contentView = buttonView.contentView.componentView as? FlipButtonContentComponent.View {
                 if contentView.maskContainerView.superview == nil {
@@ -1422,6 +2115,20 @@ final class CaptureControlsComponent: Component {
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             if let codeResultView = self.codeResultView?.view, codeResultView.frame.contains(point) {
                 return codeResultView.hitTest(self.convert(point, to: codeResultView), with: event)
+            }
+            if let galleryButtonView = self.galleryButtonView.view, galleryButtonView.alpha > 0.0, (self.galleryGlassFrame ?? galleryButtonView.frame).contains(point) {
+                let localPoint = self.convert(point, to: galleryButtonView)
+                return galleryButtonView.hitTest(galleryButtonView.bounds.contains(localPoint) ? localPoint : CGPoint(x: galleryButtonView.bounds.midX, y: galleryButtonView.bounds.midY), with: event)
+            }
+            let bottomPoint = self.convert(point, to: self.bottomContainerView)
+            if let bottomFlipButtonView = self.bottomFlipButton.view, bottomFlipButtonView.alpha > 0.0, bottomFlipButtonView.frame.contains(bottomPoint) {
+                return bottomFlipButtonView.hitTest(self.convert(point, to: bottomFlipButtonView), with: event)
+            }
+            if let bottomCloseButtonView = self.bottomCloseButton?.view, bottomCloseButtonView.alpha > 0.0, bottomCloseButtonView.frame.contains(bottomPoint) {
+                return bottomCloseButtonView.hitTest(self.convert(point, to: bottomCloseButtonView), with: event)
+            }
+            if let bottomSettingsButtonView = self.bottomSettingsButton.view, bottomSettingsButtonView.alpha > 0.0, bottomSettingsButtonView.frame.contains(bottomPoint) {
+                return bottomSettingsButtonView.hitTest(self.convert(point, to: bottomSettingsButtonView), with: event)
             }
             return super.hitTest(point, with: event)
         }

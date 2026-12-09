@@ -1,4 +1,6 @@
 
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 ffmpeg_header_paths = [
     "libavutil/hwcontext.h",
     "libavutil/time.h",
@@ -96,7 +98,6 @@ ffmpeg_header_paths = [
     "libavcodec/codec_par.h",
     "libavcodec/codec_desc.h",
     "libavcodec/videotoolbox.h",
-    "libavcodec/avfft.h",
     "libavcodec/codec.h",
     "libavcodec/packet.h",
     "libavcodec/version_major.h",
@@ -112,6 +113,7 @@ ffmpeg_header_paths = [
     "libswresample/swresample.h",
 ]
 
+# The genrule's archives. `ffmpeg_lib` below lists them again in link order: add a new one there too.
 ffmpeg_libs = [
     "libavutil.a",
     "libavcodec.a",
@@ -264,13 +266,20 @@ genrule(
 
         VARIANT=release
 
-        FFMPEG_VERSION="7.1.1"
+        FFMPEG_VERSION="8.1.2"
 
         if [ "$(TARGET_CPU)" == "ios_arm64" ]; then
             BUILD_ARCH="arm64"
         elif [ "$(TARGET_CPU)" == "ios_sim_arm64" ]; then
             BUILD_ARCH="sim_arm64"
             VARIANT="debug"
+        elif [ "$(TARGET_CPU)" == "darwin_arm64" ]; then
+            BUILD_ARCH="macos_arm64"
+            VARIANT="debug"
+        elif [ "$(TARGET_CPU)" == "k8" ] || [ "$(TARGET_CPU)" == "x86_64" ]; then
+            BUILD_ARCH="linux_x86_64"
+        elif [ "$(TARGET_CPU)" == "aarch64" ] || [ "$(TARGET_CPU)" == "arm64" ]; then
+            BUILD_ARCH="linux_arm64"
         else
             echo "Unsupported architecture $(TARGET_CPU)"
         fi
@@ -295,25 +304,33 @@ genrule(
 
 cc_library(
     name = "ffmpeg_lib",
-    srcs = ffmpeg_libs,
+    # Each archive before the ones it calls: GNU ld (Linux) reads archives once, in order, so libavutil last.
+    srcs = [
+        "libavformat.a",
+        "libavcodec.a",
+        "libswresample.a",
+        "libavutil.a",
+    ],
     visibility = [
         "//visibility:public",
     ]
 )
 
-objc_library(
+cc_library(
     name = "ffmpeg",
-    module_name = "ffmpeg",
-    enable_modules = True,
     hdrs = ["Public/third_party/ffmpeg/" + x for x in ffmpeg_header_paths] + ["Public/" + x for x in ffmpeg_header_paths],
     includes = [
         "Public",
     ],
-    sdk_dylibs = [
-        "libbz2",
-        "libiconv",
-        "z",
-    ],
+    linkopts = select({
+        "@platforms//os:linux": ["-lbz2", "-lz"],
+        "//conditions:default": [
+            "-lbz2", "-liconv", "-lz",
+            "-framework AudioToolbox",
+            "-framework CoreAudio",
+            "-framework VideoToolbox",
+        ],
+    }),
     deps = [
         ":ffmpeg_lib",
         "//third-party/libvpx:vpx",
@@ -322,5 +339,5 @@ objc_library(
     ],
     visibility = [
         "//visibility:public",
-    ]
+    ],
 )

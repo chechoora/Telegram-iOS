@@ -1,4 +1,5 @@
 import Foundation
+import TelegramCore
 import QuartzCore
 import Metal
 import simd
@@ -9,7 +10,7 @@ struct VertexData {
     let localPos: simd_float2
 }
 
-enum TextureRotation: Int {
+public enum TextureRotation: Int {
     case rotate0Degrees
     case rotate0DegreesMirrored
     case rotate90Degrees
@@ -116,7 +117,7 @@ class DefaultRenderPass: RenderPass {
         do {
             self.pipelineState = try device.makeRenderPipelineState(descriptor: pipelineDescriptor)
         } catch {
-            print(error.localizedDescription)
+            Logger.shared.log("MediaEditor", "RenderPass: failed to create pipeline state for \(self.fragmentShaderFunctionName): \(error.localizedDescription)")
         }
     }
     

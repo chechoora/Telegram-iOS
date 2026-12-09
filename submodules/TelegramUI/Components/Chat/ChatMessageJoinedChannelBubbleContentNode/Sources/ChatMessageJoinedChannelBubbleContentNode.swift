@@ -157,7 +157,7 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
 
         let cachedMaskBackgroundImage = self.cachedMaskBackgroundImage
 
-        return { item, layoutConstants, _, _, constrainedSize, _ in
+        return { [weak self] item, layoutConstants, _, _, constrainedSize, _ in
             let contentProperties = ChatMessageBubbleContentProperties(hidesSimpleAuthorHeader: true, headerSpacing: 0.0, hidesBackground: .always, forceFullCorners: false, forceAlignment: .center)
                         
             let unboundWidth: CGFloat = constrainedSize.width - 10.0 * 2.0
@@ -329,7 +329,7 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
                     theme: item.presentationData.theme.theme,
                     strings: item.presentationData.strings,
                     peers: recommendedChannels,
-                    action: { peer in
+                    action: { [weak self] peer in
                         if let peer {
                             var jsonString: String = "{"
                             jsonString += "\"ref_channel_id\": \"\(item.message.id.peerId.id._internalGetInt64Value())\","
@@ -337,8 +337,10 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
                             jsonString += "}"
                             
                             if let data = jsonString.data(using: .utf8), let json = JSON(data: data) {
-                                addAppLogEvent(postbox: item.context.account.postbox, type: "channels.open_recommended_channel", data: json)
+                                item.context.engine.accountData.addAppLogEvent(type: "channels.open_recommended_channel", data: json)
                             }
+                            // open_channel of the tapped channel, msg_id 0, surface channel_rec, no slate (reads.md §6).
+                            item.context.engine.feed.reportEvent(peerId: peer.id, messageId: 0, action: .openChannel, surface: .channelRecommendation)
                             item.controllerInteraction.openPeer(peer, .chat(textInputState: nil, subject: nil, peekData: nil), nil, .default)
                         } else {
                             let context = item.context
@@ -393,12 +395,6 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
     override public func updateAbsoluteRect(_ rect: CGRect, within containerSize: CGSize) {
         self.absoluteRect = (rect, containerSize)
         
-        if let backgroundNode = self.backgroundNode {
-            var backgroundFrame = backgroundNode.frame
-            backgroundFrame.origin.x += rect.minX
-            backgroundFrame.origin.y += rect.minY
-            backgroundNode.update(rect: backgroundFrame, within: containerSize, transition: .immediate)
-        }
         
         var panelBackgroundFrame = panelBackgroundNode.frame
         panelBackgroundFrame.origin.x += self.panelNode.frame.minX + rect.minX
@@ -406,18 +402,6 @@ public class ChatMessageJoinedChannelBubbleContentNode: ChatMessageBubbleContent
         self.panelBackgroundNode.updateAbsoluteRect(panelBackgroundFrame, within: containerSize)
     }
 
-    override public func applyAbsoluteOffset(value: CGPoint, animationCurve: ContainedViewLayoutTransitionCurve, duration: Double) {
-        if let backgroundNode = self.backgroundNode {
-            backgroundNode.offset(value: value, animationCurve: animationCurve, duration: duration)
-        }
-    }
-
-    override public func applyAbsoluteOffsetSpring(value: CGFloat, duration: Double, damping: CGFloat) {
-        if let backgroundNode = self.backgroundNode {
-            backgroundNode.offsetSpring(value: value, duration: duration, damping: damping)
-        }
-    }
-    
     override public func updateTouchesAtPoint(_ point: CGPoint?) {
         if let item = self.item {
             var rects: [(CGRect, CGRect)]?
@@ -541,7 +525,6 @@ private class MessageBackgroundNode: ASDisplayNode {
         var backgroundWallpaperFrame = self.backgroundWallpaperNode.frame
         backgroundWallpaperFrame.origin.x += rect.minX
         backgroundWallpaperFrame.origin.y += rect.minY
-        self.backgroundWallpaperNode.update(rect: backgroundWallpaperFrame, within: containerSize)
     }
 }
 
@@ -777,7 +760,7 @@ private final class ChannelItemComponent: Component {
                     self.mergedAvatarsNode = mergedAvatarsNode
                 }
                 
-                mergedAvatarsNode.update(context: component.context, peers: component.peers.map { $0._asPeer() }, synchronousLoad: false, imageSize: 60.0, imageSpacing: 10.0, borderWidth: 2.0, avatarFontSize: 26.0)
+                mergedAvatarsNode.update(context: component.context, peers: component.peers, synchronousLoad: false, imageSize: 60.0, imageSpacing: 10.0, borderWidth: 2.0, avatarFontSize: 26.0)
                 let avatarsSize = CGSize(width: avatarSize.width + 20.0, height: avatarSize.height)
                 mergedAvatarsNode.updateLayout(size: avatarsSize)
                 mergedAvatarsNode.frame = CGRect(origin: CGPoint(x: avatarFrame.midX - avatarsSize.width / 2.0, y: avatarFrame.minY), size: avatarsSize)

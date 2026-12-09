@@ -9,7 +9,6 @@ import ComponentDisplayAdapters
 import TelegramPresentationData
 import AccountContext
 import TelegramCore
-import Postbox
 import MultilineTextComponent
 import BalancedTextComponent
 import Markdown
@@ -25,6 +24,9 @@ import ListItemComponentAdaptor
 import ItemListUI
 import StarsWithdrawalScreen
 import PremiumDiamondComponent
+import StatisticsUI
+import PresentationDataUtils
+import EdgeEffect
 
 private let initialSubscriptionsDisplayedLimit: Int32 = 3
 
@@ -77,6 +79,20 @@ final class StarsTransactionsScreenComponent: Component {
     }
     
     private final class ScrollViewImpl: UIScrollView {
+        /// VoiceOver: the content top to bottom (the transactions container starts at the top of the content).
+        var accessibilityOrder: (() -> [UIView])?
+        
+        override var accessibilityElements: [Any]? {
+            get {
+                if let accessibilityOrder = self.accessibilityOrder {
+                    return accessibilityOrder().filter { $0.superview === self }
+                }
+                return super.accessibilityElements
+            } set(value) {
+                super.accessibilityElements = value
+            }
+        }
+        
         override func touchesShouldCancel(in view: UIView) -> Bool {
             return true
         }
@@ -99,12 +115,9 @@ final class StarsTransactionsScreenComponent: Component {
     
     class View: UIView, UIScrollViewDelegate {
         private let scrollView: ScrollViewImpl
+        private let topEdgeEffectView: EdgeEffectView
         
         private var currentSelectedPanelId: AnyHashable?
-       
-        private let navigationBackgroundView: BlurredBackgroundView
-        private let navigationSeparatorLayer: SimpleLayer
-        private let navigationSeparatorLayerContainer: SimpleLayer
                 
         private let scrollContainerView: UIView
         
@@ -128,14 +141,15 @@ final class StarsTransactionsScreenComponent: Component {
                                 
         private var component: StarsTransactionsScreenComponent?
         private weak var state: EmptyComponentState?
-        private var navigationMetrics: (navigationHeight: CGFloat, statusBarHeight: CGFloat)?
+        private var navigationMetrics: (navigationHeight: CGFloat, titleCenterY: CGFloat)?
+        /// iPhone Duo: the center of the band between the side safe insets (one of them is the side strip), which
+        /// the header and the content are centered on; the full width's center elsewhere.
+        private var bandCenterX: CGFloat?
         private var controller: (() -> ViewController?)?
         
         private var enableVelocityTracking: Bool = false
         private var previousVelocityM1: CGFloat = 0.0
         private var previousVelocity: CGFloat = 0.0
-        
-        private var listIsExpanded = false
         
         private var ignoreScrolling: Bool = false
         
@@ -156,19 +170,11 @@ final class StarsTransactionsScreenComponent: Component {
         private var incomingTransactionsContext: StarsTransactionsContext?
         private var outgoingTransactionsContext: StarsTransactionsContext?
         
-        private var cachedChevronImage: (UIImage, PresentationTheme)?
                 
         override init(frame: CGRect) {
-            self.navigationBackgroundView = BlurredBackgroundView(color: nil, enableBlur: true)
-            self.navigationBackgroundView.alpha = 0.0
-            
-            self.navigationSeparatorLayer = SimpleLayer()
-            self.navigationSeparatorLayer.opacity = 0.0
-            self.navigationSeparatorLayerContainer = SimpleLayer()
-            self.navigationSeparatorLayerContainer.opacity = 0.0
-            
             self.scrollContainerView = UIView()
             self.scrollView = ScrollViewImpl()
+            self.topEdgeEffectView = EdgeEffectView()
                                     
             super.init(frame: frame)
             
@@ -190,11 +196,24 @@ final class StarsTransactionsScreenComponent: Component {
             self.addSubview(self.scrollView)
             
             self.scrollView.addSubview(self.scrollContainerView)
-                        
-            self.addSubview(self.navigationBackgroundView)
-            
-            self.navigationSeparatorLayerContainer.addSublayer(self.navigationSeparatorLayer)
-            self.layer.addSublayer(self.navigationSeparatorLayerContainer)
+            self.scrollView.accessibilityOrder = { [weak self] in
+                guard let self else {
+                    return []
+                }
+                return [
+                    self.starView.view,
+                    self.descriptionView.view,
+                    self.proceedsView.view,
+                    self.balanceView.view,
+                    self.earnStarsSection.view,
+                    self.subscriptionsView.view,
+                    self.scrollContainerView
+                ].compactMap { $0 }
+            }
+
+            self.topEdgeEffectView.alpha = 0.0
+            self.topEdgeEffectView.isUserInteractionEnabled = false
+            self.addSubview(self.topEdgeEffectView)
         }
         
         required init?(coder: NSCoder) {
@@ -248,15 +267,8 @@ final class StarsTransactionsScreenComponent: Component {
         }
         
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-            guard let navigationMetrics = self.navigationMetrics else {
-                return
-            }
-            
-            if let panelContainerView = self.panelContainer.view as? StarsTransactionsPanelContainerComponent.View {
-                let paneAreaExpansionFinalPoint: CGFloat = panelContainerView.frame.minY - navigationMetrics.navigationHeight
-                if abs(scrollView.contentOffset.y - paneAreaExpansionFinalPoint) < .ulpOfOne {
-                    panelContainerView.transferVelocity(self.previousVelocityM1)
-                }
+            if !"".isEmpty, self.isLockedAtPanels(scrollBounds: scrollView.bounds), let panelContainerView = self.panelContainer.view as? StarsTransactionsPanelContainerComponent.View {
+                panelContainerView.transferVelocity(self.previousVelocityM1)
             }
         }
         
@@ -280,22 +292,33 @@ final class StarsTransactionsScreenComponent: Component {
                 self.scrollView.setContentOffset(.zero, animated: true)
             }
         }
+
+        private func isLockedAtPanels(scrollBounds: CGRect) -> Bool {
+            guard let panelContainerView = self.panelContainer.view, panelContainerView.superview != nil, let navigationMetrics = self.navigationMetrics else {
+                return false
+            }
+            let pinnedOffset = max(0.0, panelContainerView.frame.minY - navigationMetrics.navigationHeight)
+            return abs(scrollBounds.minY - pinnedOffset) <= 1.0
+        }
                 
         private func updateScrolling(transition: ComponentTransition) {
             let scrollBounds = self.scrollView.bounds
+
+            let edgeEffectAlpha = max(0.0, min(1.0, scrollBounds.minY / 20.0))
+            transition.setAlpha(view: self.topEdgeEffectView, alpha: edgeEffectAlpha)
             
-            let isLockedAtPanels = scrollBounds.maxY == self.scrollView.contentSize.height
+            let isLockedAtPanels = self.isLockedAtPanels(scrollBounds: scrollBounds)
+            var topContentAlpha: CGFloat = 1.0
             
             if let navigationMetrics = self.navigationMetrics {
                 let topInset: CGFloat = navigationMetrics.navigationHeight - 56.0
                 
                 let titleOffset: CGFloat
                 let titleScale: CGFloat
-                let titleOffsetDelta = (topInset + 160.0) - (navigationMetrics.statusBarHeight + (navigationMetrics.navigationHeight - navigationMetrics.statusBarHeight) / 2.0)
+                let titleOffsetDelta = (topInset + 160.0) - navigationMetrics.titleCenterY
                 
                 var topContentOffset = self.scrollView.contentOffset.y
                 
-                let navigationBackgroundAlpha = min(20.0, max(0.0, topContentOffset - 95.0)) / 20.0
                 topContentOffset = topContentOffset + max(0.0, min(1.0, topContentOffset / titleOffsetDelta)) * 10.0
                 titleOffset = topContentOffset
                 let fraction = max(0.0, min(1.0, titleOffset / titleOffsetDelta))
@@ -303,28 +326,21 @@ final class StarsTransactionsScreenComponent: Component {
                 
                 let headerTransition: ComponentTransition = .immediate
                 
-                if let starView = self.starView.view {
-                    let starPosition = CGPoint(x: self.scrollView.frame.width / 2.0, y: topInset + starView.bounds.height / 2.0 - 30.0 - titleOffset * titleScale)
-                    headerTransition.setPosition(view: starView, position: starPosition)
-                    headerTransition.setScale(view: starView, scale: titleScale)
-                }
-                
                 if let titleView = self.titleView.view {
-                    let titlePosition = CGPoint(x: scrollBounds.width / 2.0, y: max(topInset + 160.0 - titleOffset, navigationMetrics.statusBarHeight + (navigationMetrics.navigationHeight - navigationMetrics.statusBarHeight) / 2.0))
+                    let titlePosition = CGPoint(x: self.bandCenterX ?? scrollBounds.width / 2.0, y: max(topInset + 160.0 - titleOffset, navigationMetrics.titleCenterY))
                     
                     headerTransition.setPosition(view: titleView, position: titlePosition)
                     headerTransition.setScale(view: titleView, scale: titleScale)
                 }
                 
-                let animatedTransition = ComponentTransition(animation: .curve(duration: 0.18, curve: .easeInOut))
-                animatedTransition.setAlpha(view: self.navigationBackgroundView, alpha: navigationBackgroundAlpha)
-                animatedTransition.setAlpha(layer: self.navigationSeparatorLayerContainer, alpha: navigationBackgroundAlpha)
-                
                 let expansionDistance: CGFloat = 32.0
                 var expansionDistanceFactor: CGFloat = abs(scrollBounds.maxY - self.scrollView.contentSize.height) / expansionDistance
-                expansionDistanceFactor = max(0.0, min(1.0, expansionDistanceFactor))
+                expansionDistanceFactor = isLockedAtPanels ? 0.0 : max(0.0, min(1.0, expansionDistanceFactor))
+
+                if self.panelContainer.view?.superview != nil {
+                    topContentAlpha = expansionDistanceFactor
+                }
                 
-                transition.setAlpha(layer: self.navigationSeparatorLayer, alpha: expansionDistanceFactor)
                 if let panelContainerView = self.panelContainer.view as? StarsTransactionsPanelContainerComponent.View {
                     panelContainerView.updateNavigationMergeFactor(value: 1.0 - expansionDistanceFactor, transition: transition)
                 }
@@ -339,13 +355,11 @@ final class StarsTransactionsScreenComponent: Component {
                 if let view = self.topBalanceIconView.view {
                     view.alpha = topBalanceAlpha
                 }
-                
-                let listIsExpanded = expansionDistanceFactor == 0.0
-                if listIsExpanded != self.listIsExpanded {
-                    self.listIsExpanded = listIsExpanded
-                    if !self.isUpdating {
-                        self.state?.updated(transition: .init(animation: .curve(duration: 0.25, curve: .slide)))
-                    }
+            }
+
+            for view in [self.descriptionView.view, self.proceedsView.view, self.balanceView.view, self.earnStarsSection.view, self.subscriptionsView.view] {
+                if let view {
+                    transition.setAlpha(view: view, alpha: topContentAlpha)
                 }
             }
             
@@ -423,30 +437,35 @@ final class StarsTransactionsScreenComponent: Component {
                 }
             }
             
-            var wasLockedAtPanels = false
-            if let panelContainerView = self.panelContainer.view, let navigationMetrics = self.navigationMetrics {
-                if self.scrollView.bounds.minY > 0.0 && abs(self.scrollView.bounds.minY - (panelContainerView.frame.minY - navigationMetrics.navigationHeight)) <= UIScreenPixel {
-                    wasLockedAtPanels = true
-                }
-            }
+            let wasLockedAtPanels = self.isLockedAtPanels(scrollBounds: self.scrollView.bounds)
             
             self.controller = environment.controller
             
-            self.navigationMetrics = (environment.navigationHeight, environment.statusBarHeight)
-            
-            self.navigationSeparatorLayer.backgroundColor = environment.theme.rootController.navigationBar.separatorColor.cgColor
-            
-            let navigationFrame = CGRect(origin: CGPoint(), size: CGSize(width: availableSize.width, height: environment.navigationHeight))
-            self.navigationBackgroundView.updateColor(color: environment.theme.rootController.navigationBar.blurredBackgroundColor, transition: .immediate)
-            self.navigationBackgroundView.update(size: navigationFrame.size, transition: transition.containedViewLayoutTransition)
-            transition.setFrame(view: self.navigationBackgroundView, frame: navigationFrame)
-            
-            let navigationSeparatorFrame = CGRect(origin: CGPoint(x: 0.0, y: navigationFrame.maxY), size: CGSize(width: availableSize.width, height: UIScreenPixel))
-            
-            transition.setFrame(layer: self.navigationSeparatorLayerContainer, frame: navigationSeparatorFrame)
-            transition.setFrame(layer: self.navigationSeparatorLayer, frame: CGRect(origin: CGPoint(), size: navigationSeparatorFrame.size))
+            let navigationTitleCenterY: CGFloat
+            if environment.metrics.widthClass == .regular {
+                navigationTitleCenterY = environment.navigationHeight - 60.0 / 2.0 + 2.0
+            } else {
+                navigationTitleCenterY = environment.statusBarHeight + (environment.navigationHeight - environment.statusBarHeight) / 2.0
+            }
+            self.navigationMetrics = (environment.navigationHeight, navigationTitleCenterY)
+            let bandCenterX = environment.safeInsets.left + (availableSize.width - environment.safeInsets.left - environment.safeInsets.right) / 2.0
+            self.bandCenterX = bandCenterX
             
             self.backgroundColor = environment.theme.list.blocksBackgroundColor
+
+            let topEdgeEffectFrame = CGRect(
+                origin: CGPoint(x: 0.0, y: -20.0),
+                size: CGSize(width: availableSize.width, height: environment.navigationHeight + 44.0)
+            )
+            transition.setFrame(view: self.topEdgeEffectView, frame: topEdgeEffectFrame)
+            self.topEdgeEffectView.update(
+                content: environment.theme.list.blocksBackgroundColor,
+                blur: true,
+                rect: CGRect(origin: .zero, size: topEdgeEffectFrame.size),
+                edge: .top,
+                edgeSize: 64.0,
+                transition: transition
+            )
             
             var contentHeight: CGFloat = 0.0
                         
@@ -518,7 +537,7 @@ final class StarsTransactionsScreenComponent: Component {
                         UIColor(rgb: 0xfdd219)
                     ],
                     particleColor: UIColor(rgb: 0xf9b004),
-                    backgroundColor: environment.theme.list.blocksBackgroundColor
+                    backgroundColor: nil
                 ))
             }
                     
@@ -528,12 +547,15 @@ final class StarsTransactionsScreenComponent: Component {
                 environment: {},
                 containerSize: CGSize(width: min(414.0, availableSize.width), height: 220.0)
             )
-            let starFrame = CGRect(origin: .zero, size: starSize)
+            let starFrame = CGRect(
+                origin: CGPoint(x: bandCenterX - starSize.width / 2.0, y: environment.navigationHeight - 56.0 - 30.0),
+                size: starSize
+            )
             if let starView = self.starView.view {
                 if starView.superview == nil {
-                    self.insertSubview(starView, aboveSubview: self.scrollView)
+                    self.scrollView.addSubview(starView)
                 }
-                starTransition.setBounds(view: starView, bounds: starFrame)
+                starTransition.setFrame(view: starView, frame: starFrame)
             }
             
             let titleString: String
@@ -561,7 +583,11 @@ final class StarsTransactionsScreenComponent: Component {
             )
             if let titleView = self.titleView.view {
                 if titleView.superview == nil {
-                    self.addSubview(titleView)
+                    if let navigationBar = environment.controller()?.navigationBar {
+                        // The page title ("Telegram Stars", "Gram Balance").
+                        titleView.accessibilityTraits = .header
+                        navigationBar.customOverBackgroundContentView.insertSubview(titleView, at: 0)
+                    }
                 }
                 starTransition.setBounds(view: titleView, bounds: CGRect(origin: .zero, size: titleSize))
             }
@@ -602,30 +628,43 @@ final class StarsTransactionsScreenComponent: Component {
             let topBalanceIconSize = self.topBalanceIconView.update(
                 transition: .immediate,
                 component: AnyComponent(BundleIconComponent(
-                    name: component.starsContext.ton ? "Ads/TonBig" : "Premium/Stars/StarSmall",
-                    tintColor: component.starsContext.ton ? environment.theme.list.itemAccentColor : nil,
+                    name: component.starsContext.ton ? "Ads/GramBig" : "Premium/Stars/StarSmall",
+                    tintColor:  nil,
                     maxSize: component.starsContext.ton ? CGSize(width: 12.0, height: 12.0) : nil
                 )),
                 environment: {},
                 containerSize: availableSize
             )
             
-            let navigationHeight = environment.navigationHeight - environment.statusBarHeight
-            let topBalanceOriginY = environment.statusBarHeight + (navigationHeight - topBalanceTitleSize.height - topBalanceValueSize.height) / 2.0
-            let topBalanceTitleFrame = CGRect(origin: CGPoint(x: availableSize.width - topBalanceTitleSize.width - 16.0 - environment.safeInsets.right, y: topBalanceOriginY), size: topBalanceTitleSize)
+            let topBalanceOriginY = navigationTitleCenterY - (topBalanceTitleSize.height + topBalanceValueSize.height) / 2.0
+            // iPhone Duo, unfolded portrait: the balance sits in the bar's top row, so it moves left of the status island
+            // as the bar's trailing buttons do (0 elsewhere).
+            let topBalanceTitleFrame = CGRect(origin: CGPoint(x: availableSize.width - topBalanceTitleSize.width - 16.0 - environment.safeInsets.right - environment.navigationBarTrailingButtonsInset, y: topBalanceOriginY), size: topBalanceTitleSize)
             if let topBalanceTitleView = self.topBalanceTitleView.view {
                 if topBalanceTitleView.superview == nil {
                     topBalanceTitleView.alpha = 0.0
-                    self.addSubview(topBalanceTitleView)
+                    if let navigationBar = environment.controller()?.navigationBar {
+                        if let titleView = self.titleView.view, titleView.superview != nil {
+                            navigationBar.customOverBackgroundContentView.insertSubview(topBalanceTitleView, aboveSubview: titleView)
+                        } else {
+                            navigationBar.customOverBackgroundContentView.insertSubview(topBalanceTitleView, at: 0)
+                        }
+                    }
                 }
                 starTransition.setFrame(view: topBalanceTitleView, frame: topBalanceTitleFrame)
             }
     
-            let topBalanceValueFrame = CGRect(origin: CGPoint(x: availableSize.width - topBalanceValueSize.width - 16.0 - environment.safeInsets.right, y: topBalanceTitleFrame.maxY), size: topBalanceValueSize)
+            let topBalanceValueFrame = CGRect(origin: CGPoint(x: availableSize.width - topBalanceValueSize.width - 16.0 - environment.safeInsets.right - environment.navigationBarTrailingButtonsInset, y: topBalanceTitleFrame.maxY), size: topBalanceValueSize)
             if let topBalanceValueView = self.topBalanceValueView.view {
                 if topBalanceValueView.superview == nil {
                     topBalanceValueView.alpha = 0.0
-                    self.addSubview(topBalanceValueView)
+                    if let navigationBar = environment.controller()?.navigationBar {
+                        if let titleView = self.titleView.view, titleView.superview != nil {
+                            navigationBar.customOverBackgroundContentView.insertSubview(topBalanceValueView, aboveSubview: titleView)
+                        } else {
+                            navigationBar.customOverBackgroundContentView.insertSubview(topBalanceValueView, at: 0)
+                        }
+                    }
                 }
                 starTransition.setFrame(view: topBalanceValueView, frame: topBalanceValueFrame)
             }
@@ -637,12 +676,18 @@ final class StarsTransactionsScreenComponent: Component {
             if let topBalanceIconView = self.topBalanceIconView.view {
                 if topBalanceIconView.superview == nil {
                     topBalanceIconView.alpha = 0.0
-                    self.addSubview(topBalanceIconView)
+                    if let navigationBar = environment.controller()?.navigationBar {
+                        if let titleView = self.titleView.view, titleView.superview != nil {
+                            navigationBar.customOverBackgroundContentView.insertSubview(topBalanceIconView, aboveSubview: titleView)
+                        } else {
+                            navigationBar.customOverBackgroundContentView.insertSubview(topBalanceIconView, at: 0)
+                        }
+                    }
                 }
                 starTransition.setFrame(view: topBalanceIconView, frame: topBalanceIconFrame)
             }
 
-            contentHeight += 181.0
+            contentHeight += 197.0
             
             let descriptionSize = self.descriptionView.update(
                 transition: .immediate,
@@ -657,7 +702,7 @@ final class StarsTransactionsScreenComponent: Component {
                 environment: {},
                 containerSize: CGSize(width: availableSize.width - sideInsets - 8.0, height: 240.0)
             )
-            let descriptionFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - descriptionSize.width) / 2.0), y: contentHeight + 20.0 - floor(descriptionSize.height / 2.0)), size: descriptionSize)
+            let descriptionFrame = CGRect(origin: CGPoint(x: floorToScreenPixels(bandCenterX - descriptionSize.width / 2.0), y: contentHeight + 20.0 - floor(descriptionSize.height / 2.0)), size: descriptionSize)
             if let descriptionView = self.descriptionView.view {
                 if descriptionView.superview == nil {
                     self.scrollView.addSubview(descriptionView)
@@ -670,67 +715,53 @@ final class StarsTransactionsScreenComponent: Component {
             contentHeight += 29.0
             
             let withdrawAvailable = (self.revenueState?.balances.overallRevenue.amount.value ?? 0) > 0
+            let tonWithdrawAvailable = (self.revenueState?.balances.availableBalance.amount ?? StarsAmount.zero) > StarsAmount.zero
              
-//            if component.starsContext.ton {
-//                //TODO:localize
-//                let proceedsSize = self.proceedsView.update(
-//                    transition: .immediate,
-//                    component: AnyComponent(ListSectionComponent(
-//                        theme: environment.theme,
-//                        header: AnyComponent(MultilineTextComponent(
-//                            text: .plain(NSAttributedString(
-//                                string: "Proceeds Overview".uppercased(),
-//                                font: Font.regular(presentationData.listsFontSize.itemListBaseHeaderFontSize),
-//                                textColor: environment.theme.list.freeTextColor
-//                            )),
-//                            maximumNumberOfLines: 0
-//                        )),
-//                        footer: nil,
-//                        items: [
-//                            AnyComponentWithIdentity(id: 0, component: AnyComponent(StarsOverviewItemComponent(
-//                                theme: environment.theme,
-//                                dateTimeFormat: environment.dateTimeFormat,
-//                                title: "Balance Available to Withdraw",
-//                                value: self.revenueState?.balances.availableBalance ?? CurrencyAmount(amount: .zero, currency: .stars),
-//                                rate: self.revenueState?.usdRate ?? 0.0
-//                            ))),
-//                            AnyComponentWithIdentity(id: 1, component: AnyComponent(StarsOverviewItemComponent(
-//                                theme: environment.theme,
-//                                dateTimeFormat: environment.dateTimeFormat,
-//                                title: "Total Lifetime Proceeds",
-//                                value: self.revenueState?.balances.overallRevenue ?? CurrencyAmount(amount: .zero, currency: .stars),
-//                                rate: self.revenueState?.usdRate ?? 0.0
-//                            )))
-//                        ],
-//                        displaySeparators: false
-//                    )),
-//                    environment: {},
-//                    containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
-//                )
-//                let proceedsFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - proceedsSize.width) / 2.0), y: contentHeight), size: proceedsSize)
-//                if let proceedsView = self.proceedsView.view {
-//                    if proceedsView.superview == nil {
-//                        self.scrollView.addSubview(proceedsView)
-//                    }
-//                    transition.setFrame(view: proceedsView, frame: proceedsFrame)
-//                }
-//                contentHeight += proceedsSize.height
-//                contentHeight += 31.0
-//            }
-            
-            let termsFont = Font.regular(13.0)
-            let termsTextColor = environment.theme.list.freeTextColor
-            let termsMarkdownAttributes = MarkdownAttributes(body: MarkdownAttributeSet(font: termsFont, textColor: termsTextColor), bold: MarkdownAttributeSet(font: termsFont, textColor: termsTextColor), link: MarkdownAttributeSet(font: termsFont, textColor: environment.theme.list.itemAccentColor), linkAttribute: { contents in
-                return (TelegramTextAttributes.URL, contents)
-            })
-            
-            let balanceInfoRawString = "Collect your TON using Fragment. [Learn More >]()"
-            let balanceInfoString = NSMutableAttributedString(attributedString: parseMarkdownIntoAttributedString(balanceInfoRawString, attributes: termsMarkdownAttributes, textAlignment: .natural))
-            if self.cachedChevronImage == nil || self.cachedChevronImage?.1 !== environment.theme {
-                self.cachedChevronImage = (generateTintedImage(image: UIImage(bundleImageName: "Contact List/SubtitleArrow"), color: environment.theme.list.itemAccentColor)!, environment.theme)
-            }
-            if let range = balanceInfoString.string.range(of: ">"), let chevronImage = self.cachedChevronImage?.0 {
-                balanceInfoString.addAttribute(.attachment, value: chevronImage, range: NSRange(range, in: balanceInfoString.string))
+            if component.starsContext.ton {
+                let proceedsSize = self.proceedsView.update(
+                    transition: .immediate,
+                    component: AnyComponent(ListSectionComponent(
+                        theme: environment.theme,
+                        style: .glass,
+                        header: AnyComponent(MultilineTextComponent(
+                            text: .plain(NSAttributedString(
+                                string: environment.strings.Ton_ProceedsOverview.uppercased(),
+                                font: Font.regular(presentationData.listsFontSize.itemListBaseHeaderFontSize),
+                                textColor: environment.theme.list.freeTextColor
+                            )),
+                            maximumNumberOfLines: 0
+                        )),
+                        footer: nil,
+                        items: [
+                            AnyComponentWithIdentity(id: 0, component: AnyComponent(StarsOverviewItemComponent(
+                                theme: environment.theme,
+                                dateTimeFormat: environment.dateTimeFormat,
+                                title: environment.strings.Ton_AvailableBalance,
+                                value: self.revenueState?.balances.availableBalance ?? CurrencyAmount(amount: .zero, currency: .ton),
+                                rate: self.revenueState?.usdRate ?? 0.0
+                            ))),
+                            AnyComponentWithIdentity(id: 1, component: AnyComponent(StarsOverviewItemComponent(
+                                theme: environment.theme,
+                                dateTimeFormat: environment.dateTimeFormat,
+                                title: environment.strings.Ton_LifetimeProceeds,
+                                value: self.revenueState?.balances.overallRevenue ?? CurrencyAmount(amount: .zero, currency: .ton),
+                                rate: self.revenueState?.usdRate ?? 0.0
+                            )))
+                        ],
+                        displaySeparators: false
+                    )),
+                    environment: {},
+                    containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
+                )
+                let proceedsFrame = CGRect(origin: CGPoint(x: floorToScreenPixels(bandCenterX - proceedsSize.width / 2.0), y: contentHeight), size: proceedsSize)
+                if let proceedsView = self.proceedsView.view {
+                    if proceedsView.superview == nil {
+                        self.scrollView.addSubview(proceedsView)
+                    }
+                    transition.setFrame(view: proceedsView, frame: proceedsFrame)
+                }
+                contentHeight += proceedsSize.height
+                contentHeight += 31.0
             }
             
             let premiumConfiguration = PremiumConfiguration.with(appConfiguration: component.context.currentAppConfiguration.with { $0 })
@@ -738,25 +769,9 @@ final class StarsTransactionsScreenComponent: Component {
                 transition: .immediate,
                 component: AnyComponent(ListSectionComponent(
                     theme: environment.theme,
+                    style: .glass,
                     header: nil,
-                    footer: component.starsContext.ton && !"".isEmpty ? AnyComponent(MultilineTextComponent(
-                        text: .plain(balanceInfoString),
-                        maximumNumberOfLines: 0,
-                        highlightColor: environment.theme.list.itemAccentColor.withAlphaComponent(0.1),
-                        highlightInset: UIEdgeInsets(top: 0.0, left: 0.0, bottom: 0.0, right: -8.0),
-                        highlightAction: { attributes in
-                            if let _ = attributes[NSAttributedString.Key(rawValue: TelegramTextAttributes.URL)] {
-                                return NSAttributedString.Key(rawValue: TelegramTextAttributes.URL)
-                            } else {
-                                return nil
-                            }
-                        },
-                        tapAction: { [weak self] attributes, _ in
-                            if let controller = self?.controller?() as? StarsTransactionsScreen, let navigationController = controller.navigationController as? NavigationController {
-                                component.context.sharedContext.openExternalUrl(context: component.context, urlContext: .generic, url: environment.strings.Stars_BotRevenue_Withdraw_Info_URL, forceExternal: false, presentationData: presentationData, navigationController: navigationController, dismissInput: {})
-                            }
-                        }
-                    )) : nil,
+                    footer: nil,
                     items: [AnyComponentWithIdentity(id: 0, component: AnyComponent(
                         StarsBalanceComponent(
                             theme: environment.theme,
@@ -764,9 +779,9 @@ final class StarsTransactionsScreenComponent: Component {
                             dateTimeFormat: environment.dateTimeFormat,
                             count: self.starsState?.balance ?? StarsAmount.zero,
                             currency: component.starsContext.ton ? .ton : .stars,
-                            rate: nil,
-                            actionTitle: component.starsContext.ton ? "Withdraw via Fragment" : (withdrawAvailable ? environment.strings.Stars_Intro_BuyShort : environment.strings.Stars_Intro_Buy),
-                            actionAvailable: (!component.starsContext.ton && !premiumConfiguration.areStarsDisabled && !premiumConfiguration.isPremiumDisabled),
+                            rate: component.starsContext.ton ? self.revenueState?.usdRate : nil,
+                            actionTitle: component.starsContext.ton ? environment.strings.Ton_Withdraw : (withdrawAvailable ? environment.strings.Stars_Intro_BuyShort : environment.strings.Stars_Intro_Buy),
+                            actionAvailable: (!premiumConfiguration.areStarsDisabled && !premiumConfiguration.isPremiumDisabled) && (!component.starsContext.ton || tonWithdrawAvailable),
                             actionIsEnabled: true,
                             actionIcon: component.starsContext.ton ? nil : PresentationResourcesItemList.itemListRoundTopupIcon(environment.theme),
                             action: { [weak self] in
@@ -813,7 +828,7 @@ final class StarsTransactionsScreenComponent: Component {
                 environment: {},
                 containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
             )
-            let balanceFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - balanceSize.width) / 2.0), y: contentHeight), size: balanceSize)
+            let balanceFrame = CGRect(origin: CGPoint(x: floorToScreenPixels(bandCenterX - balanceSize.width / 2.0), y: contentHeight), size: balanceSize)
             if let balanceView = self.balanceView.view {
                 if balanceView.superview == nil {
                     self.scrollView.addSubview(balanceView)
@@ -822,6 +837,7 @@ final class StarsTransactionsScreenComponent: Component {
             }
             contentHeight += balanceSize.height
             contentHeight += 34.0
+            var lastSectionMaxY = balanceFrame.maxY
             
             var canJoinRefProgram = false
             if !component.starsContext.ton, let data = component.context.currentAppConfiguration.with({ $0 }).data, let value = data["starref_connect_allowed"] {
@@ -837,13 +853,14 @@ final class StarsTransactionsScreenComponent: Component {
                     transition: .immediate,
                     component: AnyComponent(ListSectionComponent(
                         theme: environment.theme,
+                        style: .glass,
                         header: nil,
                         footer: nil,
                         items: [
                             AnyComponentWithIdentity(id: 0, component: AnyComponent(ListItemComponentAdaptor(
-                                itemGenerator: ItemListDisclosureItem(presentationData: ItemListPresentationData(presentationData), icon: PresentationResourcesSettings.earnStars, title: environment.strings.Monetization_EarnStarsInfo_Title, titleBadge: presentationData.strings.Settings_New, label: environment.strings.Monetization_EarnStarsInfo_Text, labelStyle: .multilineDetailText, sectionId: 0, style: .blocks, action: {
+                                itemGenerator: ItemListDisclosureItem(presentationData: ItemListPresentationData(presentationData), icon: PresentationResourcesSettings.earnStars, title: environment.strings.Monetization_EarnStarsInfo_Title, titleBadge: nil, label: environment.strings.Monetization_EarnStarsInfo_Text, labelStyle: .multilineDetailText, sectionId: 0, style: .blocks, action: {
                                 }),
-                                params: ListViewItemLayoutParams(width: availableSize.width, leftInset: 0.0, rightInset: 0.0, availableHeight: 10000.0, isStandalone: true),
+                                params: ListViewItemLayoutParams(width: availableSize.width - sideInsets, leftInset: 0.0, rightInset: 0.0, availableHeight: 10000.0, isStandalone: true),
                                 action: { [weak self] in
                                     guard let self, let component = self.component else {
                                         return
@@ -863,7 +880,7 @@ final class StarsTransactionsScreenComponent: Component {
                     environment: {},
                     containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
                 )
-                let earnStarsSectionFrame = CGRect(origin: CGPoint(x: sideInsets * 0.5, y: contentHeight), size: earnStarsSectionSize)
+                let earnStarsSectionFrame = CGRect(origin: CGPoint(x: bandCenterX - earnStarsSectionSize.width / 2.0, y: contentHeight), size: earnStarsSectionSize)
                 if let earnStarsSectionView = self.earnStarsSection.view {
                     if earnStarsSectionView.superview == nil {
                         self.scrollView.addSubview(earnStarsSectionView)
@@ -872,6 +889,7 @@ final class StarsTransactionsScreenComponent: Component {
                 }
                 contentHeight += earnStarsSectionSize.height
                 contentHeight += 44.0
+                lastSectionMaxY = earnStarsSectionFrame.maxY
             }
             
             let fontBaseDisplaySize = 17.0
@@ -926,7 +944,7 @@ final class StarsTransactionsScreenComponent: Component {
                         if let photo = subscription.photo {
                             nameGroupComponent = AnyComponent(
                                 HStack([
-                                    AnyComponentWithIdentity(id: AnyHashable(0), component: AnyComponent(StarsAvatarComponent(context: component.context, theme: environment.theme, peer: nil, photo: photo, media: [], uniqueGift: nil, backgroundColor: .clear, size: CGSize(width: 19.0, height: 19.0)))),
+                                    AnyComponentWithIdentity(id: AnyHashable(0), component: AnyComponent(StarsAvatarComponent(context: component.context, theme: environment.theme, peer: nil, photo: photo, media: [], gift: nil, backgroundColor: .clear, size: CGSize(width: 19.0, height: 19.0)))),
                                     AnyComponentWithIdentity(id: AnyHashable(1), component: nameComponent)
                                 ], spacing: 6.0)
                             )
@@ -966,9 +984,10 @@ final class StarsTransactionsScreenComponent: Component {
                         component: AnyComponent(
                             ListActionItemComponent(
                                 theme: environment.theme,
+                                style: .glass,
                                 title: AnyComponent(VStack(titleComponents, alignment: .left, spacing: 2.0)),
                                 contentInsets: UIEdgeInsets(top: 9.0, left: 0.0, bottom: 8.0, right: 0.0),
-                                leftIcon: .custom(AnyComponentWithIdentity(id: "avatar", component: AnyComponent(StarsAvatarComponent(context: component.context, theme: environment.theme, peer: .peer(subscription.peer), photo: nil, media: [], uniqueGift: nil, backgroundColor: environment.theme.list.plainBackgroundColor))), false),
+                                leftIcon: .custom(AnyComponentWithIdentity(id: "avatar", component: AnyComponent(StarsAvatarComponent(context: component.context, theme: environment.theme, peer: .transactionPeer(.peer(subscription.peer)), photo: nil, media: [], gift: nil, backgroundColor: environment.theme.list.plainBackgroundColor))), false),
                                 icon: nil,
                                 accessory: .custom(ListActionItemComponent.CustomAccessory(component: labelComponent, insets: UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 16.0))),
                                 action: { [weak self] _ in
@@ -987,6 +1006,7 @@ final class StarsTransactionsScreenComponent: Component {
                         component: AnyComponent(
                             ListActionItemComponent(
                                 theme: environment.theme,
+                                style: .glass,
                                 title: AnyComponent(Text(
                                     text: environment.strings.Stars_Intro_Subscriptions_ShowMore,
                                     font: Font.regular(17.0),
@@ -1029,6 +1049,7 @@ final class StarsTransactionsScreenComponent: Component {
                     transition: transition,
                     component: AnyComponent(ListSectionComponent(
                         theme: environment.theme,
+                        style: .glass,
                         header: AnyComponent(MultilineTextComponent(
                             text: .plain(NSAttributedString(
                                 string: environment.strings.Stars_Intro_Subscriptions_Title.uppercased(),
@@ -1043,7 +1064,7 @@ final class StarsTransactionsScreenComponent: Component {
                     environment: {},
                     containerSize: CGSize(width: availableSize.width - sideInsets, height: availableSize.height)
                 )
-                let subscriptionsFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((availableSize.width - subscriptionsSize.width) / 2.0), y: contentHeight), size: subscriptionsSize)
+                let subscriptionsFrame = CGRect(origin: CGPoint(x: floorToScreenPixels(bandCenterX - subscriptionsSize.width / 2.0), y: contentHeight), size: subscriptionsSize)
                 if let subscriptionsView = self.subscriptionsView.view {
                     if subscriptionsView.superview == nil {
                         self.scrollView.addSubview(subscriptionsView)
@@ -1052,6 +1073,7 @@ final class StarsTransactionsScreenComponent: Component {
                 }
                 contentHeight += subscriptionsSize.height
                 contentHeight += 44.0
+                lastSectionMaxY = subscriptionsFrame.maxY
             }
             
             let initialTransactions = self.starsState?.transactions ?? []
@@ -1127,8 +1149,9 @@ final class StarsTransactionsScreenComponent: Component {
             }
             
             if !panelItems.isEmpty {
-                let panelContainerInset: CGFloat = self.listIsExpanded ? 0.0 : 16.0
-                let panelContainerCornerRadius: CGFloat = self.listIsExpanded ? 0.0 : 11.0
+                contentHeight = lastSectionMaxY + 22.0
+                let panelContainerInset: CGFloat = 16.0
+                let panelContainerCornerRadius: CGFloat = 26.0
                 
                 let panelContainerSize = self.panelContainer.update(
                     transition: panelTransition,
@@ -1219,7 +1242,7 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
         self.context = context
         self.starsContext = starsContext
         
-        self.starsRevenueStatsContext = context.engine.payments.peerStarsRevenueContext(peerId: context.account.peerId, ton: false)
+        self.starsRevenueStatsContext = context.engine.payments.peerStarsRevenueContext(peerId: context.account.peerId, ton: starsContext.ton)
         if !starsContext.ton {
             self.subscriptionsContext = context.engine.payments.peerStarsSubscriptionsContext(starsContext: starsContext)
         } else {
@@ -1285,11 +1308,24 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                 }
                 if subscription.untilDate > Int32(CFAbsoluteTimeGetCurrent() + kCFAbsoluteTimeIntervalSince1970) {
                     var updated = false
-                    if let channel = subscription.peer._asPeer() as? TelegramChannel, channel.participationStatus == .left && !subscription.flags.contains(.isCancelled) {
+                    
+                    var hasLeft = false
+                    var isKicked = false
+                    if case let .channel(channel) = subscription.peer {
+                        switch channel.participationStatus {
+                        case .left:
+                            hasLeft = true
+                        case .kicked:
+                            isKicked = true
+                        default:
+                            break
+                        }
+                    }
+                    
+                    if hasLeft && !subscription.flags.contains(.isCancelled) {
                         let _ = self.context.engine.payments.fulfillStarsSubscription(peerId: context.account.peerId, subscriptionId: subscription.id).startStandalone()
                         updated = true
-                    }
-                    if let _ = subscription.inviteHash, !subscription.flags.contains(.isCancelledByBot) {
+                    } else if let _ = subscription.inviteHash, hasLeft && !isKicked && !subscription.flags.contains(.isCancelledByBot) {
                         let _ = self.context.engine.payments.fulfillStarsSubscription(peerId: context.account.peerId, subscriptionId: subscription.id).startStandalone()
                         updated = true
                     }
@@ -1302,9 +1338,9 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                     }
                 } else {
                     if let inviteHash = subscription.inviteHash {
-                        self.context.sharedContext.handleTextLinkAction(context: self.context, peerId: nil, navigateDisposable: self.navigateDisposable, controller: self, action: .tap, itemLink: .url(url: "https://t.me/+\(inviteHash)", concealed: false))
+                        self.context.sharedContext.handleTextLinkAction(context: self.context, peerId: nil, navigateDisposable: self.navigateDisposable, controller: self, action: .tap, itemLink: .url(url: "https://t.me/+\(inviteHash)", concealed: false), sourceView: nil, sourceRect: nil)
                     } else if let invoiceSlug = subscription.invoiceSlug {
-                        self.context.sharedContext.handleTextLinkAction(context: self.context, peerId: nil, navigateDisposable: self.navigateDisposable, controller: self, action: .tap, itemLink: .url(url: "https://t.me/$\(invoiceSlug)", concealed: false))
+                        self.context.sharedContext.handleTextLinkAction(context: self.context, peerId: nil, navigateDisposable: self.navigateDisposable, controller: self, action: .tap, itemLink: .url(url: "https://t.me/$\(invoiceSlug)", concealed: false), sourceView: nil, sourceRect: nil)
                     }
                 }
             })
@@ -1321,7 +1357,7 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                 guard let self else {
                     return
                 }
-                let controller = context.sharedContext.makeStarsPurchaseScreen(context: context, starsContext: starsContext, options: options, purpose: .generic, completion: { [weak self] stars in
+                let controller = context.sharedContext.makeStarsPurchaseScreen(context: context, starsContext: starsContext, options: options, purpose: .generic, targetPeerId: nil, customTheme: nil, completion: { [weak self] stars in
                     guard let self else {
                         return
                     }
@@ -1335,7 +1371,7 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                             scale: 0.066,
                             colors: [:],
                             title: presentationData.strings.Stars_Intro_PurchasedTitle, 
-                            text: presentationData.strings.Stars_Intro_PurchasedText(presentationData.strings.Stars_Intro_PurchasedText_Stars(Int32(stars))).string,
+                            text: presentationData.strings.Stars_Intro_PurchasedText(presentationData.strings.Stars_Intro_PurchasedText_Stars(Int32(clamping: stars))).string,
                             customUndoText: nil,
                             timeout: nil
                         ),
@@ -1353,48 +1389,7 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
             }
             
             if self.starsContext.ton {
-                let _ = (context.engine.peers.checkStarsRevenueWithdrawalAvailability()
-                |> deliverOnMainQueue).start(error: { [weak self] error in
-                    guard let self else {
-                        return
-                    }
-                    switch error {
-                    case .serverProvided:
-                        return
-                    case .requestPassword:
-                        let _ = (self.starsRevenueStatsContext.state
-                        |> take(1)
-                        |> deliverOnMainQueue).start(next: { [weak self] state in
-                            guard let self, let stats = state.stats else {
-                                return
-                            }
-                            let controller = self.context.sharedContext.makeStarsWithdrawalScreen(context: context, stats: stats, completion: { [weak self] amount in
-                                guard let self else {
-                                    return
-                                }
-                                let controller = confirmStarsRevenueWithdrawalController(context: context, peerId: context.account.peerId, amount: amount, present: { [weak self] c, a in
-                                    self?.present(c, in: .window(.root))
-                                }, completion: { [weak self] url in
-                                    let presentationData = context.sharedContext.currentPresentationData.with { $0 }
-                                    context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: url, forceExternal: true, presentationData: presentationData, navigationController: nil, dismissInput: {})
-                                    
-                                    Queue.mainQueue().after(2.0) {
-                                        self?.starsRevenueStatsContext.reload()
-                                    }
-                                })
-                                self.present(controller, in: .window(.root))
-                            })
-                            self.push(controller)
-                        })
-                    default:
-                        let controller = starsRevenueWithdrawalController(context: context, peerId: context.account.peerId, amount: 0, initialError: error, present: { [weak self] c, a in
-                            self?.present(c, in: .window(.root))
-                        }, completion: { _ in
-                            
-                        })
-                        self.present(controller, in: .window(.root))
-                    }
-                })
+                self.withdrawTonToWallet()
             } else {
                 let controller = self.context.sharedContext.makeStarsStatisticsScreen(context: context, peerId: context.account.peerId, revenueContext: self.starsRevenueStatsContext)
                 self.push(controller)
@@ -1474,6 +1469,8 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                         starsContext: starsContext,
                         options: options,
                         purpose: .gift(peerId: peerId),
+                        targetPeerId: nil,
+                        customTheme: nil,
                         completion: { [weak self] stars in
                             guard let self else {
                                 return
@@ -1485,12 +1482,12 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                                 navigationController.setViewControllers(controllers, animated: true)
                             }
                             
-                            Queue.mainQueue().after(2.0) {
+                            Queue.mainQueue().after(2.0) { [weak self] in
                                 let presentationData = context.sharedContext.currentPresentationData.with { $0 }
                                 let resultController = UndoOverlayController(
                                     presentationData: presentationData,
                                     content: .universal(
-                                        animation: "StarsSend",
+                                        animation: "star_reaction_appear",
                                         scale: 0.066,
                                         colors: [:],
                                         title: nil,
@@ -1500,7 +1497,11 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                                     ),
                                     elevatedLayout: false,
                                     action: { [weak self] action in
-                                        if case .undo = action, let navigationController = self?.navigationController as? NavigationController {
+                                        guard let self else {
+                                            return false
+                                        }
+
+                                        if case .undo = action, let navigationController = self.navigationController as? NavigationController {
                                             let _ = (context.engine.data.get(
                                                 TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)
                                             )
@@ -1513,7 +1514,7 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
                                         }
                                         return true
                                     })
-                                self.present(resultController, in: .window(.root))
+                                self?.present(resultController, in: .window(.root))
                             }
                         }
                     )
@@ -1536,6 +1537,75 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
         }
     }
     
+    /// Withdraws the whole available TON revenue straight to the user's Gram Wallet, falling back to the Fragment
+    /// flow when the server has not enabled direct withdrawal for this user.
+    private func withdrawTonToWallet() {
+        // The server withdraws the whole balance available to withdraw, which can be less than the balance shown.
+        let _ = (self.starsRevenueStatsContext.state
+        |> take(1)
+        |> deliverOnMainQueue).start(next: { [weak self] state in
+            guard let self, let amount = state.stats?.balances.availableBalance.amount.value, amount > 0 else {
+                return
+            }
+            self.confirmTonWalletWithdrawal(amount: amount)
+        })
+    }
+    
+    private func confirmTonWalletWithdrawal(amount: Int64) {
+        let context = self.context
+        let controller = tonRevenueWalletWithdrawalConfirmationController(context: context, amount: amount, commit: { [weak self] in
+            guard let self else {
+                return
+            }
+            let _ = (context.engine.peers.checkStarsRevenueWithdrawalAvailability()
+            |> deliverOnMainQueue).start(error: { [weak self] error in
+                guard let self else {
+                    return
+                }
+                let controller = tonRevenueWalletWithdrawalController(context: context, initialError: error, present: { [weak self] c, a in
+                    self?.present(c, in: .window(.root), with: a)
+                }, completion: { [weak self] result in
+                    self?.tonWalletWithdrawalFinished(result)
+                })
+                self.present(controller, in: .window(.root))
+            })
+        })
+        self.present(controller, in: .window(.root))
+    }
+    
+    private func tonWalletWithdrawalFinished(_ result: TonRevenueWalletWithdrawalResult) {
+        let context = self.context
+        switch result {
+        case .sent, .outcomeUnknown:
+            // The pending withdrawal and the new balance come from the server; `updateStarsRevenueStatus` follows too.
+            self.starsContext.load(force: true)
+            self.starsRevenueStatsContext.reload()
+            if case .outcomeUnknown = result {
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                self.present(textAlertController(context: context, title: nil, text: presentationData.strings.Ton_WithdrawToWallet_OutcomeUnknown, actions: [TextAlertAction(type: .defaultAction, title: presentationData.strings.Common_OK, action: {})]), in: .window(.root))
+            }
+        case .unavailable:
+            self.withdrawTonViaFragment()
+        }
+    }
+    
+    private func withdrawTonViaFragment() {
+        let context = self.context
+        let _ = (context.engine.peers.checkStarsRevenueWithdrawalAvailability()
+        |> deliverOnMainQueue).start(error: { [weak self] error in
+            guard let self else {
+                return
+            }
+            let controller = revenueWithdrawalController(context: context, peerId: context.account.peerId, initialError: error, present: { [weak self] c, _ in
+                self?.present(c, in: .window(.root))
+            }, completion: { url in
+                let presentationData = context.sharedContext.currentPresentationData.with { $0 }
+                context.sharedContext.openExternalUrl(context: context, urlContext: .generic, url: url, forceExternal: true, presentationData: presentationData, navigationController: nil, dismissInput: {})
+            })
+            self.present(controller, in: .window(.root))
+        })
+    }
+    
     required public init(coder aDecoder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
@@ -1546,5 +1616,15 @@ public final class StarsTransactionsScreen: ViewControllerComponentContainer {
     
     public func update() {
         self.subscriptionsContext?.loadMore()
+    }
+
+    override public func preferredContentSizeForLayout(_ layout: ContainerViewLayout) -> CGSize? {
+        guard layout.metrics.widthClass == .regular else {
+            return nil
+        }
+        return CGSize(
+            width: min(480.0, layout.size.width - 20.0),
+            height: min(layout.size.width, layout.size.height) - 88.0
+        )
     }
 }

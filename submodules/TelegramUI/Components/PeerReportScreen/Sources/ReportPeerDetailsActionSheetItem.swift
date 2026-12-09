@@ -5,7 +5,6 @@ import TelegramCore
 import TelegramPresentationData
 import TelegramUIPreferences
 import AccountContext
-import ShareController
 import AppBundle
 
 public final class ReportPeerDetailsActionSheetItem: ActionSheetItem {

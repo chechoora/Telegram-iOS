@@ -11,7 +11,6 @@ swift_library(
     ],
     deps = [
         "//submodules/SSignalKit/SwiftSignalKit",
-        "//submodules/Postbox",
         "//submodules/TelegramCore",
         "//submodules/Display",
         "//submodules/AsyncDisplayKit",
@@ -31,6 +30,7 @@ swift_library(
         "//submodules/TelegramUI/Components/MaskedContainerComponent",
         "//submodules/AppBundle",
         "//submodules/PresentationDataUtils",
+        "//submodules/TelegramUI/Components/GlassBackgroundComponent",
     ],
     visibility = [
         "//visibility:public",

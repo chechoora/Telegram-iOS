@@ -4,7 +4,6 @@ import TelegramCore
 import AccountContext
 import TelegramUIPreferences
 import TemporaryCachedPeerDataManager
-import Postbox
 
 public extension ShareWithPeersScreen {
     final class State {
@@ -55,6 +54,7 @@ public extension ShareWithPeersScreen {
         var stateValue: State?
         
         public let subject: Subject
+        public let liveStream: Bool
         public let editing: Bool
         public private(set) var initialPeerIds: Set<EnginePeer.Id> = Set()
         let blockedPeersContext: BlockedPeersContext?
@@ -74,6 +74,7 @@ public extension ShareWithPeersScreen {
         public init(
             context: AccountContext,
             subject: Subject = .chats(blocked: false),
+            liveStream: Bool = false,
             editing: Bool = false,
             initialSelectedPeers: [EngineStoryPrivacy.Base: [EnginePeer.Id]] = [:],
             initialPeerIds: Set<EnginePeer.Id> = Set(),
@@ -82,6 +83,7 @@ public extension ShareWithPeersScreen {
             blockedPeersContext: BlockedPeersContext? = nil
         ) {
             self.subject = subject
+            self.liveStream = liveStream
             self.editing = editing
             self.initialPeerIds = initialPeerIds
             self.blockedPeersContext = blockedPeersContext
@@ -98,6 +100,13 @@ public extension ShareWithPeersScreen {
              
             switch subject {
             case let .peers(peers, _):
+                let peers = peers.filter { peer in
+                    if liveStream, case let .channel(channel) = peer, case .group = channel.info {
+                        return false
+                    } else {
+                        return true
+                    }
+                }
                 self.stateDisposable = (.single(peers)
                 |> mapToSignal { peers -> Signal<([EnginePeer], [EnginePeer.Id: Optional<Int>]), NoError> in
                     return context.engine.data.subscribe(
@@ -514,11 +523,11 @@ public extension ShareWithPeersScreen {
                 let contactsState = Promise<ChannelMemberListState>()
 
                 let disposableAndLoadMoreControl: (Disposable, PeerChannelMemberCategoryControl?)
-                disposableAndLoadMoreControl = context.peerChannelMemberCategoriesContextsManager.recent(engine: context.engine, postbox: context.account.postbox, network: context.account.network, accountPeerId: context.account.peerId, peerId: peerId, searchQuery: searchQuery, updated: { state in
+                disposableAndLoadMoreControl = context.peerChannelMemberCategoriesContextsManager.recent(engine: context.engine, accountPeerId: context.account.peerId, peerId: peerId, searchQuery: searchQuery, updated: { state in
                     membersState.set(.single(state))
                 })
                 
-                let contactsDisposableAndLoadMoreControl = context.peerChannelMemberCategoriesContextsManager.contacts(engine: context.engine, postbox: context.account.postbox, network: context.account.network, accountPeerId: context.account.peerId, peerId: peerId, searchQuery: searchQuery, updated: { state in
+                let contactsDisposableAndLoadMoreControl = context.peerChannelMemberCategoriesContextsManager.contacts(engine: context.engine, accountPeerId: context.account.peerId, peerId: peerId, searchQuery: searchQuery, updated: { state in
                     contactsState.set(.single(state))
                 })
                 
@@ -545,7 +554,7 @@ public extension ShareWithPeersScreen {
                             continue
                         }
                         
-                        peers.append(EnginePeer(participant.peer))
+                        peers.append(participant.peer)
                         existingPeersIds.insert(participant.peer.id)
                     }
                     
@@ -553,7 +562,7 @@ public extension ShareWithPeersScreen {
                         if participant.peer.isDeleted || existingPeersIds.contains(participant.peer.id) || participant.participant.adminInfo != nil {
                             continue
                         }
-                        if let user = participant.peer as? TelegramUser, user.botInfo != nil {
+                        if case let .user(user) = participant.peer, user.botInfo != nil {
                             continue
                         }
                         
@@ -563,7 +572,7 @@ public extension ShareWithPeersScreen {
                             continue
                         }
                         
-                        peers.append(EnginePeer(participant.peer))
+                        peers.append(participant.peer)
                     }
                     
                     let state = State(
@@ -640,9 +649,9 @@ public extension ShareWithPeersScreen {
                         }
                     }
                  
-                    let queryTokens = stringIndexTokens(searchQuery ?? "", transliteration: .combined)
-                    func peerMatchesTokens(peer: EnginePeer, tokens: [ValueBoxKey]) -> Bool {
-                        if matchStringIndexTokens(peer.indexName._asIndexName().indexTokens, with: queryTokens) {
+                    let queryTokens = context.engine.peers.tokenizeSearchString(string: searchQuery ?? "", transliteration: .combined)
+                    func peerMatchesTokens(peer: EnginePeer, tokens: [EngineDataBuffer]) -> Bool {
+                        if context.engine.peers.matchSearchTokens(peer.indexName._asIndexName().indexTokens, with: queryTokens) {
                             return true
                         }
                         return false
@@ -721,7 +730,7 @@ final class PeersListStoredState: Codable {
     }
 }
 
-private func peersListStoredState(engine: TelegramEngine, base: Stories.Item.Privacy.Base) -> Signal<[EnginePeer.Id], NoError> {
+func peersListStoredState(engine: TelegramEngine, base: Stories.Item.Privacy.Base) -> Signal<[EnginePeer.Id], NoError> {
     let key = EngineDataBuffer(length: 4)
     key.setInt32(0, value: base.rawValue)
     

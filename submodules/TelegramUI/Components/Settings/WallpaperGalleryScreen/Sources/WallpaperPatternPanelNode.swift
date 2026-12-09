@@ -8,7 +8,6 @@ import TelegramPresentationData
 import LegacyComponents
 import AccountContext
 import MergeLists
-import Postbox
 import SettingsThemeWallpaperNode
 
 private let itemSize = CGSize(width: 88.0, height: 88.0)
@@ -35,6 +34,50 @@ private func sliderValueToIntensity(_ value: CGFloat, allowDark: Bool) -> Int32 
         }
     } else {
         return Int32(value / 2.0)
+    }
+}
+
+/// VoiceOver: the intensity slider as an adjustable element (`TGPhotoEditorSliderView` alone is a plain UIControl that
+/// VoiceOver does not reach). It reads its position as a percentage and steps by a tenth of the range, reporting the
+/// change as a finished drag does.
+private final class PatternIntensitySliderView: TGPhotoEditorSliderView {
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        
+        self.isAccessibilityElement = true
+        self.accessibilityTraits = .adjustable
+    }
+    
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+    
+    override var accessibilityValue: String? {
+        get {
+            let distance = self.maximumValue - self.minimumValue
+            guard distance > 0.0 else {
+                return nil
+            }
+            let fraction = max(0.0, min(1.0, (self.value - self.minimumValue) / distance))
+            return NumberFormatter.localizedString(from: NSNumber(value: Double(fraction)), number: .percent)
+        } set(value) {
+        }
+    }
+    
+    override func accessibilityIncrement() {
+        self.accessibilityStep(1.0)
+    }
+    
+    override func accessibilityDecrement() {
+        self.accessibilityStep(-1.0)
+    }
+    
+    private func accessibilityStep(_ direction: CGFloat) {
+        let previousValue = self.value
+        self.value = max(self.minimumValue, min(self.maximumValue, self.value + direction * (self.maximumValue - self.minimumValue) / 10.0))
+        if self.value != previousValue {
+            self.sendActions(for: .valueChanged)
+        }
     }
 }
 
@@ -71,6 +114,10 @@ private struct WallpaperPatternEntry: Comparable, Identifiable {
 }
 
 private class WallpaperPatternItem: ListViewItem {
+    var neighborDescriptor: AnyEquatable {
+        return AnyEquatable.noNeighborInfluence
+    }
+
     let context: AccountContext
     let wallpaper: TelegramWallpaper
     let selected: Bool
@@ -83,7 +130,7 @@ private class WallpaperPatternItem: ListViewItem {
         self.action = action
     }
     
-    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, previousItem: ListViewItem?, nextItem: ListViewItem?, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
+    public func nodeConfiguredForParams(async: @escaping (@escaping () -> Void) -> Void, params: ListViewItemLayoutParams, synchronousLoads: Bool, neighbors: ListViewItemNeighbors, completion: @escaping (ListViewItemNode, @escaping () -> (Signal<Void, NoError>?, (ListViewItemApply) -> Void)) -> Void) {
         async {
             let node = WallpaperPatternItemNode()
             let (nodeLayout, apply) = node.asyncLayout()(self, params)
@@ -100,7 +147,7 @@ private class WallpaperPatternItem: ListViewItem {
         }
     }
     
-    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, previousItem: ListViewItem?, nextItem: ListViewItem?, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
+    public func updateNode(async: @escaping (@escaping () -> Void) -> Void, node: @escaping () -> ListViewItemNode, params: ListViewItemLayoutParams, neighbors: ListViewItemNeighbors, animation: ListViewItemUpdateAnimation, completion: @escaping (ListViewItemNodeLayout, @escaping (ListViewItemApply) -> Void) -> Void) {
         Queue.mainQueue().async {
             assert(node() is WallpaperPatternItemNode)
             if let nodeValue = node() as? WallpaperPatternItemNode {
@@ -131,7 +178,7 @@ private final class WallpaperPatternItemNode : ListViewItemNode {
     init() {
         self.wallpaperNode = SettingsThemeWallpaperNode(displayLoading: true)
         
-        super.init(layerBacked: false, dynamicBounce: false, rotated: false, seeThrough: false)
+        super.init(layerBacked: false, rotated: false, seeThrough: false)
 
         self.addSubnode(self.wallpaperNode)
     }
@@ -176,6 +223,7 @@ private final class WallpaperPatternItemNode : ListViewItemNode {
 public final class WallpaperPatternPanelNode: ASDisplayNode {
     private let context: AccountContext
     private var theme: PresentationTheme
+    private let strings: PresentationStrings
     
     private let backgroundNode: NavigationBackgroundNode
     private let topSeparatorNode: ASDisplayNode
@@ -231,6 +279,7 @@ public final class WallpaperPatternPanelNode: ASDisplayNode {
     public init(context: AccountContext, theme: PresentationTheme, strings: PresentationStrings) {
         self.context = context
         self.theme = theme
+        self.strings = strings
         self.allowDark = theme.overallDarkAppearance
         
         self.backgroundNode = NavigationBackgroundNode(color: theme.chat.inputPanel.panelBackgroundColor)
@@ -256,9 +305,9 @@ public final class WallpaperPatternPanelNode: ASDisplayNode {
         
         self.addSubnode(self.titleNode)
         self.addSubnode(self.labelNode)
-        self.disposable = ((telegramWallpapers(postbox: context.account.postbox, network: context.account.network)
+        self.disposable = ((context.engine.themes.wallpapers()
         |> map { wallpapers -> [TelegramWallpaper] in
-            var existingIds = Set<MediaId>()
+            var existingIds = Set<EngineMedia.Id>()
 
             return wallpapers.filter { wallpaper in
                 if case let .file(file) = wallpaper, wallpaper.isPattern, file.file.mimeType != "image/webp" {
@@ -294,8 +343,10 @@ public final class WallpaperPatternPanelNode: ASDisplayNode {
         self.scrollNode.view.showsHorizontalScrollIndicator = false
         self.scrollNode.view.showsVerticalScrollIndicator = false
         self.scrollNode.view.alwaysBounceHorizontal = true
+        self.scrollNode.view.scrollsToTop = false
         
-        let sliderView = TGPhotoEditorSliderView()
+        let sliderView = PatternIntensitySliderView(frame: CGRect())
+        sliderView.accessibilityLabel = self.strings.WallpaperPreview_PatternIntensity
         sliderView.disableSnapToPositions = true
         sliderView.trackCornerRadius = 2.0
         sliderView.lineSize = 4.0
@@ -346,10 +397,12 @@ public final class WallpaperPatternPanelNode: ASDisplayNode {
             selectedSlug = file.slug
         }
         
-        for wallpaper in self.wallpapers {
+        for (index, wallpaper) in self.wallpapers.enumerated() {
             let node = SettingsThemeWallpaperNode(displayLoading: true, overlayBackgroundColor: self.serviceBackgroundColor.withAlphaComponent(0.4))
             node.clipsToBounds = true
             node.cornerRadius = 5.0
+            // VoiceOver: the tile's button ("Pattern 3"); it reads as selected while chosen (`SettingsThemeWallpaperNode`).
+            node.buttonNode.accessibilityLabel = self.strings.VoiceOver_Wallpaper_PatternNumber("\(index + 1)").string
             
             var updatedWallpaper = wallpaper
             if case let .file(file) = updatedWallpaper {

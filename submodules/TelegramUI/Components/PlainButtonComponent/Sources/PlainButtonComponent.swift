@@ -20,7 +20,9 @@ public final class PlainButtonComponent: Component {
     public let animateAlpha: Bool
     public let animateScale: Bool
     public let animateContents: Bool
+    public let rasterizeOnScaleAnimation: Bool
     public let tag: AnyObject?
+    public let accessibility: ComponentAccessibility?
     
     public init(
         content: AnyComponent<Empty>,
@@ -33,7 +35,9 @@ public final class PlainButtonComponent: Component {
         animateAlpha: Bool = true,
         animateScale: Bool = true,
         animateContents: Bool = true,
-        tag: AnyObject? = nil
+        rasterizeOnScaleAnimation: Bool = true,
+        tag: AnyObject? = nil,
+        accessibility: ComponentAccessibility? = nil
     ) {
         self.content = content
         self.background = background
@@ -45,7 +49,9 @@ public final class PlainButtonComponent: Component {
         self.animateAlpha = animateAlpha
         self.animateScale = animateScale
         self.animateContents = animateContents
+        self.rasterizeOnScaleAnimation = rasterizeOnScaleAnimation
         self.tag = tag
+        self.accessibility = accessibility
     }
     
     public static func ==(lhs: PlainButtonComponent, rhs: PlainButtonComponent) -> Bool {
@@ -76,7 +82,13 @@ public final class PlainButtonComponent: Component {
         if lhs.animateContents != rhs.animateContents {
             return false
         }
+        if lhs.rasterizeOnScaleAnimation != rhs.rasterizeOnScaleAnimation {
+            return false
+        }
         if lhs.tag !== rhs.tag {
+            return false
+        }
+        if lhs.accessibility != rhs.accessibility {
             return false
         }
         return true
@@ -98,6 +110,27 @@ public final class PlainButtonComponent: Component {
 
         private let contentContainer = UIView()
         private let content = ComponentView<Empty>()
+        
+        /// Without a label of its own (from `accessibility:` or the call site), the button reads the text it shows.
+        public override var accessibilityLabel: String? {
+            get {
+                if let label = super.accessibilityLabel, !label.isEmpty {
+                    return label
+                }
+                if !self.isAccessibilityElement || self.accessibilityElementsHidden {
+                    // Hidden (`ComponentAccessibility.isHidden`): nothing to announce.
+                    return nil
+                }
+                if accessibilityIsInsideViewElementsSubtree(self) {
+                    // Inside the chat's history subtree (see `accessibilityIsInsideViewElementsSubtree` for the boundary) the old result is kept.
+                    return nil
+                }
+                let texts = self.contentContainer.accessibilityDisplayedContent().texts
+                return texts.isEmpty ? nil : texts.joined(separator: ", ")
+            } set(value) {
+                super.accessibilityLabel = value
+            }
+        }
         private var background: ComponentView<Empty>?
         
         public var contentView: UIView? {
@@ -108,6 +141,7 @@ public final class PlainButtonComponent: Component {
             super.init(frame: frame)
             
             self.isExclusiveTouch = true
+            self.layer.rasterizationScale = UIScreenScale
             
             self.contentContainer.isUserInteractionEnabled = false
             self.addSubview(self.contentContainer)
@@ -130,8 +164,13 @@ public final class PlainButtonComponent: Component {
                             self.contentContainer.alpha = 0.7
                         }
                         if animateScale {
+                            self.layer.shouldRasterize = true
                             let transition = ComponentTransition(animation: .curve(duration: 0.2, curve: .easeInOut))
-                            transition.setScale(layer: self.contentContainer.layer, scale: topScale)
+                            transition.setScale(layer: self.contentContainer.layer, scale: topScale, completion: { finished in
+                                if finished {
+                                    self.layer.shouldRasterize = false
+                                }
+                            })
                         }
                     } else {
                         if animateAlpha {
@@ -140,15 +179,21 @@ public final class PlainButtonComponent: Component {
                         }
                         
                         if animateScale {
+                            self.layer.shouldRasterize = true
+                            
                             let transition = ComponentTransition(animation: .none)
                             transition.setScale(layer: self.contentContainer.layer, scale: 1.0)
-                            
+                                
                             self.contentContainer.layer.animateScale(from: topScale, to: maxScale, duration: 0.13, timingFunction: CAMediaTimingFunctionName.easeOut.rawValue, removeOnCompletion: false, completion: { [weak self] _ in
                                 guard let self else {
                                     return
                                 }
                                 
-                                self.contentContainer.layer.animateScale(from: maxScale, to: 1.0, duration: 0.1, timingFunction: CAMediaTimingFunctionName.easeIn.rawValue)
+                                self.contentContainer.layer.animateScale(from: maxScale, to: 1.0, duration: 0.1, timingFunction: CAMediaTimingFunctionName.easeIn.rawValue, completion: { finished in
+                                    if finished {
+                                        self.layer.shouldRasterize = false
+                                    }
+                                })
                             })
                         }
                     }
@@ -193,6 +238,7 @@ public final class PlainButtonComponent: Component {
             self.componentState = state
             
             self.isEnabled = component.isEnabled
+            self.apply(accessibility: component.accessibility, defaultTraits: component.isEnabled ? .button : [.button, .notEnabled])
             
             let contentAlpha: CGFloat = 1.0
 

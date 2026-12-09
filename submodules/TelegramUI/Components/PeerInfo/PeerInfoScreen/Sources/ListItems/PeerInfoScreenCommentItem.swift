@@ -7,22 +7,30 @@ import TextFormat
 import Markdown
 import AccountContext
 import TextNodeWithEntities
-import TextFormat
+import TelegramCore
 
 final class PeerInfoScreenCommentItem: PeerInfoScreenItem {
+    enum Icon {
+        case managedBot
+    }
+    
     enum LinkAction {
         case tap(String)
     }
     
     let id: AnyHashable
+    let icon: Icon?
     let text: String
+    let entities: [MessageTextEntity]?
     let attributedPrefix: NSAttributedString?
     let useAccentLinkColor: Bool
     let linkAction: ((LinkAction) -> Void)?
     
-    init(id: AnyHashable, text: String, attributedPrefix: NSAttributedString? = nil, useAccentLinkColor: Bool = true, linkAction: ((LinkAction) -> Void)? = nil) {
+    init(id: AnyHashable, icon: Icon? = nil, text: String, entities: [MessageTextEntity]? = nil, attributedPrefix: NSAttributedString? = nil, useAccentLinkColor: Bool = true, linkAction: ((LinkAction) -> Void)? = nil) {
         self.id = id
+        self.icon = icon
         self.text = text
+        self.entities = entities
         self.attributedPrefix = attributedPrefix
         self.useAccentLinkColor = useAccentLinkColor
         self.linkAction = linkAction
@@ -34,6 +42,7 @@ final class PeerInfoScreenCommentItem: PeerInfoScreenItem {
 }
 
 private final class PeerInfoScreenCommentItemNode: PeerInfoScreenItemNode {
+    private var iconView: UIImageView?
     private let textNode: ImmediateTextNodeWithEntities
     private var linkHighlightingNode: LinkHighlightingNode?
     private let activateArea: AccessibilityAreaNode
@@ -82,6 +91,7 @@ private final class PeerInfoScreenCommentItemNode: PeerInfoScreenItemNode {
         self.presentationData = presentationData
         
         let sideInset: CGFloat = 16.0 + safeInsets.left
+        let sideInsetRight: CGFloat = 16.0 + safeInsets.right
         let verticalInset: CGFloat = 7.0
         
         self.textNode.maximumNumberOfLines = 0
@@ -99,12 +109,49 @@ private final class PeerInfoScreenCommentItemNode: PeerInfoScreenItemNode {
         var text = item.text
         text = text.replacingOccurrences(of: " >]", with: "\u{00A0}>]")
         
-        let attributedText = parseMarkdownIntoAttributedString(text, attributes: MarkdownAttributes(body: MarkdownAttributeSet(font: textFont, textColor: textColor), bold: MarkdownAttributeSet(font: textFont, textColor: textColor), link: MarkdownAttributeSet(font: textFont, textColor: item.useAccentLinkColor ? presentationData.theme.list.itemAccentColor : textColor, additionalAttributes: item.useAccentLinkColor ? [:] : [NSAttributedString.Key.underlineStyle.rawValue: NSUnderlineStyle.single.rawValue as NSNumber]), linkAttribute: { contents in
-            return (TelegramTextAttributes.URL, contents)
-        })).mutableCopy() as! NSMutableAttributedString
+        let attributedText: NSMutableAttributedString
+        var hasAppliedAttributedPrefix = false
+        if let entities = item.entities {
+            var entityText = text
+            var shiftedEntities = entities
+            if let attributedPrefix = item.attributedPrefix {
+                entityText = attributedPrefix.string + entityText
+                shiftedEntities = entities.map { entity in
+                    return MessageTextEntity(
+                        range: (entity.range.lowerBound + attributedPrefix.length) ..< (entity.range.upperBound + attributedPrefix.length),
+                        type: entity.type
+                    )
+                }
+                hasAppliedAttributedPrefix = true
+            }
+            attributedText = NSMutableAttributedString(attributedString: stringWithAppliedEntities(
+                entityText,
+                entities: shiftedEntities,
+                baseColor: textColor,
+                linkColor: item.useAccentLinkColor ? presentationData.theme.list.itemAccentColor : textColor,
+                baseFont: textFont,
+                linkFont: textFont,
+                boldFont: Font.semibold(presentationData.listsFontSize.itemListBaseHeaderFontSize),
+                italicFont: Font.italic(presentationData.listsFontSize.itemListBaseHeaderFontSize),
+                boldItalicFont: Font.semiboldItalic(presentationData.listsFontSize.itemListBaseHeaderFontSize),
+                fixedFont: Font.monospace(presentationData.listsFontSize.itemListBaseHeaderFontSize),
+                blockQuoteFont: textFont,
+                message: nil
+            ))
+        } else {
+            attributedText = parseMarkdownIntoAttributedString(text, attributes: MarkdownAttributes(body: MarkdownAttributeSet(font: textFont, textColor: textColor), bold: MarkdownAttributeSet(font: textFont, textColor: textColor), link: MarkdownAttributeSet(font: textFont, textColor: item.useAccentLinkColor ? presentationData.theme.list.itemAccentColor : textColor, additionalAttributes: item.useAccentLinkColor ? [:] : [NSAttributedString.Key.underlineStyle.rawValue: NSUnderlineStyle.single.rawValue as NSNumber]), linkAttribute: { contents in
+                return (TelegramTextAttributes.URL, contents)
+            })).mutableCopy() as! NSMutableAttributedString
+        }
         
         if let attributedPrefix = item.attributedPrefix {
-            attributedText.insert(attributedPrefix, at: 0)
+            if hasAppliedAttributedPrefix {
+                attributedPrefix.enumerateAttributes(in: NSRange(location: 0, length: attributedPrefix.length), options: []) { attributes, range, _ in
+                    attributedText.addAttributes(attributes, range: range)
+                }
+            } else {
+                attributedText.insert(attributedPrefix, at: 0)
+            }
             attributedText.addAttribute(NSAttributedString.Key.font, value: textFont, range: NSRange(location: 0, length: attributedPrefix.length))
             attributedText.addAttribute(NSAttributedString.Key.foregroundColor, value: textColor, range: NSRange(location: 0, length: attributedPrefix.length))
         }
@@ -121,15 +168,58 @@ private final class PeerInfoScreenCommentItemNode: PeerInfoScreenItemNode {
         self.textNode.attributedText = attributedText
         self.textNode.visibility = true
         self.textNode.lineSpacing = 0.12
-        self.activateArea.accessibilityLabel = attributedText.string
+        // Links ("Change >") are reachable: activating follows the link, as a tap on it does.
+        let linkAction = item.linkAction
+        self.activateArea.applyAccessibilityText(attributedText, linkAttribute: NSAttributedString.Key(rawValue: TelegramTextAttributes.URL), open: linkAction.flatMap { linkAction in
+            return { value in
+                if let url = value as? String {
+                    linkAction(.tap(url))
+                }
+            }
+        })
         
-        let textSize = self.textNode.updateLayout(CGSize(width: width - sideInset * 2.0, height: .greatestFiniteMagnitude))
+        var leftTextInset: CGFloat = 0.0
+        if let icon = item.icon {
+            leftTextInset += 18.0
+            
+            let iconView: UIImageView
+            if let current = self.iconView {
+                iconView = current
+            } else {
+                iconView = UIImageView()
+                self.iconView = iconView
+                self.view.addSubview(iconView)
+            }
+            
+            if iconView.image == nil {
+                switch icon {
+                case .managedBot:
+                    iconView.image = UIImage(bundleImageName: "Peer Info/ManagedBotInlineTextIcon")?.withRenderingMode(.alwaysTemplate)
+                }
+            }
+            iconView.tintColor = presentationData.theme.list.freeTextColor
+            
+            if let image = iconView.image {
+                iconView.frame = CGRect(origin: CGPoint(x: sideInset, y: verticalInset + 1.0), size: image.size)
+            }
+        } else {
+            if let iconView = self.iconView {
+                self.iconView = nil
+                iconView.removeFromSuperview()
+            }
+        }
         
-        let textFrame = CGRect(origin: CGPoint(x: sideInset, y: verticalInset), size: textSize)
+        let textSize = self.textNode.updateLayout(CGSize(width: width - sideInset - sideInsetRight - leftTextInset, height: .greatestFiniteMagnitude))
+        
+        let textFrame = CGRect(origin: CGPoint(x: sideInset + leftTextInset, y: verticalInset), size: textSize)
         
         let height = textSize.height + verticalInset * 2.0
         
-        transition.updateFrame(node: self.textNode, frame: textFrame)
+        if self.textNode.frame.size != textFrame.size {
+            self.textNode.frame = textFrame
+        } else {
+            transition.updateFrame(node: self.textNode, frame: textFrame)
+        }
         
         self.activateArea.frame = CGRect(origin: CGPoint(x: safeInsets.left, y: 0.0), size: CGSize(width: width - safeInsets.left - safeInsets.right, height: height))
         
