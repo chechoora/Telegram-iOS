@@ -37,6 +37,8 @@ swift_library(
     ]),
     deps = [
         ":ShareItems",
+        "//submodules/MtProtoKit:MtProtoKit",
+        "//submodules/ShareItems/Impl:ShareItemsImpl",
         "//submodules/TelegramCore:TelegramCore",
     ],
 )

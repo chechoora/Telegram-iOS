@@ -88,7 +88,7 @@ private func preparedShareItem(postbox: Postbox, network: Network, to peerId: Pe
                 }
             )
         } else {
-            return .never()
+            return .fail(.generic)
         }
     } else if let asset = value["video"] as? AVURLAsset {
         var flags: TelegramMediaVideoFlags = [.supportsStreaming]
@@ -333,7 +333,7 @@ private func preparedShareItem(postbox: Postbox, network: Network, to peerId: Pe
                 }
             )
         } else {
-            return .never()
+            return .fail(.generic)
         }
     } else if let text = value["text"] as? String {
         return .single(.preparing(false))
@@ -370,17 +370,19 @@ private func preparedShareItem(postbox: Postbox, network: Network, to peerId: Pe
     } else if let vcard = value["contact"] as? Data, let contactData = DeviceContactExtendedData(vcard: vcard) {
         return .single(.userInteractionRequired(.contact(contactData)))
     } else {
-        return .never()
+        return .fail(.generic)
     }
 }
 
 public func preparedShareItems(postbox: Postbox, network: Network, to peerId: PeerId, dataItems: [MTSignal]) -> Signal<PreparedShareItems, PreparedShareItemError> {
     var dataSignals: Signal<[String: Any], PreparedShareItemError> = .complete()
     for dataItem in dataItems {
-        let wrappedSignal: Signal<[String: Any], NoError> = Signal { subscriber in
+        let wrappedSignal: Signal<[String: Any], PreparedShareItemError> = Signal { subscriber in
             let disposable = dataItem.start(next: { value in
                 subscriber.putNext(value as! [String : Any])
             }, error: { _ in
+                // Without this the share screen waits forever for an item that could not be loaded.
+                subscriber.putError(.generic)
             }, completed: {
                 subscriber.putCompletion()
             })
@@ -391,7 +393,6 @@ public func preparedShareItems(postbox: Postbox, network: Network, to peerId: Pe
         dataSignals = dataSignals
         |> then(
             wrappedSignal
-            |> castError(PreparedShareItemError.self)
             |> take(1)
         )
     }

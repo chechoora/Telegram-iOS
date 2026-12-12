@@ -6,6 +6,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AddressBook/AddressBook.h>
 #import <AVFoundation/AVFoundation.h>
+#import <ImageIO/ImageIO.h>
 #import <PassKit/PassKit.h>
 
 #import <MimeTypes/MimeTypes.h>
@@ -168,112 +169,86 @@ __unused static CGSize TGFitSize(CGSize size, CGSize maxSize) {
     return size;
 }
 
+/// Scales an image down to what a photo message holds and encodes it as JPEG; nil when the source is not a readable image.
+/// Goes through ImageIO, so the full-size bitmap is never decoded (a share extension has little memory).
+static NSDictionary *TGScaledImageItem(CGImageSourceRef source, CGFloat maxPixelSize) {
+    if (source == NULL) {
+        return nil;
+    }
+    
+    NSDictionary *options = @{
+        (__bridge id)kCGImageSourceCreateThumbnailWithTransform: @YES,
+        (__bridge id)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+        (__bridge id)kCGImageSourceThumbnailMaxPixelSize: @(maxPixelSize)
+    };
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, (__bridge CFDictionaryRef)options);
+    if (image == NULL) {
+        return nil;
+    }
+    
+    NSDictionary *result = nil;
+    NSMutableData *data = [[NSMutableData alloc] init];
+    CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
+    if (destination != NULL) {
+        NSDictionary *properties = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(0.52)};
+        CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)properties);
+        if (CGImageDestinationFinalize(destination)) {
+            result = @{@"scaledImageData": data, @"scaledImageDimensions": [NSValue valueWithCGSize:CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image))]};
+        }
+        CFRelease(destination);
+    }
+    CGImageRelease(image);
+    
+    return result;
+}
+
+/// What `loadItemForTypeIdentifier:` gave for an image. The class is the sharing app's choice: a file URL (Photos), a
+/// `UIImage`, or encoded `NSData` (any provider that registers a data representation or an image object).
+static NSDictionary *TGImageItem(id item, CGFloat maxPixelSize) {
+    if ([item isKindOfClass:[UIImage class]]) {
+        return @{@"image": item};
+    }
+    
+    CGImageSourceRef source = NULL;
+    if ([item isKindOfClass:[NSURL class]]) {
+        source = CGImageSourceCreateWithURL((__bridge CFURLRef)item, NULL);
+    } else if ([item isKindOfClass:[NSData class]]) {
+        source = CGImageSourceCreateWithData((__bridge CFDataRef)item, NULL);
+    }
+    if (source == NULL) {
+        return nil;
+    }
+    NSDictionary *result = TGScaledImageItem(source, maxPixelSize);
+    CFRelease(source);
+    return result;
+}
+
 + (MTSignal *)signalForImageItemProvider:(NSItemProvider *)itemProvider
 {
     return [[MTSignal alloc] initWithGenerator:^id<MTDisposable>(MTSubscriber *subscriber)
     {
-        bool preferAsFile = false;
-        
-        CGSize maxSize = CGSizeMake(1280.0, 1280.0);
+        CGFloat maxPixelSize = 1280.0;
         NSDictionary *imageOptions = @{
-            NSItemProviderPreferredImageSizeKey: [NSValue valueWithCGSize:maxSize]
+            NSItemProviderPreferredImageSizeKey: [NSValue valueWithCGSize:CGSizeMake(maxPixelSize, maxPixelSize)]
         };
-        if (preferAsFile) {
-            imageOptions = nil;
-        }
-        if ([itemProvider hasItemConformingToTypeIdentifier:UTTypeImage.identifier]) {
-            [itemProvider loadItemForTypeIdentifier:UTTypeImage.identifier options:imageOptions completionHandler:^(id<NSSecureCoding> _Nullable item, NSError * _Null_unspecified error) {
-                if (error != nil && ![(NSObject *)item respondsToSelector:@selector(CGImage)] && ![(NSObject *)item respondsToSelector:@selector(absoluteString)]) {
-                    [itemProvider loadItemForTypeIdentifier:UTTypeData.identifier options:nil completionHandler:^(NSData *data, NSError *error)
-                     {
-                         if (error != nil)
-                             [subscriber putError:nil];
-                         else
-                         {
-                             [subscriber putNext:@{@"data": data}];
-                             [subscriber putCompletion];
-                         }
-                     }];
+        [itemProvider loadItemForTypeIdentifier:UTTypeImage.identifier options:imageOptions completionHandler:^(id<NSSecureCoding> _Nullable item, __unused NSError * _Null_unspecified error) {
+            NSDictionary *result = TGImageItem(item, maxPixelSize);
+            if (result != nil) {
+                [subscriber putNext:result];
+                [subscriber putCompletion];
+                return;
+            }
+            
+            [itemProvider loadDataRepresentationForTypeIdentifier:UTTypeImage.identifier completionHandler:^(NSData * _Nullable data, __unused NSError * _Nullable error) {
+                NSDictionary *result = TGImageItem(data, maxPixelSize);
+                if (result != nil) {
+                    [subscriber putNext:result];
+                    [subscriber putCompletion];
                 } else {
-                    if ([(NSObject *)item respondsToSelector:@selector(absoluteString)]) {
-                        NSURL *url = (NSURL *)item;
-                        
-                        if (preferAsFile) {
-                            NSData *data = [[NSData alloc] initWithContentsOfURL:url options:NSDataReadingMappedIfSafe error:nil];
-                            if (data == nil) {
-                                [subscriber putError:nil];
-                                return;
-                            }
-                            NSString *fileName = [[url pathComponents] lastObject];
-                            if (fileName.length == 0) {
-                                fileName = @"file.bin";
-                            }
-                            NSString *extension = [fileName pathExtension];
-                            NSString *mimeType = [TGMimeTypeMap mimeTypeForExtension:[extension lowercaseString]];
-                            if (mimeType == nil) {
-                                mimeType = @"application/octet-stream";
-                            }
-                            [subscriber putNext:@{@"data": data, @"fileName": fileName, @"mimeType": mimeType, @"treatAsFile": @true}];
-                            [subscriber putCompletion];
-                        } else {
-                            CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef) url, NULL);
-
-                            CFDictionaryRef options = (__bridge CFDictionaryRef) @{
-                                (id) kCGImageSourceCreateThumbnailWithTransform : @YES,
-                                (id) kCGImageSourceCreateThumbnailFromImageAlways : @YES,
-                                (id) kCGImageSourceThumbnailMaxPixelSize : @(maxSize.width)
-                            };
-                            
-                            CGImageRef image = CGImageSourceCreateThumbnailAtIndex(src, 0, options);
-                            CFRelease(src);
-                            
-                            if (image == nil) {
-                                [subscriber putError:nil];
-                                return;
-                            }
-                            
-                            NSString *tempPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSString alloc] initWithFormat:@"img%d", (int)arc4random()]];
-                            CFURLRef tempUrl = (__bridge CFURLRef)[NSURL fileURLWithPath:tempPath];
-                            CGImageDestinationRef destination = CGImageDestinationCreateWithURL(tempUrl, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
-                            NSDictionary *properties = @{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(0.52)};
-
-                            CGImageDestinationSetProperties(destination, (__bridge CFDictionaryRef)properties);
-                            CGImageDestinationAddImage(destination, image, nil);
-                            
-                            if (!CGImageDestinationFinalize(destination)) {
-                                CFRelease(destination);
-                                
-                                [subscriber putError:nil];
-                                return;
-                            }
-                            
-                            CFRelease(destination);
-                            NSData *resultData = [[NSData alloc] initWithContentsOfFile:tempPath options:NSDataReadingMappedIfSafe error:nil];
-                            if (resultData != nil) {
-                                [subscriber putNext:@{@"scaledImageData": resultData, @"scaledImageDimensions": [NSValue valueWithCGSize:CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image))]}];
-                                [subscriber putCompletion];
-                            } else {
-                                [subscriber putError:nil];
-                            }
-                        }
-                    } else {
-                        [subscriber putNext:@{@"image": item}];
-                        [subscriber putCompletion];
-                    }
+                    [subscriber putError:nil];
                 }
             }];
-        } else {
-            [itemProvider loadItemForTypeIdentifier:UTTypeData.identifier options:nil completionHandler:^(NSData *data, NSError *error)
-             {
-                 if (error != nil)
-                     [subscriber putError:nil];
-                 else
-                 {
-                     [subscriber putNext:@{@"data": data}];
-                     [subscriber putCompletion];
-                 }
-             }];
-        }
+        }];
         
         return nil;
     }];

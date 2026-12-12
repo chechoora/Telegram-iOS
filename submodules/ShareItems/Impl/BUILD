@@ -26,6 +26,8 @@ objc_library(
         "MobileCoreServices",
         "AddressBook",
         "AVFoundation",
+        "ImageIO",
+        "UniformTypeIdentifiers",
     ],
     weak_sdk_frameworks = [
         "PassKit",
