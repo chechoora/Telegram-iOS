@@ -120,6 +120,10 @@ func defaultAvailableSearchPanes(isForum: Bool, hasDownloads: Bool, hasPublicPos
         result.removeAll(where: { $0 == .downloads })
     }
     
+    // No channels in this app's search. Removed here, not at the appends above, so that merging upstream's list of tabs
+    // does not bring them back.
+    result.removeAll(where: { [.channels, .globalPosts, .publicPosts].contains($0) })
+    
     return result
 }
 

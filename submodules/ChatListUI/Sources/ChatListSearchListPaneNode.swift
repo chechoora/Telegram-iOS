@@ -1514,6 +1514,11 @@ private func doesPeerMatchFilter(peer: EnginePeer, filter: ChatListNodePeersFilt
             enabled = false
         }
     }
+    if filter.contains(.excludeChannels) {
+        if case let .channel(channel) = peer, case .broadcast = channel.info {
+            enabled = false
+        }
+    }
     return enabled
 }
 
@@ -2863,7 +2868,7 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
             }
 
             let foundPublicMessages: Signal<([FoundRemoteMessages], Bool), NoError>
-            if key == .chats || key == .publicPosts, !peersFilter.contains(.onlyLocationResults), let query, query.hasPrefix("#") {
+            if key == .chats || key == .publicPosts, !peersFilter.contains(.onlyLocationResults), !peersFilter.contains(.excludeChannels), let query, query.hasPrefix("#") {
                 let searchSignal = context.engine.messages.searchHashtagPosts(hashtag: finalQuery, state: nil, limit: 10)
 
                 let loadMore: Signal<([FoundRemoteMessages], Bool), NoError>
@@ -5957,15 +5962,17 @@ final class ChatListSearchListPaneNode: ASDisplayNode, ChatListSearchPaneNode {
                 f(.default)
                 self.searchScopePromise.set(.groups)
             })))
-            items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.ChatList_Search_Messages_Menu_Channels, icon: { theme in
-                return scope == .channels ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
-            }, action: { [weak self] _, f in
-                guard let self else {
-                    return
-                }
-                f(.default)
-                self.searchScopePromise.set(.channels)
-            })))
+            if !self.peersFilter.contains(.excludeChannels) {
+                items.append(.action(ContextMenuActionItem(text: self.presentationData.strings.ChatList_Search_Messages_Menu_Channels, icon: { theme in
+                    return scope == .channels ? generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Check"), color: theme.contextMenu.primaryColor) : UIImage()
+                }, action: { [weak self] _, f in
+                    guard let self else {
+                        return
+                    }
+                    f(.default)
+                    self.searchScopePromise.set(.channels)
+                })))
+            }
             let contextController = makeContextController(presentationData: self.presentationData, source: .reference(ChatListSearchReferenceContentSource(sourceNode: sourceNode)), items: .single(ContextController.Items(content: .list(items))), gesture: nil)
             self.interaction.present(contextController, nil)
         })

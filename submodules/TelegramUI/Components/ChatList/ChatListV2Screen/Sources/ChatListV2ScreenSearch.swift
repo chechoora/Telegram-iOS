@@ -63,7 +63,8 @@ extension ChatListV2Screen {
                 if case let .forum(peerId) = self.effectiveLocation {
                     forumPeer = await self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: peerId)).get()
                 }
-                var peersFilter: ChatListNodePeersFilter = []
+                // No channels in this app's search, as on the old screen (ChatListControllerNode.activateSearch).
+                var peersFilter: ChatListNodePeersFilter = [.excludeChannels]
                 if self.isSideList {
                     peersFilter.insert(.onlyLocationResults)
                     peersFilter.insert(.excludeRecent)
