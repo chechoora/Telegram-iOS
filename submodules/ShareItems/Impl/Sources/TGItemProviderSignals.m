@@ -11,6 +11,9 @@
 
 #import <MimeTypes/MimeTypes.h>
 
+const CGFloat TGSharedPhotoMaxPixelSize = 2560.0;
+const CGFloat TGSharedPhotoJPEGQuality = 0.8;
+
 @implementation TGItemProviderSignals
 
 + (NSArray<MTSignal *> *)itemSignalsForInputItems:(NSArray *)inputItems
@@ -186,16 +189,22 @@ static NSDictionary *TGScaledImageItem(CGImageSourceRef source, CGFloat maxPixel
         return nil;
     }
     
+    // Encoded into a file and mapped from it, so that many shared photos do not add up to the extension's memory limit.
+    // The mapping outlives the file.
     NSDictionary *result = nil;
-    NSMutableData *data = [[NSMutableData alloc] init];
-    CGImageDestinationRef destination = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
+    NSURL *fileUrl = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSUUID UUID].UUIDString]];
+    CGImageDestinationRef destination = CGImageDestinationCreateWithURL((__bridge CFURLRef)fileUrl, (__bridge CFStringRef)UTTypeJPEG.identifier, 1, NULL);
     if (destination != NULL) {
-        NSDictionary *properties = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(0.52)};
+        NSDictionary *properties = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(TGSharedPhotoJPEGQuality)};
         CGImageDestinationAddImage(destination, image, (__bridge CFDictionaryRef)properties);
         if (CGImageDestinationFinalize(destination)) {
-            result = @{@"scaledImageData": data, @"scaledImageDimensions": [NSValue valueWithCGSize:CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image))]};
+            NSData *data = [[NSData alloc] initWithContentsOfURL:fileUrl options:NSDataReadingMappedIfSafe error:nil];
+            if (data != nil) {
+                result = @{@"scaledImageData": data, @"scaledImageDimensions": [NSValue valueWithCGSize:CGSizeMake(CGImageGetWidth(image), CGImageGetHeight(image))]};
+            }
         }
         CFRelease(destination);
+        [[NSFileManager defaultManager] removeItemAtURL:fileUrl error:nil];
     }
     CGImageRelease(image);
     
@@ -227,7 +236,7 @@ static NSDictionary *TGImageItem(id item, CGFloat maxPixelSize) {
 {
     return [[MTSignal alloc] initWithGenerator:^id<MTDisposable>(MTSubscriber *subscriber)
     {
-        CGFloat maxPixelSize = 1280.0;
+        CGFloat maxPixelSize = TGSharedPhotoMaxPixelSize;
         NSDictionary *imageOptions = @{
             NSItemProviderPreferredImageSizeKey: [NSValue valueWithCGSize:CGSizeMake(maxPixelSize, maxPixelSize)]
         };

@@ -47,7 +47,7 @@ final class ImageItemProviderTests: XCTestCase {
             XCTFail("no scaled image in \(String(describing: result?.keys))", file: file, line: line)
             return
         }
-        XCTAssertEqual(max(image.size.width, image.size.height), 1280.0, file: file, line: line)
+        XCTAssertEqual(max(image.size.width, image.size.height), 2560.0, file: file, line: line)
         XCTAssertEqual((result?["scaledImageDimensions"] as? NSValue)?.cgSizeValue, image.size, file: file, line: line)
     }
 
