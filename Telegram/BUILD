@@ -343,7 +343,8 @@ alternate_icon_folders = [
     "PremiumTurbo",
 ]
 
-composer_icon_folders = ["Telegram"]
+# The fork's own icon; upstream's is Telegram.icon.
+composer_icon_folders = ["NoChannels"]
 
 [
     filegroup(
