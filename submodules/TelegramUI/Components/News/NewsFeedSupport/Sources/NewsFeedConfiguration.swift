@@ -3,6 +3,10 @@ import TelegramCore
 
 public let newsFeedAppConfigurationKey = "news_feed"
 
+/// This fork is a messenger without channels, so it never shows News, whatever the server's `news_feed` says: no tab
+/// (Contacts keeps its place), no Add to News.
+public let newsFeedIsIncludedInApp = false
+
 /// Who may use the feed, as the app config's `news_feed` says. The server applies the same rule to every `feed.*`
 /// method: `premium` answers `PREMIUM_ACCOUNT_REQUIRED` to an account without Telegram Premium, `disabled` answers
 /// `ACCESS_DENIED`.
@@ -35,8 +39,9 @@ public func newsFeedAccess(appConfiguration: AppConfiguration) -> NewsFeedAccess
 /// Whether News is shown (the tab, Add to News) and its feeds (`feed.getFeed`, `feed.getForYou`) are available to this
 /// account. Never while the feed API is parked (`newsFeedApiIsAvailable`); then as `news_feed` says: `enabled` always,
 /// `premium` with Telegram Premium, `disabled` never, and never without a known `news_feed` (missing, another type, an
-/// unknown string). `apiIsAvailable` is a parameter only so tests can pin the app-config rule in either build.
-public func isNewsFeedEnabled(appConfiguration: AppConfiguration, isPremium: Bool, apiIsAvailable: Bool = newsFeedApiIsAvailable) -> Bool {
+/// unknown string). `apiIsAvailable` is a parameter only so tests can pin the app-config rule in either build; the app
+/// never passes it, so in this fork News is always off (`newsFeedIsIncludedInApp`).
+public func isNewsFeedEnabled(appConfiguration: AppConfiguration, isPremium: Bool, apiIsAvailable: Bool = newsFeedIsIncludedInApp && newsFeedApiIsAvailable) -> Bool {
     guard apiIsAvailable else {
         return false
     }

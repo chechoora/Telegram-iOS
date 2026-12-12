@@ -243,9 +243,10 @@ final class NewsFeedSupportTests: XCTestCase {
         XCTAssertFalse(isNewsFeedEnabled(appConfiguration: self.configuration(.string("premium"), dev: nil), isPremium: true, apiIsAvailable: false))
     }
 
-    // Call sites pass no `apiIsAvailable`: the gate follows the build's feed API.
-    func testTheGateFollowsTheBuildsFeedApi() {
-        XCTAssertEqual(isNewsFeedEnabled(appConfiguration: self.configuration(.string("enabled"), dev: nil), isPremium: false), newsFeedApiIsAvailable)
+    // Call sites pass no `apiIsAvailable`: this fork never shows News, whatever the app config says.
+    func testTheAppNeverShowsNews() {
+        XCTAssertFalse(isNewsFeedEnabled(appConfiguration: self.configuration(.string("enabled"), dev: nil), isPremium: false))
+        XCTAssertFalse(isNewsFeedEnabled(appConfiguration: self.configuration(.string("premium"), dev: nil), isPremium: true))
     }
 
     // MARK: preview text
