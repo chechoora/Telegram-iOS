@@ -4897,6 +4897,8 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
                 var isChannel = false
                 if case let .channel(peer) = peer, case .broadcast = peer.info {
                     isChannel = true
+                }
+                if isChannel {
                     return
                 }
                 var items: [ContextMenuItem] = [
