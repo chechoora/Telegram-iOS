@@ -30,7 +30,12 @@ git clone --recursive -j8 https://github.com/TelegramMessenger/Telegram-iOS.git
 
 ## Step 4: Configure Development Environment
 
-Edit `build-system/template_minimal_development_configuration.json`:
+Copy the template to a personal configuration, which git ignores so that your API keys are never committed:
+```bash
+cp build-system/template_minimal_development_configuration.json build-system/my-development-configuration.json
+```
+
+Edit `build-system/my-development-configuration.json`:
 - Add `api_id` and `api_hash`
 - Include your Apple Developer email
 - Add your Team ID
@@ -44,7 +49,7 @@ python3 build-system/Make/Make.py \
     --overrideXcodeVersion \
     --cacheDir="$HOME/telegram-bazel-cache" \
     generateProject \
-    --configurationPath=build-system/template_minimal_development_configuration.json \
+    --configurationPath=build-system/my-development-configuration.json \
     --disableProvisioningProfiles \
     --xcodeManagedCodesigning
 ```
