@@ -96,3 +96,7 @@ build/accessibility/
 
 # The Lean sync core's SwiftPM copy of its generated sources (submodules/TelegramCore/SyncCore/generate-swiftpm.sh).
 submodules/TelegramCore/Sources/State/Core/SwiftPMGenerated/
+
+# Personal code signing files: never commit
+/build-system/my-codesigning/
+/build-system/my-codesining/
