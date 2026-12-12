@@ -82,17 +82,46 @@ python3 build-system/Make/Make.py \
 ### Exporting Certificate to .p12 and .pem Format
 
 1. Open Keychain Access
-2. Find the downloaded APNS certificate
+2. Find the downloaded APNS certificate under **My Certificates**
 3. Export to .p12:
-   - Right-click and select "Export"
+   - Expand the certificate so its private key is included, right-click and select "Export"
    - Choose .p12 format
    - Set a strong password for the exported file
 
-4. Convert .p12 to .pem:
+4. Convert .p12 to .pem (Telegram rejects .p12 with "Invalid cert file. PEM format is expected"):
    ```bash
-   # Convert the certificate to PEM format
-   openssl pkcs12 -in apns-cert.p12 -out apns-cert.pem -nodes -clcerts
+   # Convert the certificate and its private key to PEM format
+   openssl pkcs12 -legacy -in apns-cert.p12 -out apns-cert.pem -nodes -clcerts
    ```
+   - `-legacy` is required with OpenSSL 3: Keychain exports .p12 with RC2-40 encryption, which otherwise fails with
+     `error:0308010C:digital envelope routines:inner_evp_generic_fetch:unsupported ... RC2-40-CBC`.
+     Alternatively run the macOS-bundled `/usr/bin/openssl` without `-legacy`.
+   - `-nodes` leaves the private key unencrypted, which the upload expects.
+
+5. Check the result with `cat apns-cert.pem`: it must contain both a `-----BEGIN CERTIFICATE-----` block and a
+   `-----BEGIN PRIVATE KEY-----` (or `BEGIN RSA PRIVATE KEY`) block. If the key is missing, re-export the .p12 with
+   the private key included.
+
+6. If the upload still rejects the file, build a clean PEM without the "Bag Attributes" headers:
+   ```bash
+   openssl pkcs12 -legacy -in apns-cert.p12 -clcerts -nokeys | openssl x509 -out cert.pem
+   openssl pkcs12 -legacy -in apns-cert.p12 -nocerts -nodes | openssl rsa -out key.pem
+   cat cert.pem key.pem > apns-cert.pem
+   ```
+
+7. Upload `apns-cert.pem` in the Telegram console where the `api_id` is registered (Telegram's servers send the
+   pushes, so they need this certificate), then delete the local .pem files: they hold the private key unencrypted.
+
+### Renewing the APNS Certificate
+
+The certificate is valid for one year; Apple emails a reminder 30 days before it expires. When it expires only
+incoming push notifications stop: building, signing, provisioning profiles and TestFlight are not affected, and no
+rebuild is needed.
+
+1. Create a new certificate as in "Generating APNS Certificate" (new CSR, same App ID `org.{random identifier}.Telegram`).
+2. Export and convert it as above, and upload the new .pem to Telegram.
+3. Keep the old certificate valid until pushes are confirmed working with the new one (both can be valid at once,
+   so there is no gap), then revoke the old one.
 
 ## Preparing for App Store Distribution
 
