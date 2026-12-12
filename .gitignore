@@ -101,3 +101,7 @@ submodules/TelegramCore/Sources/State/Core/SwiftPMGenerated/
 # Personal code signing files: never commit
 /build-system/my-codesigning/
 /build-system/my-codesining/
+
+# Local tools and generated editor data
+/Telegram/Telegram.LSP.json
+/third-party/XcodeGen/
