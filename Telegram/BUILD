@@ -566,7 +566,11 @@ official_communication_notifications_fragment = """
 <key>com.apple.developer.usernotifications.communication</key>
 <true/>
 """
-communication_notifications_fragment = official_communication_notifications_fragment if telegram_bundle_id in official_bundle_ids else ""
+# The fork's App ID has this capability too; without it notifications show no sender avatar.
+communication_notifications_bundle_ids = official_bundle_ids + [
+    "org.95c3060aaef2211b.Telegram",
+]
+communication_notifications_fragment = official_communication_notifications_fragment if telegram_bundle_id in communication_notifications_bundle_ids else ""
 
 official_notification_filtering_fragment = """
 <key>com.apple.developer.usernotifications.filtering</key>
